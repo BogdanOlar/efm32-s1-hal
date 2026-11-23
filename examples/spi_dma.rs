@@ -29,15 +29,14 @@ fn main() -> ! {
 
 fn transfer_u8_dma_short_asymmetric_rx_longer(p: Peripherals) {
     let crc = CrcDriver::new(p.Gpcrc).into_algo_32(&CRC_32_CKSUM);
-    let gpio = Gpio::new(p.Gpio);
     let dma = Dma::init(p.Ldma);
     // RX uses the lower channel number (higher priority), see `Spi::new` (Errata USART_E203)
     let mut spi = Spi::new(
         SpiParts::new(
             p.Usart0,
-            gpio.pc8.into_mode::<OutPp>(),
-            gpio.pc6.into_mode::<OutPp>(),
-            gpio.pc7.into_mode::<InFilt>(),
+            p.PC8,
+            p.PC6,
+            p.PC7,
         ),
         &Config::new(MODE_2, 1).with_loopback(true),
         dma.ch1,
@@ -86,15 +85,14 @@ fn transfer_u8_dma_short_asymmetric_rx_longer(p: Peripherals) {
 #[allow(dead_code)] // alternative test, see `main`
 fn transfer_u8_dma_long_symmetric(p: Peripherals) {
     let crc = CrcDriver::new(p.Gpcrc).into_algo_32(&CRC_32_CKSUM);
-    let gpio = Gpio::new(p.Gpio);
     let dma = Dma::init(p.Ldma);
     // RX uses the lower channel number (higher priority), see `Spi::new` (Errata USART_E203)
     let mut spi = Spi::new(
         SpiParts::new(
             p.Usart0,
-            gpio.pc8.into_mode::<OutPp>(),
-            gpio.pc6.into_mode::<OutPp>(),
-            gpio.pc7.into_mode::<InFilt>(),
+            p.PC8,
+            p.PC6,
+            p.PC7,
         ),
         &Config::new(MODE_2, 1).with_loopback(true),
         dma.ch2,

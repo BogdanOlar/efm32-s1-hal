@@ -20,14 +20,9 @@ fn main() -> ! {
 
     let p = efm32_hal::init();
 
-    let gpio = Gpio::new(p.Gpio);
-
-    let tx = gpio.pc6.into_mode::<OutPp>();
-    let rx = gpio.pc7.into_mode::<InFilt>();
-    let clk = gpio.pc8.into_mode::<OutPp>();
-
+    // CLK: PC8, TX: PC6, RX: PC7
     let mut spi = SpiBlocking::new(
-        SpiParts::new(p.Usart0, clk, tx, rx),
+        SpiParts::new(p.Usart0, p.PC8, p.PC6, p.PC7),
         &Config::new(spi::MODE_2, 0),
     );
     let write_orig = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];

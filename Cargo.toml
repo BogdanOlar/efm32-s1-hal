@@ -198,3 +198,7 @@ name = "timer"
 required-features = ["defmt"]
 
 
+
+[[example]]
+name = "debug_reclaim"
+required-features = ["use_debug_pins_as_gpio", "qfn48"]

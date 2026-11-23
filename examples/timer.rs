@@ -6,11 +6,11 @@
 use cortex_m_rt::entry;
 use efm32_hal::{
     cmu::Cmu,
-    gpio::{Gpio, OutPp},
+    gpio::{Drive, Level, Output},
     timer::{Channels, Config, Presc, Timer},
 };
 
-use embedded_hal::{delay::DelayNs, digital::StatefulOutputPin, pwm::SetDutyCycle};
+use embedded_hal::{delay::DelayNs, pwm::SetDutyCycle};
 // pick a panicking behavior
 use panic_halt as _; // you can put a breakpoint on `rust_begin_unwind` to catch panics
 // use panic_abort as _; // requires nightly
@@ -26,9 +26,7 @@ fn main() -> ! {
     // so a second driver on the same instance would not compile.
     let p = efm32_hal::init();
     let clocks = Cmu::new(p.Cmu).freeze();
-    let gpio = Gpio::new(p.Gpio);
-    let mut pin_delay = gpio.pd14.into_mode::<OutPp>();
-    let pin_pwm = gpio.pd13.into_mode::<OutPp>();
+    let mut pin_delay = Output::new(p.PD14, Level::Low, Drive::Primary);
     let mut timer = Timer::new(
         p.Timer0,
         &Config {
@@ -43,7 +41,7 @@ fn main() -> ! {
         ..
     } = timer.channels;
 
-    let mut pwm = tim0ch1.into_pwm(pin_pwm);
+    let mut pwm = tim0ch1.into_pwm(p.PD13);
     let mut delayer = tim0ch0.into_delay(&clocks);
 
     println!("{}", &delayer);
@@ -62,7 +60,7 @@ fn main() -> ! {
         let _ = pwm.set_duty_cycle_percent(percent);
         percent = if percent < 100 { percent + 10 } else { 0 };
 
-        let _ = pin_delay.toggle();
+        pin_delay.toggle();
         delayer.delay_ms(seconds * 1_000);
     }
 }

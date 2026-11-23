@@ -1,14 +1,12 @@
 //! GPIO Port
 //!
-//! Sep port-wide configurations for each port
+//! Set port-wide configurations for each port
 //!
-//! Note than the `set_din_dis()` method is not implemented for Port F unless the `use_debug_pins_as_gpio` crate feature is
-//! enabled. This protects the debug pins (F0, F1, F2, F3) from being accidentally disabled.
+//! Note that the `set_din_dis()` method is not available on port `F` unless the `use_debug_pins_as_gpio` crate feature
+//! is enabled. This protects the debug pins (`PF0`, `PF1`, `PF2`, `PF3`) from being accidentally disabled.
 //!
-//! When the `use_debug_pins_as_gpio` feature is enabled, port F provides a `set_din_dis()` method.
-//! This method will only succeede if the debug pins have been converted into GPIO pins using the `into_gpio_pins()`
-//! method on `debug_pins` in [`crate::gpio::GPIO`].
-//!
+//! When the `use_debug_pins_as_gpio` feature is enabled, port `F` provides a fallible `set_din_dis()` method, which
+//! only succeeds once the debug pins have been released as GPIO pins with [`crate::gpio::debug::release`].
 
 #[cfg(feature = "use_debug_pins_as_gpio")]
 use crate::gpio::debug::debug_pins_enabled;
@@ -30,74 +28,128 @@ where
         Self {}
     }
 
-    /// Reset the the Port `P` registers to their reset state
-    pub(crate) fn reset(&mut self) {
-        let port = ports::get(self.id());
-        port.dout().write_value(Default::default());
-        port.model().write_value(Default::default());
-        port.modeh().write_value(Default::default());
-        port.ctrl().write_value(Default::default());
-        port.ovtdis().write_value(Default::default());
-    }
+    /// Port id, evaluated at compile time (an invalid `P` fails the build)
+    const ID: PortId = PortId::from_char_unchecked(P);
 
     /// Get the port id
     pub fn id(&self) -> PortId {
-        PortId::from_char_unchecked(P)
+        Self::ID
+    }
+
+    /// The memory mapped registers of this port
+    ///
+    /// The PAC exposes the ports as an array of register blocks indexed by port number, which is `PortId`'s
+    /// discriminant.
+    #[inline(always)]
+    fn regs(&self) -> crate::pac::gpio::Port {
+        crate::pac::GPIO.port(Self::ID as usize)
+    }
+
+    /// Set the Data In Disable setting of this port (not in Alternate Mode), without checking for the debug pins
+    fn set_din_dis_unchecked(&mut self, din_dis: DataInCtrl) {
+        self.regs()
+            .ctrl()
+            .modify(|w| w.set_din_dis(matches!(din_dis, DataInCtrl::Disabled)));
     }
 
     /// Get the Drive Strength setting of this port (not in Alternate Mode)
     pub fn drive_strength(&self) -> DriveStrength {
-        ports::drive_strength(self.id())
+        match self.regs().ctrl().read().drive_strength() {
+            true => DriveStrength::Weak,
+            false => DriveStrength::Strong,
+        }
     }
 
     /// Get the Alternate Drive Strength setting of this port
     pub fn drive_strength_alt(&self) -> DriveStrength {
-        ports::drive_strength_alt(self.id())
+        match self.regs().ctrl().read().drive_strength_alt() {
+            true => DriveStrength::Weak,
+            false => DriveStrength::Strong,
+        }
     }
 
     /// Set the Drive Strength setting of this port (not in Alternate Mode)
     pub fn set_drive_strength(&mut self, drive_strength: DriveStrength) {
-        ports::set_drive_strength(self.id(), drive_strength);
+        self.regs()
+            .ctrl()
+            .modify(|w| w.set_drive_strength(matches!(drive_strength, DriveStrength::Weak)));
     }
 
     /// Set the Alternate Drive Strength setting of this port
     pub fn set_drive_strength_alt(&mut self, drive_strength: DriveStrength) {
-        ports::set_drive_strength_alt(self.id(), drive_strength);
+        self.regs()
+            .ctrl()
+            .modify(|w| w.set_drive_strength_alt(matches!(drive_strength, DriveStrength::Weak)));
     }
 
     /// Get the Slew Rate setting of this port (not in Alternate Mode). Higher values represent faster slewrates.
     pub fn slew_rate(&self) -> DriveSlewRate {
-        ports::slew_rate(self.id())
+        DriveSlewRate::from_u8_unchecked(self.regs().ctrl().read().slew_rate())
     }
 
-    /// Get the Slew Rate setting of this port. Higher values represent faster slewrates.
+    /// Get the Alternate Slew Rate setting of this port. Higher values represent faster slewrates.
     pub fn slew_rate_alt(&self) -> DriveSlewRate {
-        ports::slew_rate_alt(self.id())
+        DriveSlewRate::from_u8_unchecked(self.regs().ctrl().read().slew_rate_alt())
     }
 
-    /// Set the Slew Rate setting of this port (not in Alternate Mode). Higher values represent faster slewrates
+    /// Set the Slew Rate setting of this port (not in Alternate Mode). Higher values represent faster slewrates.
     pub fn set_slew_rate(&mut self, slew_rate: DriveSlewRate) {
-        ports::set_slew_rate(self.id(), slew_rate);
+        self.regs()
+            .ctrl()
+            .modify(|w| w.set_slew_rate(slew_rate.into()));
     }
 
     /// Set the Alternate Slew Rate setting of this port. Higher values represent faster slewrates.
     pub fn set_slew_rate_alt(&mut self, slew_rate: DriveSlewRate) {
-        ports::set_slew_rate_alt(self.id(), slew_rate);
+        self.regs()
+            .ctrl()
+            .modify(|w| w.set_slew_rate_alt(slew_rate.into()));
     }
 
     /// Get the Data In Disable setting of this port (not in Alternate Mode)
     pub fn din_dis(&self) -> bool {
-        ports::din_dis(self.id())
+        self.regs().ctrl().read().din_dis()
     }
 
     /// Get the Alternate Data In Disable setting of this port
     pub fn din_dis_alt(&self) -> bool {
-        ports::din_dis_alt(self.id())
+        self.regs().ctrl().read().din_dis_alt()
     }
 
     /// Set the Alternate Data In Disable setting of this port
     pub fn set_din_dis_alt(&mut self, din_dis: DataInCtrl) {
-        ports::set_din_dis_alt(self.id(), din_dis);
+        self.regs()
+            .ctrl()
+            .modify(|w| w.set_din_dis_alt(matches!(din_dis, DataInCtrl::Disabled)));
+    }
+}
+
+/// `set_din_dis` for the ports which don't hold the debug pins
+macro_rules! impl_set_din_dis {
+    ($($p:literal),*) => {$(
+        impl Port<$p> {
+            /// Set the Data In Disable setting of this port (not in Alternate Mode)
+            pub fn set_din_dis(&mut self, din_dis: DataInCtrl) {
+                self.set_din_dis_unchecked(din_dis);
+            }
+        }
+    )*};
+}
+
+impl_set_din_dis!('A', 'B', 'C', 'D');
+
+#[cfg(feature = "use_debug_pins_as_gpio")]
+impl Port<'F'> {
+    /// Set the Data In Disable setting of this port (not in Alternate Mode)
+    ///
+    /// Disabling Data In fails with [`GpioError::DebugPinsEnabled`] while the debug pins (`PF0`..`PF3`) are still
+    /// enabled, since it would cut off the debugger.
+    pub fn set_din_dis(&mut self, din_dis: DataInCtrl) -> Result<(), GpioError> {
+        if matches!(din_dis, DataInCtrl::Disabled) && debug_pins_enabled() {
+            return Err(GpioError::DebugPinsEnabled);
+        }
+        self.set_din_dis_unchecked(din_dis);
+        Ok(())
     }
 }
 
@@ -126,7 +178,7 @@ pub enum PortId {
 
 impl PortId {
     pub(crate) const fn from_u8_unchecked(u: u8) -> Self {
-        match u & 0b1111 {
+        match u {
             0 => Self::A,
             1 => Self::B,
             2 => Self::C,
@@ -137,12 +189,12 @@ impl PortId {
     }
 
     pub(crate) const fn from_char_unchecked(c: char) -> Self {
-        match (c as u8 - b'A') & 0b1111 {
-            0 => Self::A,
-            1 => Self::B,
-            2 => Self::C,
-            3 => Self::D,
-            5 => Self::F,
+        match c {
+            'A' => Self::A,
+            'B' => Self::B,
+            'C' => Self::C,
+            'D' => Self::D,
+            'F' => Self::F,
             _ => ::core::unreachable!(),
         }
     }
@@ -186,172 +238,6 @@ impl From<PortId> for char {
             PortId::C => 'C',
             PortId::D => 'D',
             PortId::F => 'F',
-        }
-    }
-}
-
-/// Configure GPIO peripheral registers values for individual ports
-pub(crate) mod ports {
-    use crate::gpio::port::{DataInCtrl, DriveSlewRate, DriveStrength, PortId};
-    use crate::pac::gpio::Port;
-
-    /// Get the memory mapped `Port` corresponding to the given `port` parameter
-    ///
-    /// Note: all ports use the same `Port` struct (the chiptool-generated PAC exposes them as a
-    /// shared clustered block), so this returns the `Port` value for the selected port.
-    #[inline(always)]
-    pub(crate) const fn get(port: PortId) -> Port {
-        match port {
-            PortId::A => crate::pac::GPIO.port_a(),
-            PortId::B => crate::pac::GPIO.port_b(),
-            PortId::C => crate::pac::GPIO.port_c(),
-            PortId::D => crate::pac::GPIO.port_d(),
-            PortId::F => crate::pac::GPIO.port_f(),
-        }
-    }
-
-    /// Get the Drive Strength setting of this port (not in Alternate Mode)
-    pub(crate) fn drive_strength(port: PortId) -> DriveStrength {
-        match get(port).ctrl().read().drive_strength() {
-            true => DriveStrength::Weak,
-            false => DriveStrength::Strong,
-        }
-    }
-
-    /// Get the Alternate Drive Strength setting of this port
-    pub(crate) fn drive_strength_alt(port: PortId) -> DriveStrength {
-        match get(port).ctrl().read().drive_strength_alt() {
-            true => DriveStrength::Weak,
-            false => DriveStrength::Strong,
-        }
-    }
-
-    /// Set the Drive Strength setting of this port (not in Alternate Mode)
-    pub(crate) fn set_drive_strength(port: PortId, drive_strength: DriveStrength) {
-        get(port).ctrl().modify(|w| match drive_strength {
-            DriveStrength::Strong => w.set_drive_strength(false),
-            DriveStrength::Weak => w.set_drive_strength(true),
-        });
-    }
-
-    /// Set the Alternate Drive Strength setting of this port
-    pub(crate) fn set_drive_strength_alt(port: PortId, drive_strength: DriveStrength) {
-        get(port).ctrl().modify(|w| match drive_strength {
-            DriveStrength::Strong => w.set_drive_strength(false),
-            DriveStrength::Weak => w.set_drive_strength(true),
-        });
-    }
-
-    /// Get the Slew Rate setting of this port (not in Alternate Mode). Higher values represent faster slewrates.
-    pub(crate) fn slew_rate(port: PortId) -> DriveSlewRate {
-        DriveSlewRate::from_u8_unchecked(get(port).ctrl().read().slew_rate())
-    }
-
-    /// Get the Slew Rate setting of this port. Higher values represent faster slewrates.
-    pub(crate) fn slew_rate_alt(port: PortId) -> DriveSlewRate {
-        DriveSlewRate::from_u8_unchecked(get(port).ctrl().read().slew_rate_alt())
-    }
-
-    /// Set the Slew Rate setting of this port (not in Alternate Mode). Higher values represent faster slewrates
-    pub(crate) fn set_slew_rate(port: PortId, slew_rate: DriveSlewRate) {
-        get(port)
-            .ctrl()
-            .modify(|w| w.set_slew_rate(slew_rate.into()));
-    }
-
-    /// Set the Alternate Slew Rate setting of this port. Higher values represent faster slewrates.
-    pub(crate) fn set_slew_rate_alt(port: PortId, slew_rate: DriveSlewRate) {
-        get(port)
-            .ctrl()
-            .modify(|w| w.set_slew_rate_alt(slew_rate.into()));
-    }
-
-    /// Get the Data In Disable setting of this port (not in Alternate Mode)
-    pub(crate) fn din_dis(port: PortId) -> bool {
-        get(port).ctrl().read().din_dis()
-    }
-
-    /// Get the Alternate Data In Disable setting of this port
-    pub(crate) fn din_dis_alt(port: PortId) -> bool {
-        get(port).ctrl().read().din_dis_alt()
-    }
-
-    /// Set the Data In Disable setting of this port (not in Alternate Mode)
-    pub(crate) fn set_din_dis(port: PortId, din_dis: DataInCtrl) {
-        get(port).ctrl().modify(|w| match din_dis {
-            DataInCtrl::Enabled => w.set_din_dis(false),
-            DataInCtrl::Disabled => w.set_din_dis(true),
-        });
-    }
-
-    /// Set the Alternate Data In Disable setting of this port
-    pub(crate) fn set_din_dis_alt(port: PortId, din_dis: DataInCtrl) {
-        get(port).ctrl().modify(|w| match din_dis {
-            DataInCtrl::Enabled => w.set_din_dis_alt(false),
-            DataInCtrl::Disabled => w.set_din_dis_alt(true),
-        });
-    }
-}
-
-/// Data In Disable trait used to protect the debug pins in port `F`.
-///
-/// Only implemented for ports `A`, `B`, `C` and `D`.
-pub trait PortDataInDisable: Sealed {
-    /// Set the Data In Disable setting of this port (not in Alternate Mode).
-    fn set_din_dis(&mut self, din_dis: DataInCtrl);
-}
-
-impl PortDataInDisable for Port<'A'> {
-    fn set_din_dis(&mut self, din_dis: DataInCtrl) {
-        ports::set_din_dis(self.id(), din_dis);
-    }
-}
-
-impl PortDataInDisable for Port<'B'> {
-    fn set_din_dis(&mut self, din_dis: DataInCtrl) {
-        ports::set_din_dis(self.id(), din_dis);
-    }
-}
-
-impl PortDataInDisable for Port<'C'> {
-    fn set_din_dis(&mut self, din_dis: DataInCtrl) {
-        ports::set_din_dis(self.id(), din_dis);
-    }
-}
-
-impl PortDataInDisable for Port<'D'> {
-    fn set_din_dis(&mut self, din_dis: DataInCtrl) {
-        ports::set_din_dis(self.id(), din_dis);
-    }
-}
-
-/// Data In Disable trait used to protect the debug pins in port `F`.
-///
-/// Only implemented for port `F`, and only if the `use_debug_pins_as_gpio` crate feature is enabled.
-pub trait PortFDataInDisable: Sealed {
-    /// Set the Data In Disable setting of this port (not in Alternate Mode).
-    ///
-    /// The `use_debug_pins_as_gpio` crate feature needs to be enabled in order to have this method on port `F`.
-    fn set_din_dis(&mut self, din_dis: DataInCtrl) -> Result<(), GpioError>;
-}
-
-#[cfg(feature = "use_debug_pins_as_gpio")]
-impl PortFDataInDisable for Port<'F'> {
-    fn set_din_dis(&mut self, din_dis: DataInCtrl) -> Result<(), GpioError> {
-        match din_dis {
-            DataInCtrl::Enabled => {
-                ports::set_din_dis(self.id(), din_dis);
-                Ok(())
-            }
-            DataInCtrl::Disabled => {
-                if debug_pins_enabled() {
-                    // Don't allow disabling Data In for port `F` if the debug pins (pf0-pf3) are enabled
-                    Err(GpioError::DebugPinsEnabled)
-                } else {
-                    ports::set_din_dis(self.id(), din_dis);
-                    Ok(())
-                }
-            }
         }
     }
 }

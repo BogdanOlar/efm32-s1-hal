@@ -12,17 +12,16 @@ pub use crate::pac::timer::vals::{
 use crate::{
     Sealed, SingleCycleRMW,
     cmu::Clocks,
-    gpio::pin::Pin,
+    gpio::{Drive, Flex, Pin},
     pac::timer::regs::Ifs,
     peripherals, prs,
     timer::irq::{TIMER_HANDLER, default_handler},
 };
-use core::{convert::Infallible, marker::PhantomData};
+use core::convert::Infallible;
 use cortex_m::peripheral::NVIC;
 use embassy_hal_internal::Peri;
 use embedded_hal::{
     delay::DelayNs,
-    digital::OutputPin,
     pwm::{ErrorType, SetDutyCycle},
 };
 
@@ -388,19 +387,21 @@ impl<'d, T: TimerInstance, const CN: u8> Channel<'d, T, CN> {
         }
     }
 
-    /// Convert timer channel to a PWM
-    pub fn into_pwm<PIN>(self, pin: PIN) -> ChannelPwm<'d, T, CN, PIN>
-    where
-        PIN: OutputPin + TimerPin<CN>,
-    {
+    /// Convert timer channel to a PWM output on `pin`
+    ///
+    /// The pin is configured as a push-pull output, and disconnected when the [`ChannelPwm`] is dropped.
+    pub fn into_pwm(self, pin: Peri<'d, impl TimerPin<CN>>) -> ChannelPwm<'d, T, CN> {
         let p = self.peri.regs();
+        let loc = pin.loc();
+        let mut pin = Flex::new(pin);
+        pin.set_as_output(Drive::Primary);
 
         // FIXME: PWM - Set the resolution of the counter to MAX - 1 because if the timer is going to be split into
         // channels and any of them is used as PWM, we need to allow the PWM channel to set its compare value to TOP + 1
         // in order to achieve 100% duty cycle
 
         p.routeloc0()
-            .modify(|w| w.set_cc_loc(CN as usize, pin.loc()));
+            .modify(|w| w.set_cc_loc(CN as usize, loc));
         p.cc(CN as usize).ctrl().write(|w| {
             w.set_icedge(CcCtrlIcEdge::Both);
             w.set_cmoa(CcCtrlCmoa::Toggle);
@@ -410,7 +411,7 @@ impl<'d, T: TimerInstance, const CN: u8> Channel<'d, T, CN> {
 
         ChannelPwm {
             peri: self.peri,
-            _pwm_pin: PhantomData,
+            _pin: pin,
         }
     }
 
@@ -640,18 +641,12 @@ impl<'d, T: TimerInstance, const CN: u8> DelayNs for ChannelDelay<'d, T, CN> {
 /// PWM
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct ChannelPwm<'d, T: TimerInstance, const CN: u8, PIN>
-where
-    PIN: OutputPin + TimerPin<CN>,
-{
+pub struct ChannelPwm<'d, T: TimerInstance, const CN: u8> {
     peri: Peri<'d, T>,
-    _pwm_pin: PhantomData<PIN>,
+    _pin: Flex<'d>,
 }
 
-impl<'d, T: TimerInstance, const CN: u8, PIN> SetDutyCycle for ChannelPwm<'d, T, CN, PIN>
-where
-    PIN: OutputPin + TimerPin<CN>,
-{
+impl<'d, T: TimerInstance, const CN: u8> SetDutyCycle for ChannelPwm<'d, T, CN> {
     fn max_duty_cycle(&self) -> u16 {
         // A 100% duty cycle is obtained by setting the channel Capture/Compare value to `top + 1`
         self.peri.regs().top().read().top().saturating_add(1)
@@ -668,15 +663,12 @@ where
     }
 }
 
-impl<'d, T: TimerInstance, const CN: u8, PIN> ErrorType for ChannelPwm<'d, T, CN, PIN>
-where
-    PIN: OutputPin + TimerPin<CN>,
-{
+impl<'d, T: TimerInstance, const CN: u8> ErrorType for ChannelPwm<'d, T, CN> {
     type Error = Infallible;
 }
 
 /// Trait to specify the location values for TIMERn_ROUTELOC0 and TIMERn_ROUTELOC1 for pins which can be used as PWM
-pub trait TimerPin<const CN: u8> {
+pub trait TimerPin<const CN: u8>: Pin {
     /// TIMERn_ROUTELOC0 and TIMERn_ROUTELOC1 values for each pin which implements this trait
     fn loc(&self) -> CcLoc;
 }
@@ -685,8 +677,8 @@ pub trait TimerPin<const CN: u8> {
 ///
 /// (timer_channel, loc, port, pin)
 macro_rules! impl_timer_channel_loc {
-    ($channel:literal, $loc:expr, $port:literal, $pin:literal) => {
-        impl<ANY> TimerPin<$channel> for Pin<$port, $pin, ANY> {
+    ($channel:literal, $loc:expr, $pin:ident) => {
+        impl TimerPin<$channel> for crate::peripherals::$pin {
             fn loc(&self) -> CcLoc {
                 $loc
             }
@@ -694,134 +686,134 @@ macro_rules! impl_timer_channel_loc {
     };
 }
 
-impl_timer_channel_loc!(0, CcLoc::Loc0, 'A', 0);
-impl_timer_channel_loc!(0, CcLoc::Loc1, 'A', 1);
-impl_timer_channel_loc!(0, CcLoc::Loc2, 'A', 2);
-impl_timer_channel_loc!(0, CcLoc::Loc3, 'A', 3);
-impl_timer_channel_loc!(0, CcLoc::Loc4, 'A', 4);
-impl_timer_channel_loc!(0, CcLoc::Loc5, 'A', 5);
-impl_timer_channel_loc!(0, CcLoc::Loc6, 'B', 11);
-impl_timer_channel_loc!(0, CcLoc::Loc7, 'B', 12);
-impl_timer_channel_loc!(0, CcLoc::Loc8, 'B', 13);
-impl_timer_channel_loc!(0, CcLoc::Loc9, 'B', 14);
-impl_timer_channel_loc!(0, CcLoc::Loc10, 'B', 15);
-impl_timer_channel_loc!(0, CcLoc::Loc11, 'C', 6);
-impl_timer_channel_loc!(0, CcLoc::Loc12, 'C', 7);
-impl_timer_channel_loc!(0, CcLoc::Loc13, 'C', 8);
-impl_timer_channel_loc!(0, CcLoc::Loc14, 'C', 9);
-impl_timer_channel_loc!(0, CcLoc::Loc15, 'C', 10);
-impl_timer_channel_loc!(0, CcLoc::Loc16, 'C', 11);
-impl_timer_channel_loc!(0, CcLoc::Loc17, 'D', 9);
-impl_timer_channel_loc!(0, CcLoc::Loc18, 'D', 10);
-impl_timer_channel_loc!(0, CcLoc::Loc19, 'D', 11);
-impl_timer_channel_loc!(0, CcLoc::Loc20, 'D', 12);
-impl_timer_channel_loc!(0, CcLoc::Loc21, 'D', 13);
-impl_timer_channel_loc!(0, CcLoc::Loc22, 'D', 14);
-impl_timer_channel_loc!(0, CcLoc::Loc23, 'D', 15);
-impl_timer_channel_loc!(0, CcLoc::Loc24, 'F', 0);
-impl_timer_channel_loc!(0, CcLoc::Loc25, 'F', 1);
-impl_timer_channel_loc!(0, CcLoc::Loc26, 'F', 2);
-impl_timer_channel_loc!(0, CcLoc::Loc27, 'F', 3);
-impl_timer_channel_loc!(0, CcLoc::Loc28, 'F', 4);
-impl_timer_channel_loc!(0, CcLoc::Loc29, 'F', 5);
-impl_timer_channel_loc!(0, CcLoc::Loc30, 'F', 6);
-impl_timer_channel_loc!(0, CcLoc::Loc31, 'F', 7);
+impl_timer_channel_loc!(0, CcLoc::Loc0, PA0);
+impl_timer_channel_loc!(0, CcLoc::Loc1, PA1);
+impl_timer_channel_loc!(0, CcLoc::Loc2, PA2);
+impl_timer_channel_loc!(0, CcLoc::Loc3, PA3);
+impl_timer_channel_loc!(0, CcLoc::Loc4, PA4);
+impl_timer_channel_loc!(0, CcLoc::Loc5, PA5);
+impl_timer_channel_loc!(0, CcLoc::Loc6, PB11);
+impl_timer_channel_loc!(0, CcLoc::Loc7, PB12);
+impl_timer_channel_loc!(0, CcLoc::Loc8, PB13);
+impl_timer_channel_loc!(0, CcLoc::Loc9, PB14);
+impl_timer_channel_loc!(0, CcLoc::Loc10, PB15);
+impl_timer_channel_loc!(0, CcLoc::Loc11, PC6);
+impl_timer_channel_loc!(0, CcLoc::Loc12, PC7);
+impl_timer_channel_loc!(0, CcLoc::Loc13, PC8);
+impl_timer_channel_loc!(0, CcLoc::Loc14, PC9);
+impl_timer_channel_loc!(0, CcLoc::Loc15, PC10);
+impl_timer_channel_loc!(0, CcLoc::Loc16, PC11);
+impl_timer_channel_loc!(0, CcLoc::Loc17, PD9);
+impl_timer_channel_loc!(0, CcLoc::Loc18, PD10);
+impl_timer_channel_loc!(0, CcLoc::Loc19, PD11);
+impl_timer_channel_loc!(0, CcLoc::Loc20, PD12);
+impl_timer_channel_loc!(0, CcLoc::Loc21, PD13);
+impl_timer_channel_loc!(0, CcLoc::Loc22, PD14);
+impl_timer_channel_loc!(0, CcLoc::Loc23, PD15);
+impl_timer_channel_loc!(0, CcLoc::Loc24, PF0);
+impl_timer_channel_loc!(0, CcLoc::Loc25, PF1);
+impl_timer_channel_loc!(0, CcLoc::Loc26, PF2);
+impl_timer_channel_loc!(0, CcLoc::Loc27, PF3);
+impl_timer_channel_loc!(0, CcLoc::Loc28, PF4);
+impl_timer_channel_loc!(0, CcLoc::Loc29, PF5);
+impl_timer_channel_loc!(0, CcLoc::Loc30, PF6);
+impl_timer_channel_loc!(0, CcLoc::Loc31, PF7);
 
-impl_timer_channel_loc!(1, CcLoc::Loc0, 'A', 1);
-impl_timer_channel_loc!(1, CcLoc::Loc1, 'A', 2);
-impl_timer_channel_loc!(1, CcLoc::Loc2, 'A', 3);
-impl_timer_channel_loc!(1, CcLoc::Loc3, 'A', 4);
-impl_timer_channel_loc!(1, CcLoc::Loc4, 'A', 5);
-impl_timer_channel_loc!(1, CcLoc::Loc5, 'B', 11);
-impl_timer_channel_loc!(1, CcLoc::Loc6, 'B', 12);
-impl_timer_channel_loc!(1, CcLoc::Loc7, 'B', 13);
-impl_timer_channel_loc!(1, CcLoc::Loc8, 'B', 14);
-impl_timer_channel_loc!(1, CcLoc::Loc9, 'B', 15);
-impl_timer_channel_loc!(1, CcLoc::Loc10, 'C', 6);
-impl_timer_channel_loc!(1, CcLoc::Loc11, 'C', 7);
-impl_timer_channel_loc!(1, CcLoc::Loc12, 'C', 8);
-impl_timer_channel_loc!(1, CcLoc::Loc13, 'C', 9);
-impl_timer_channel_loc!(1, CcLoc::Loc14, 'C', 10);
-impl_timer_channel_loc!(1, CcLoc::Loc15, 'C', 11);
-impl_timer_channel_loc!(1, CcLoc::Loc16, 'D', 9);
-impl_timer_channel_loc!(1, CcLoc::Loc17, 'D', 10);
-impl_timer_channel_loc!(1, CcLoc::Loc18, 'D', 11);
-impl_timer_channel_loc!(1, CcLoc::Loc19, 'D', 12);
-impl_timer_channel_loc!(1, CcLoc::Loc20, 'D', 13);
-impl_timer_channel_loc!(1, CcLoc::Loc21, 'D', 14);
-impl_timer_channel_loc!(1, CcLoc::Loc22, 'D', 15);
-impl_timer_channel_loc!(1, CcLoc::Loc23, 'F', 0);
-impl_timer_channel_loc!(1, CcLoc::Loc24, 'F', 1);
-impl_timer_channel_loc!(1, CcLoc::Loc25, 'F', 2);
-impl_timer_channel_loc!(1, CcLoc::Loc26, 'F', 3);
-impl_timer_channel_loc!(1, CcLoc::Loc27, 'F', 4);
-impl_timer_channel_loc!(1, CcLoc::Loc28, 'F', 5);
-impl_timer_channel_loc!(1, CcLoc::Loc29, 'F', 6);
-impl_timer_channel_loc!(1, CcLoc::Loc30, 'F', 7);
-impl_timer_channel_loc!(1, CcLoc::Loc31, 'A', 0);
+impl_timer_channel_loc!(1, CcLoc::Loc0, PA1);
+impl_timer_channel_loc!(1, CcLoc::Loc1, PA2);
+impl_timer_channel_loc!(1, CcLoc::Loc2, PA3);
+impl_timer_channel_loc!(1, CcLoc::Loc3, PA4);
+impl_timer_channel_loc!(1, CcLoc::Loc4, PA5);
+impl_timer_channel_loc!(1, CcLoc::Loc5, PB11);
+impl_timer_channel_loc!(1, CcLoc::Loc6, PB12);
+impl_timer_channel_loc!(1, CcLoc::Loc7, PB13);
+impl_timer_channel_loc!(1, CcLoc::Loc8, PB14);
+impl_timer_channel_loc!(1, CcLoc::Loc9, PB15);
+impl_timer_channel_loc!(1, CcLoc::Loc10, PC6);
+impl_timer_channel_loc!(1, CcLoc::Loc11, PC7);
+impl_timer_channel_loc!(1, CcLoc::Loc12, PC8);
+impl_timer_channel_loc!(1, CcLoc::Loc13, PC9);
+impl_timer_channel_loc!(1, CcLoc::Loc14, PC10);
+impl_timer_channel_loc!(1, CcLoc::Loc15, PC11);
+impl_timer_channel_loc!(1, CcLoc::Loc16, PD9);
+impl_timer_channel_loc!(1, CcLoc::Loc17, PD10);
+impl_timer_channel_loc!(1, CcLoc::Loc18, PD11);
+impl_timer_channel_loc!(1, CcLoc::Loc19, PD12);
+impl_timer_channel_loc!(1, CcLoc::Loc20, PD13);
+impl_timer_channel_loc!(1, CcLoc::Loc21, PD14);
+impl_timer_channel_loc!(1, CcLoc::Loc22, PD15);
+impl_timer_channel_loc!(1, CcLoc::Loc23, PF0);
+impl_timer_channel_loc!(1, CcLoc::Loc24, PF1);
+impl_timer_channel_loc!(1, CcLoc::Loc25, PF2);
+impl_timer_channel_loc!(1, CcLoc::Loc26, PF3);
+impl_timer_channel_loc!(1, CcLoc::Loc27, PF4);
+impl_timer_channel_loc!(1, CcLoc::Loc28, PF5);
+impl_timer_channel_loc!(1, CcLoc::Loc29, PF6);
+impl_timer_channel_loc!(1, CcLoc::Loc30, PF7);
+impl_timer_channel_loc!(1, CcLoc::Loc31, PA0);
 
-impl_timer_channel_loc!(2, CcLoc::Loc0, 'A', 2);
-impl_timer_channel_loc!(2, CcLoc::Loc1, 'A', 3);
-impl_timer_channel_loc!(2, CcLoc::Loc2, 'A', 4);
-impl_timer_channel_loc!(2, CcLoc::Loc3, 'A', 5);
-impl_timer_channel_loc!(2, CcLoc::Loc4, 'B', 11);
-impl_timer_channel_loc!(2, CcLoc::Loc5, 'B', 12);
-impl_timer_channel_loc!(2, CcLoc::Loc6, 'B', 13);
-impl_timer_channel_loc!(2, CcLoc::Loc7, 'B', 14);
-impl_timer_channel_loc!(2, CcLoc::Loc8, 'B', 15);
-impl_timer_channel_loc!(2, CcLoc::Loc9, 'C', 6);
-impl_timer_channel_loc!(2, CcLoc::Loc10, 'C', 7);
-impl_timer_channel_loc!(2, CcLoc::Loc11, 'C', 8);
-impl_timer_channel_loc!(2, CcLoc::Loc12, 'C', 9);
-impl_timer_channel_loc!(2, CcLoc::Loc13, 'C', 10);
-impl_timer_channel_loc!(2, CcLoc::Loc14, 'C', 11);
-impl_timer_channel_loc!(2, CcLoc::Loc15, 'D', 9);
-impl_timer_channel_loc!(2, CcLoc::Loc16, 'D', 10);
-impl_timer_channel_loc!(2, CcLoc::Loc17, 'D', 11);
-impl_timer_channel_loc!(2, CcLoc::Loc18, 'D', 12);
-impl_timer_channel_loc!(2, CcLoc::Loc19, 'D', 13);
-impl_timer_channel_loc!(2, CcLoc::Loc20, 'D', 14);
-impl_timer_channel_loc!(2, CcLoc::Loc21, 'D', 15);
-impl_timer_channel_loc!(2, CcLoc::Loc22, 'F', 0);
-impl_timer_channel_loc!(2, CcLoc::Loc23, 'F', 1);
-impl_timer_channel_loc!(2, CcLoc::Loc24, 'F', 2);
-impl_timer_channel_loc!(2, CcLoc::Loc25, 'F', 3);
-impl_timer_channel_loc!(2, CcLoc::Loc26, 'F', 4);
-impl_timer_channel_loc!(2, CcLoc::Loc27, 'F', 5);
-impl_timer_channel_loc!(2, CcLoc::Loc28, 'F', 6);
-impl_timer_channel_loc!(2, CcLoc::Loc29, 'F', 7);
-impl_timer_channel_loc!(2, CcLoc::Loc30, 'A', 0);
-impl_timer_channel_loc!(2, CcLoc::Loc31, 'A', 1);
+impl_timer_channel_loc!(2, CcLoc::Loc0, PA2);
+impl_timer_channel_loc!(2, CcLoc::Loc1, PA3);
+impl_timer_channel_loc!(2, CcLoc::Loc2, PA4);
+impl_timer_channel_loc!(2, CcLoc::Loc3, PA5);
+impl_timer_channel_loc!(2, CcLoc::Loc4, PB11);
+impl_timer_channel_loc!(2, CcLoc::Loc5, PB12);
+impl_timer_channel_loc!(2, CcLoc::Loc6, PB13);
+impl_timer_channel_loc!(2, CcLoc::Loc7, PB14);
+impl_timer_channel_loc!(2, CcLoc::Loc8, PB15);
+impl_timer_channel_loc!(2, CcLoc::Loc9, PC6);
+impl_timer_channel_loc!(2, CcLoc::Loc10, PC7);
+impl_timer_channel_loc!(2, CcLoc::Loc11, PC8);
+impl_timer_channel_loc!(2, CcLoc::Loc12, PC9);
+impl_timer_channel_loc!(2, CcLoc::Loc13, PC10);
+impl_timer_channel_loc!(2, CcLoc::Loc14, PC11);
+impl_timer_channel_loc!(2, CcLoc::Loc15, PD9);
+impl_timer_channel_loc!(2, CcLoc::Loc16, PD10);
+impl_timer_channel_loc!(2, CcLoc::Loc17, PD11);
+impl_timer_channel_loc!(2, CcLoc::Loc18, PD12);
+impl_timer_channel_loc!(2, CcLoc::Loc19, PD13);
+impl_timer_channel_loc!(2, CcLoc::Loc20, PD14);
+impl_timer_channel_loc!(2, CcLoc::Loc21, PD15);
+impl_timer_channel_loc!(2, CcLoc::Loc22, PF0);
+impl_timer_channel_loc!(2, CcLoc::Loc23, PF1);
+impl_timer_channel_loc!(2, CcLoc::Loc24, PF2);
+impl_timer_channel_loc!(2, CcLoc::Loc25, PF3);
+impl_timer_channel_loc!(2, CcLoc::Loc26, PF4);
+impl_timer_channel_loc!(2, CcLoc::Loc27, PF5);
+impl_timer_channel_loc!(2, CcLoc::Loc28, PF6);
+impl_timer_channel_loc!(2, CcLoc::Loc29, PF7);
+impl_timer_channel_loc!(2, CcLoc::Loc30, PA0);
+impl_timer_channel_loc!(2, CcLoc::Loc31, PA1);
 
-impl_timer_channel_loc!(3, CcLoc::Loc0, 'A', 3);
-impl_timer_channel_loc!(3, CcLoc::Loc1, 'A', 4);
-impl_timer_channel_loc!(3, CcLoc::Loc2, 'A', 5);
-impl_timer_channel_loc!(3, CcLoc::Loc3, 'B', 11);
-impl_timer_channel_loc!(3, CcLoc::Loc4, 'B', 12);
-impl_timer_channel_loc!(3, CcLoc::Loc5, 'B', 13);
-impl_timer_channel_loc!(3, CcLoc::Loc6, 'B', 14);
-impl_timer_channel_loc!(3, CcLoc::Loc7, 'B', 15);
-impl_timer_channel_loc!(3, CcLoc::Loc8, 'C', 6);
-impl_timer_channel_loc!(3, CcLoc::Loc9, 'C', 7);
-impl_timer_channel_loc!(3, CcLoc::Loc10, 'C', 8);
-impl_timer_channel_loc!(3, CcLoc::Loc11, 'C', 9);
-impl_timer_channel_loc!(3, CcLoc::Loc12, 'C', 10);
-impl_timer_channel_loc!(3, CcLoc::Loc13, 'C', 11);
-impl_timer_channel_loc!(3, CcLoc::Loc14, 'D', 9);
-impl_timer_channel_loc!(3, CcLoc::Loc15, 'D', 10);
-impl_timer_channel_loc!(3, CcLoc::Loc16, 'D', 11);
-impl_timer_channel_loc!(3, CcLoc::Loc17, 'D', 12);
-impl_timer_channel_loc!(3, CcLoc::Loc18, 'D', 13);
-impl_timer_channel_loc!(3, CcLoc::Loc19, 'D', 14);
-impl_timer_channel_loc!(3, CcLoc::Loc20, 'D', 15);
-impl_timer_channel_loc!(3, CcLoc::Loc21, 'F', 0);
-impl_timer_channel_loc!(3, CcLoc::Loc22, 'F', 1);
-impl_timer_channel_loc!(3, CcLoc::Loc23, 'F', 2);
-impl_timer_channel_loc!(3, CcLoc::Loc24, 'F', 3);
-impl_timer_channel_loc!(3, CcLoc::Loc25, 'F', 4);
-impl_timer_channel_loc!(3, CcLoc::Loc26, 'F', 5);
-impl_timer_channel_loc!(3, CcLoc::Loc27, 'F', 6);
-impl_timer_channel_loc!(3, CcLoc::Loc28, 'F', 7);
-impl_timer_channel_loc!(3, CcLoc::Loc29, 'A', 0);
-impl_timer_channel_loc!(3, CcLoc::Loc30, 'A', 1);
-impl_timer_channel_loc!(3, CcLoc::Loc31, 'A', 2);
+impl_timer_channel_loc!(3, CcLoc::Loc0, PA3);
+impl_timer_channel_loc!(3, CcLoc::Loc1, PA4);
+impl_timer_channel_loc!(3, CcLoc::Loc2, PA5);
+impl_timer_channel_loc!(3, CcLoc::Loc3, PB11);
+impl_timer_channel_loc!(3, CcLoc::Loc4, PB12);
+impl_timer_channel_loc!(3, CcLoc::Loc5, PB13);
+impl_timer_channel_loc!(3, CcLoc::Loc6, PB14);
+impl_timer_channel_loc!(3, CcLoc::Loc7, PB15);
+impl_timer_channel_loc!(3, CcLoc::Loc8, PC6);
+impl_timer_channel_loc!(3, CcLoc::Loc9, PC7);
+impl_timer_channel_loc!(3, CcLoc::Loc10, PC8);
+impl_timer_channel_loc!(3, CcLoc::Loc11, PC9);
+impl_timer_channel_loc!(3, CcLoc::Loc12, PC10);
+impl_timer_channel_loc!(3, CcLoc::Loc13, PC11);
+impl_timer_channel_loc!(3, CcLoc::Loc14, PD9);
+impl_timer_channel_loc!(3, CcLoc::Loc15, PD10);
+impl_timer_channel_loc!(3, CcLoc::Loc16, PD11);
+impl_timer_channel_loc!(3, CcLoc::Loc17, PD12);
+impl_timer_channel_loc!(3, CcLoc::Loc18, PD13);
+impl_timer_channel_loc!(3, CcLoc::Loc19, PD14);
+impl_timer_channel_loc!(3, CcLoc::Loc20, PD15);
+impl_timer_channel_loc!(3, CcLoc::Loc21, PF0);
+impl_timer_channel_loc!(3, CcLoc::Loc22, PF1);
+impl_timer_channel_loc!(3, CcLoc::Loc23, PF2);
+impl_timer_channel_loc!(3, CcLoc::Loc24, PF3);
+impl_timer_channel_loc!(3, CcLoc::Loc25, PF4);
+impl_timer_channel_loc!(3, CcLoc::Loc26, PF5);
+impl_timer_channel_loc!(3, CcLoc::Loc27, PF6);
+impl_timer_channel_loc!(3, CcLoc::Loc28, PF7);
+impl_timer_channel_loc!(3, CcLoc::Loc29, PA0);
+impl_timer_channel_loc!(3, CcLoc::Loc30, PA1);
+impl_timer_channel_loc!(3, CcLoc::Loc31, PA2);

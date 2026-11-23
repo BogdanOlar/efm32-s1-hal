@@ -8,7 +8,7 @@ use critical_section::Mutex;
 use defmt::info;
 use defmt_rtt as _;
 use efm32_hal::{
-    gpio::exti::{self, ExtiEdge, ExtiId},
+    gpio::exti::{self, ExtiEdge, ExtiId, ExtiInput},
     pac::Interrupt,
     prelude::*,
 };
@@ -36,12 +36,10 @@ fn main() -> ! {
     gpio.port_f.set_din_dis_alt(DataInCtrl::Disabled);
 
     // ---- Btn 0 ----
-    let mut btn0 = gpio
-        .pf6
-        .into_mode::<InFloat>()
-        .into_exti_bound_pin(gpio.exti4ctrl, btn0_exti_handler);
-    btn0.exti_ctrl_ref_mut().edge_select(ExtiEdge::Falling);
-    btn0.exti_ctrl_ref_mut().enable();
+    let mut btn0 = ExtiInput::new(p.PF6, p.Exti4, Pull::None);
+    btn0.set_handler(btn0_exti_handler);
+    btn0.set_edge(ExtiEdge::Falling);
+    btn0.enable();
 
     loop {
         info!("Thread WAKE");

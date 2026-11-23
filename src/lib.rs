@@ -25,10 +25,20 @@ pub mod timer;
 pub mod timer_le;
 pub mod usart;
 
-// Generate the HAL peripheral types
+// Generate the HAL peripheral types. Every pin of the chip has a type, even the pins that the package doesn't bond
+// out, so that the pin tables of the drivers don't depend on the package.
 embassy_hal_internal::peripherals_definition!(
     Acmp0, Adc, Idac, Gpio, I2c, Usart0, Usart1, Timer0, Timer1, Gpcrc, Cryotimer, Rtcc, LeTimer0,
     LeUart0, Pcnt, Wdog0, Msc, Fpueh, Ldma, Emu, Cmu, Rmu, Prs, Crypto,
+    // GPIO pins
+    PA0, PA1, PA2, PA3, PA4, PA5, PB11, PB12, PB13, PB14, PB15, PC6, PC7, PC8, PC9, PC10, PC11,
+    PD9, PD10, PD11, PD12, PD13, PD14, PD15, PF0, PF1, PF2, PF3, PF4, PF5, PF6, PF7,
+    // GPIO external interrupts
+    Exti0, Exti1, Exti2, Exti3, Exti4, Exti5, Exti6, Exti7, Exti8, Exti9, Exti10, Exti11, Exti12,
+    Exti13, Exti14, Exti15,
+    // The debug pins PF0..PF3, released as GPIO pins with `gpio::debug::release`
+    #[cfg(feature = "use_debug_pins_as_gpio")]
+    DebugPins,
 );
 
 // Generate the HAL peripheral singletons. Corresponding drivers can use these to create driver instances.
@@ -61,6 +71,66 @@ embassy_hal_internal::peripherals_struct!(
     Rmu,
     Prs,
     Crypto,
+    // GPIO pins bonded out by the package. The debug pins PF0..PF3 are released with `gpio::debug::release`.
+    PA0,
+    PA1,
+    #[cfg(feature = "qfn48")]
+    PA2,
+    #[cfg(feature = "qfn48")]
+    PA3,
+    #[cfg(feature = "qfn48")]
+    PA4,
+    #[cfg(feature = "qfn48")]
+    PA5,
+    PB11,
+    PB12,
+    PB13,
+    PB14,
+    PB15,
+    #[cfg(feature = "qfn48")]
+    PC6,
+    #[cfg(any(feature = "qfn32", feature = "qfn48"))]
+    PC7,
+    #[cfg(any(feature = "qfn32", feature = "qfn48"))]
+    PC8,
+    #[cfg(any(feature = "qfn32", feature = "qfn48"))]
+    PC9,
+    PC10,
+    PC11,
+    PD9,
+    PD10,
+    PD11,
+    PD12,
+    PD13,
+    PD14,
+    PD15,
+    #[cfg(any(feature = "qfn32", feature = "qfn48"))]
+    PF4,
+    #[cfg(feature = "qfn48")]
+    PF5,
+    #[cfg(feature = "qfn48")]
+    PF6,
+    #[cfg(feature = "qfn48")]
+    PF7,
+    // GPIO external interrupts
+    Exti0,
+    Exti1,
+    Exti2,
+    Exti3,
+    Exti4,
+    Exti5,
+    Exti6,
+    Exti7,
+    Exti8,
+    Exti9,
+    Exti10,
+    Exti11,
+    Exti12,
+    Exti13,
+    Exti14,
+    Exti15,
+    #[cfg(feature = "use_debug_pins_as_gpio")]
+    DebugPins,
 );
 
 pub use embassy_hal_internal::{Peri, PeripheralType};
@@ -73,6 +143,8 @@ pub use embassy_hal_internal::{Peri, PeripheralType};
 pub fn init() -> Peripherals {
     // Return the HAL peripherals
     let peripherals = Peripherals::take();
+
+    gpio::init();
 
     // FIXME: configure the clocks according to the caller's given config
     let cmu = crate::cmu::Cmu::new(unsafe { peripherals.Cmu.clone_unchecked() }).with_hf_clk(
@@ -121,13 +193,8 @@ pub mod prelude {
     pub use crate::{
         cmu::{Cmu, HfClockPrescaler, HfClockSource, LfClockSource},
         gpio::{
-            Gpio, GpioError,
-            pin::mode::{
-                Analog, Disabled, DisabledPu, InFilt, InFloat, InPd, InPdFilt, InPu, InPuFilt,
-                OutOd, OutOdAlt, OutOdFilt, OutOdFiltAlt, OutOdPu, OutOdPuAlt, OutOdPuFilt,
-                OutOdPuFiltAlt, OutOs, OutOsPd, OutPp, OutPpAlt,
-            },
-            port::{DataInCtrl, DriveStrength},
+            DataInCtrl, Drive, DriveStrength, Flex, Gpio, GpioError, Input, Level, Output,
+            OutputOpenDrain, Pull,
         },
         usart::spi::{BitOrder, Config, SpiError, SpiParts, dma::Spi},
     };

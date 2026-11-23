@@ -7,22 +7,12 @@ pub mod dma;
 use crate::pac::usart::vals::{Clkloc, Cshold, Cssetup, Databits, Parity, Rxloc, Stopbits, Txloc};
 use crate::{
     dma::DmaError,
-    gpio::{
-        dynamic::DynamicPin,
-        pin::{
-            Pin, PinId, PinInfo,
-            mode::{InputMode, OutputMode},
-        },
-        port::PortId,
-    },
+    gpio::{Drive, Flex, Pin, Pull},
     usart::{UsartId, UsartInstance},
 };
 use core::cmp::max;
 use embassy_hal_internal::Peri;
-use embedded_hal::{
-    digital::{InputPin, OutputPin},
-    spi::{Error, ErrorKind, ErrorType, Mode, Phase, Polarity, SpiBus},
-};
+use embedded_hal::spi::{Error, ErrorKind, ErrorType, Mode, Phase, Polarity, SpiBus};
 
 /// SPI filler byte
 ///
@@ -47,15 +37,6 @@ impl<'d, T: UsartInstance> SpiBlocking<'d, T> {
         self.low_level.set_config(config);
     }
 
-    /// Drop self, and release respurces used to construct this driver
-    ///
-    /// # Returns
-    ///
-    /// (Spi HAL peripheral, CLK pin, TX pin, RX pin)
-    pub fn release(self) -> (Peri<'d, T>, DynamicPin, DynamicPin, DynamicPin) {
-        self.low_level.release()
-    }
-
     fn wait_tx_complete(&self) -> Result<(), SpiError> {
         // TODO: maybe calculate a counter based on minimum possible baudrate.
         const MAX_COUNT: u32 = 1_000_000;
@@ -75,26 +56,25 @@ impl<'d, T: UsartInstance> SpiBlocking<'d, T> {
 
 /// SPI master
 ///
-/// All build-time validity (which pins may serve as CLK/TX/RX) is enforced at compile time by the generic [`SpiPins`]
-/// builder, which WILL degrade any type-state pins to [`DynamicPin`]s.
+/// Which pins may serve as CLK/TX/RX is enforced at compile time by [`SpiParts::new`].
 ///
 /// The SPI operating parameters are supplied via [`Config`].
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 struct SpiLowLevel<'d, T: UsartInstance> {
     peri: Peri<'d, T>,
-    pin_clk: DynamicPin,
-    pin_tx: DynamicPin,
-    pin_rx: DynamicPin,
+    _pin_clk: Flex<'d>,
+    _pin_tx: Flex<'d>,
+    _pin_rx: Flex<'d>,
 }
 
 impl<'d, T: UsartInstance> SpiLowLevel<'d, T> {
     pub(crate) fn new(pins: SpiParts<'d, T>, config: &Config) -> Self {
         let mut instance = Self {
             peri: pins.peri,
-            pin_clk: pins.pin_clk,
-            pin_tx: pins.pin_tx,
-            pin_rx: pins.pin_rx,
+            _pin_clk: pins.pin_clk,
+            _pin_tx: pins.pin_tx,
+            _pin_rx: pins.pin_rx,
         };
         let p = instance.peri.regs();
 
@@ -164,15 +144,6 @@ impl<'d, T: UsartInstance> SpiLowLevel<'d, T> {
         instance.set_config(config);
 
         instance
-    }
-
-    /// Release the resources used to create this SPI instance
-    ///
-    /// # Returns
-    ///
-    /// (Spi HAL peripheral, CLK pin, TX pin, RX pin)
-    fn release(self) -> (Peri<'d, T>, DynamicPin, DynamicPin, DynamicPin) {
-        (self.peri, self.pin_clk, self.pin_tx, self.pin_rx)
     }
 
     /// Set the SPI loopback flag
@@ -299,95 +270,62 @@ impl<'d, T: UsartInstance> SpiLowLevel<'d, T> {
     }
 }
 
-/// The USART peripheral and CLK/TX/RX pins an [`Spi`] driver is built from.
+/// The USART peripheral and CLK/TX/RX pins an [`dma::Spi`] driver is built from.
 ///
-/// `SpiPins` is constructed via [`SpiPins::new`], which enforces at compile time that:
-///   - `PCLK` is a pin usable as the SPI clock output ([`UsartClkPin`]),
-///   - `PTX` is a pin usable as the SPI MOSI/TX output ([`UsartTxPin`]),
-///   - `PRX` is a pin usable as the SPI MISO/RX input ([`UsartRxPin`]).
+/// `SpiParts` is constructed via [`SpiParts::new`], which enforces at compile time that:
+///   - the CLK pin is usable as the SPI clock output ([`UsartClkPin`]),
+///   - the TX pin is usable as the SPI MOSI/TX output ([`UsartTxPin`]),
+///   - the RX pin is usable as the SPI MISO/RX input ([`UsartRxPin`]).
 ///
-/// The USART peripheral is selected by passing its singleton (`[`peripherals::Usart0`]` or
-/// `[`peripherals::Usart1`]`, from [`crate::efm32_init`]); the singleton is stored as a
-/// [`PeripheralRef`] and moved into the [`Spi`] driver by [`Spi::new`], so the same peripheral
-/// cannot be used to build a second `Spi`. `SpiPins::new` erases the pins into [`DynamicPin`]s
-/// (extracting the routing locations first), so the pin part of `SpiPins` is fully non-generic.
+/// The USART peripheral is selected by passing its singleton (`p.Usart0` or `p.Usart1`, from [`crate::init`]),
+/// which is moved into the [`dma::Spi`] driver by [`dma::Spi::new`], so the same peripheral cannot be used to build a second
+/// `Spi`. `SpiParts::new` erases the pins into [`Flex`] drivers (reading the routing locations first), so `SpiParts`
+/// is not generic over the pins.
 ///
-/// `SpiPins` only carries the peripheral and pin routing; the SPI operating mode, baudrate, bit
-/// order, loopback and sample delay are all configured via the [`Config`] passed to [`Spi::new`].
+/// `SpiParts` only carries the peripheral and pin routing; the SPI operating mode, baudrate, bit
+/// order, loopback and sample delay are all configured via the [`Config`] passed to [`dma::Spi::new`].
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct SpiParts<'d, T: UsartInstance> {
     peri: Peri<'d, T>,
-    pin_clk: DynamicPin,
-    pin_tx: DynamicPin,
-    pin_rx: DynamicPin,
+    pin_clk: Flex<'d>,
+    pin_tx: Flex<'d>,
+    pin_rx: Flex<'d>,
     clk_loc: u8,
     tx_loc: u8,
     rx_loc: u8,
 }
 
 impl<'d, T: UsartInstance> SpiParts<'d, T> {
-    /// Collect the USART peripheral and its CLK/TX/RX pins for an [`Spi`] driver.
+    /// Collect the USART peripheral and its CLK/TX/RX pins for an [`dma::Spi`] driver.
     ///
-    /// The USART peripheral is selected by passing its singleton (`[`peripherals::Usart0`]` or
-    /// `[`peripherals::Usart1`]`, from [`crate::efm32_init`]); the singleton is *consumed* (moved
-    /// in) so the same peripheral cannot be used to build a second `Spi`. The trait bounds
-    /// guarantee that only pin types valid as SPI CLK/TX/RX are accepted, so the returned
-    /// `SpiPins` always represents a valid pin combination. The pins are type-erased into
-    /// [`DynamicPin`]s. SPI operating parameters (mode, baudrate, ...) are supplied separately
-    /// via [`Config`] to [`Spi::new`].
-    pub fn new<PCLK, PTX, PRX>(peri: Peri<'d, T>, pin_clk: PCLK, pin_tx: PTX, pin_rx: PRX) -> Self
-    where
-        PCLK: OutputPin + UsartClkPin + PinInfo,
-        PTX: OutputPin + UsartTxPin + PinInfo,
-        PRX: InputPin + UsartRxPin + PinInfo,
-    {
-        // Extract the routing locations before erasing, since `UsartClkPin`/`UsartTxPin`/
-        // `UsartRxPin` are only implemented for `Pin` types.
+    /// The USART peripheral is selected by passing its singleton (`p.Usart0` or `p.Usart1`). The trait bounds
+    /// guarantee that only pins which can be routed as the SPI CLK/TX/RX of the USART are accepted. CLK and TX are
+    /// configured as push-pull outputs, and RX as an input. SPI operating parameters (mode, baudrate, ...) are
+    /// supplied separately via [`Config`] to [`dma::Spi::new`].
+    ///
+    /// Dropping the driver disconnects the pins. Pass `p.PC6.reborrow()` (etc.) instead of `p.PC6` to use the pins
+    /// again after the driver is dropped.
+    pub fn new(
+        peri: Peri<'d, T>,
+        pin_clk: Peri<'d, impl UsartClkPin>,
+        pin_tx: Peri<'d, impl UsartTxPin>,
+        pin_rx: Peri<'d, impl UsartRxPin>,
+    ) -> Self {
+        // Read the routing locations before erasing the pins, since the location traits are only implemented for the
+        // pin singletons
         let clk_loc = pin_clk.loc();
         let tx_loc = pin_tx.loc();
         let rx_loc = pin_rx.loc();
 
+        let mut pin_clk = Flex::new(pin_clk);
+        pin_clk.set_as_output(Drive::Primary);
+        let mut pin_tx = Flex::new(pin_tx);
+        pin_tx.set_as_output(Drive::Primary);
+        let mut pin_rx = Flex::new(pin_rx);
+        pin_rx.set_as_input(Pull::None, false);
+
         Self {
-            peri,
-            pin_clk: DynamicPin::new(pin_clk.port(), pin_clk.pin(), pin_clk.mode()),
-            pin_tx: DynamicPin::new(pin_tx.port(), pin_tx.pin(), pin_tx.mode()),
-            pin_rx: DynamicPin::new(pin_rx.port(), pin_rx.pin(), pin_rx.mode()),
-            clk_loc,
-            tx_loc,
-            rx_loc,
-        }
-    }
-
-    /// Collect the USART peripheral and its CLK/TX/RX pins for an [`Spi`] driver, using
-    /// already type-erased [`DynamicPin`]s.
-    ///
-    /// Unlike [`SpiPins::new`], which enforces pin/role validity at compile time via trait
-    /// bounds, `try_new` validates at runtime that:
-    ///   - the CLK and TX pins are valid SPI clock/TX pins and are in an output mode,
-    ///   - the RX pin is a valid SPI RX pin and is in an input mode.
-    ///
-    /// Returns [`Err(SpiError::InvalidPin)`] if any pin is invalid for its role or in the wrong
-    /// mode.
-    pub fn try_new(
-        peri: Peri<'d, T>,
-        pin_clk: DynamicPin,
-        pin_tx: DynamicPin,
-        pin_rx: DynamicPin,
-    ) -> Result<Self, SpiError> {
-        let clk_loc = clk_loc(pin_clk.port(), pin_clk.pin()).ok_or(SpiError::InvalidPin)?;
-        let tx_loc = tx_loc(pin_tx.port(), pin_tx.pin()).ok_or(SpiError::InvalidPin)?;
-        let rx_loc = rx_loc(pin_rx.port(), pin_rx.pin()).ok_or(SpiError::InvalidPin)?;
-
-        // CLK and TX must be output pins; RX must be an input pin.
-        if !pin_clk.mode().writable() || !pin_tx.mode().writable() {
-            return Err(SpiError::InvalidPin);
-        }
-        if !pin_rx.mode().readable_input() {
-            return Err(SpiError::InvalidPin);
-        }
-
-        Ok(Self {
             peri,
             pin_clk,
             pin_tx,
@@ -395,7 +333,7 @@ impl<'d, T: UsartInstance> SpiParts<'d, T> {
             clk_loc,
             tx_loc,
             rx_loc,
-        })
+        }
     }
 }
 
@@ -515,9 +453,6 @@ impl Config {
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum SpiError {
-    /// A pin passed to `SpiPins::try_new` is not valid for its SPI role (CLK/TX/RX), or is in
-    /// the wrong mode (CLK/TX must be an output, RX must be an input).
-    InvalidPin,
     /// Tx underflow
     TxUnderflow,
     /// Rx underflow
@@ -679,7 +614,7 @@ impl<'d, T: UsartInstance> SpiBus<u8> for SpiBlocking<'d, T> {
 ///
 /// Please consult the [Data Sheet - page 85](../../../../../doc/efm32pg1-datasheet.pdf#page=85) (`US0_CLK` or `US1_CLK` Alternate
 /// Functionality) to see which pins can be used as SPI clock pins.
-pub trait UsartClkPin {
+pub trait UsartClkPin: Pin {
     /// Value to be written to USARTn_ROUTELOC0 to select the pin which wil function as the CLK pin
     /// `Pin` types which can function as CLK pins will implement this trait
     fn loc(&self) -> u8;
@@ -688,11 +623,8 @@ pub trait UsartClkPin {
 /// Implement the `UsartClkPin` trait for the `US0_CLK`/`US1_CLK` alternate function.
 /// See [Data Sheet](../../../../../doc/efm32pg1-datasheet.pdf#page=86).
 macro_rules! impl_clock_loc {
-    ($loc:literal, $port:literal, $pin:literal) => {
-        impl<MODE> UsartClkPin for Pin<$port, $pin, MODE>
-        where
-            MODE: OutputMode,
-        {
+    ($loc:literal, $pin:ident) => {
+        impl UsartClkPin for crate::peripherals::$pin {
             fn loc(&self) -> u8 {
                 $loc
             }
@@ -700,38 +632,38 @@ macro_rules! impl_clock_loc {
     };
 }
 
-impl_clock_loc!(0, 'A', 2);
-impl_clock_loc!(1, 'A', 3);
-impl_clock_loc!(2, 'A', 4);
-impl_clock_loc!(3, 'A', 5);
-impl_clock_loc!(4, 'B', 11);
-impl_clock_loc!(5, 'B', 12);
-impl_clock_loc!(6, 'B', 13);
-impl_clock_loc!(7, 'B', 14);
-impl_clock_loc!(8, 'B', 15);
-impl_clock_loc!(9, 'C', 6);
-impl_clock_loc!(10, 'C', 7);
-impl_clock_loc!(11, 'C', 8);
-impl_clock_loc!(12, 'C', 9);
-impl_clock_loc!(13, 'C', 10);
-impl_clock_loc!(14, 'C', 11);
-impl_clock_loc!(15, 'D', 9);
-impl_clock_loc!(16, 'D', 10);
-impl_clock_loc!(17, 'D', 11);
-impl_clock_loc!(18, 'D', 12);
-impl_clock_loc!(19, 'D', 13);
-impl_clock_loc!(20, 'D', 14);
-impl_clock_loc!(21, 'D', 15);
-impl_clock_loc!(22, 'F', 0);
-impl_clock_loc!(23, 'F', 1);
-impl_clock_loc!(24, 'F', 2);
-impl_clock_loc!(25, 'F', 3);
-impl_clock_loc!(26, 'F', 4);
-impl_clock_loc!(27, 'F', 5);
-impl_clock_loc!(28, 'F', 6);
-impl_clock_loc!(29, 'F', 7);
-impl_clock_loc!(30, 'A', 0);
-impl_clock_loc!(31, 'A', 1);
+impl_clock_loc!(0, PA2);
+impl_clock_loc!(1, PA3);
+impl_clock_loc!(2, PA4);
+impl_clock_loc!(3, PA5);
+impl_clock_loc!(4, PB11);
+impl_clock_loc!(5, PB12);
+impl_clock_loc!(6, PB13);
+impl_clock_loc!(7, PB14);
+impl_clock_loc!(8, PB15);
+impl_clock_loc!(9, PC6);
+impl_clock_loc!(10, PC7);
+impl_clock_loc!(11, PC8);
+impl_clock_loc!(12, PC9);
+impl_clock_loc!(13, PC10);
+impl_clock_loc!(14, PC11);
+impl_clock_loc!(15, PD9);
+impl_clock_loc!(16, PD10);
+impl_clock_loc!(17, PD11);
+impl_clock_loc!(18, PD12);
+impl_clock_loc!(19, PD13);
+impl_clock_loc!(20, PD14);
+impl_clock_loc!(21, PD15);
+impl_clock_loc!(22, PF0);
+impl_clock_loc!(23, PF1);
+impl_clock_loc!(24, PF2);
+impl_clock_loc!(25, PF3);
+impl_clock_loc!(26, PF4);
+impl_clock_loc!(27, PF5);
+impl_clock_loc!(28, PF6);
+impl_clock_loc!(29, PF7);
+impl_clock_loc!(30, PA0);
+impl_clock_loc!(31, PA1);
 
 /// Marker trait to enforce which (output) pins can be used as an SPI Tx output.
 ///
@@ -751,7 +683,7 @@ impl_clock_loc!(31, 'A', 1);
 ///
 /// Please consult the [Data Sheet - page 85](../../../../../doc/efm32pg1-datasheet.pdf#page=85) (`US0_TX` or `US1_TX` Alternate
 /// Functionality) to see which pins can be used as SPI Tx pins.
-pub trait UsartTxPin {
+pub trait UsartTxPin: Pin {
     /// Value to be written to USARTn_ROUTELOC0 to select the pin which wil function as the TX pin
     /// `Pin` types which can function as TX pins will implement this trait
     fn loc(&self) -> u8;
@@ -760,11 +692,8 @@ pub trait UsartTxPin {
 /// Implement the `UsartTxPin` trait for the `US0_TX`/`US1_TX` alternate function.
 /// See [Data Sheet](../../../../../doc/efm32pg1-datasheet.pdf#page=86).
 macro_rules! impl_tx_loc {
-    ($loc:literal, $port:literal, $pin:literal) => {
-        impl<MODE> UsartTxPin for Pin<$port, $pin, MODE>
-        where
-            MODE: OutputMode,
-        {
+    ($loc:literal, $pin:ident) => {
+        impl UsartTxPin for crate::peripherals::$pin {
             fn loc(&self) -> u8 {
                 $loc
             }
@@ -772,38 +701,38 @@ macro_rules! impl_tx_loc {
     };
 }
 
-impl_tx_loc!(0, 'A', 0);
-impl_tx_loc!(1, 'A', 1);
-impl_tx_loc!(2, 'A', 2);
-impl_tx_loc!(3, 'A', 3);
-impl_tx_loc!(4, 'A', 4);
-impl_tx_loc!(5, 'A', 5);
-impl_tx_loc!(6, 'B', 11);
-impl_tx_loc!(7, 'B', 12);
-impl_tx_loc!(8, 'B', 13);
-impl_tx_loc!(9, 'B', 14);
-impl_tx_loc!(10, 'B', 15);
-impl_tx_loc!(11, 'C', 6);
-impl_tx_loc!(12, 'C', 7);
-impl_tx_loc!(13, 'C', 8);
-impl_tx_loc!(14, 'C', 9);
-impl_tx_loc!(15, 'C', 10);
-impl_tx_loc!(16, 'C', 11);
-impl_tx_loc!(17, 'D', 9);
-impl_tx_loc!(18, 'D', 10);
-impl_tx_loc!(19, 'D', 11);
-impl_tx_loc!(20, 'D', 12);
-impl_tx_loc!(21, 'D', 13);
-impl_tx_loc!(22, 'D', 14);
-impl_tx_loc!(23, 'D', 15);
-impl_tx_loc!(24, 'F', 0);
-impl_tx_loc!(25, 'F', 1);
-impl_tx_loc!(26, 'F', 2);
-impl_tx_loc!(27, 'F', 3);
-impl_tx_loc!(28, 'F', 4);
-impl_tx_loc!(29, 'F', 5);
-impl_tx_loc!(30, 'F', 6);
-impl_tx_loc!(31, 'F', 7);
+impl_tx_loc!(0, PA0);
+impl_tx_loc!(1, PA1);
+impl_tx_loc!(2, PA2);
+impl_tx_loc!(3, PA3);
+impl_tx_loc!(4, PA4);
+impl_tx_loc!(5, PA5);
+impl_tx_loc!(6, PB11);
+impl_tx_loc!(7, PB12);
+impl_tx_loc!(8, PB13);
+impl_tx_loc!(9, PB14);
+impl_tx_loc!(10, PB15);
+impl_tx_loc!(11, PC6);
+impl_tx_loc!(12, PC7);
+impl_tx_loc!(13, PC8);
+impl_tx_loc!(14, PC9);
+impl_tx_loc!(15, PC10);
+impl_tx_loc!(16, PC11);
+impl_tx_loc!(17, PD9);
+impl_tx_loc!(18, PD10);
+impl_tx_loc!(19, PD11);
+impl_tx_loc!(20, PD12);
+impl_tx_loc!(21, PD13);
+impl_tx_loc!(22, PD14);
+impl_tx_loc!(23, PD15);
+impl_tx_loc!(24, PF0);
+impl_tx_loc!(25, PF1);
+impl_tx_loc!(26, PF2);
+impl_tx_loc!(27, PF3);
+impl_tx_loc!(28, PF4);
+impl_tx_loc!(29, PF5);
+impl_tx_loc!(30, PF6);
+impl_tx_loc!(31, PF7);
 
 /// Marker trait to enforce which (input) pins can be used as an SPI Rx input.
 ///
@@ -823,7 +752,7 @@ impl_tx_loc!(31, 'F', 7);
 ///
 /// Please consult the [Data Sheet - page 86](../../../../../doc/efm32pg1-datasheet.pdf#page=86) (`US0_RX` or `US1_RX` Alternate
 /// Functionality) to see which pins can be used as SPI Rx pins.
-pub trait UsartRxPin {
+pub trait UsartRxPin: Pin {
     /// Value to be written to USARTn_ROUTELOC0 to select the pin which wil function as the RX pin
     /// `Pin` types which can function as RX pins will implement this trait
     fn loc(&self) -> u8;
@@ -832,11 +761,8 @@ pub trait UsartRxPin {
 /// Implement the `UsartRxPin` trait for the `US0_RX`/`US1_RX` alternate function.
 /// See [Data Sheet](../../../../../doc/efm32pg1-datasheet.pdf#page=86).
 macro_rules! impl_rx_loc {
-    ($loc:literal, $port:literal, $pin:literal) => {
-        impl<MODE> UsartRxPin for Pin<$port, $pin, MODE>
-        where
-            MODE: InputMode,
-        {
+    ($loc:literal, $pin:ident) => {
+        impl UsartRxPin for crate::peripherals::$pin {
             fn loc(&self) -> u8 {
                 $loc
             }
@@ -844,38 +770,38 @@ macro_rules! impl_rx_loc {
     };
 }
 
-impl_rx_loc!(0, 'A', 1);
-impl_rx_loc!(1, 'A', 2);
-impl_rx_loc!(2, 'A', 3);
-impl_rx_loc!(3, 'A', 4);
-impl_rx_loc!(4, 'A', 5);
-impl_rx_loc!(5, 'B', 11);
-impl_rx_loc!(6, 'B', 12);
-impl_rx_loc!(7, 'B', 13);
-impl_rx_loc!(8, 'B', 14);
-impl_rx_loc!(9, 'B', 15);
-impl_rx_loc!(10, 'C', 6);
-impl_rx_loc!(11, 'C', 7);
-impl_rx_loc!(12, 'C', 8);
-impl_rx_loc!(13, 'C', 9);
-impl_rx_loc!(14, 'C', 10);
-impl_rx_loc!(15, 'C', 11);
-impl_rx_loc!(16, 'D', 9);
-impl_rx_loc!(17, 'D', 10);
-impl_rx_loc!(18, 'D', 11);
-impl_rx_loc!(19, 'D', 12);
-impl_rx_loc!(20, 'D', 13);
-impl_rx_loc!(21, 'D', 14);
-impl_rx_loc!(22, 'D', 15);
-impl_rx_loc!(23, 'F', 0);
-impl_rx_loc!(24, 'F', 1);
-impl_rx_loc!(25, 'F', 2);
-impl_rx_loc!(26, 'F', 3);
-impl_rx_loc!(27, 'F', 4);
-impl_rx_loc!(28, 'F', 5);
-impl_rx_loc!(29, 'F', 6);
-impl_rx_loc!(30, 'F', 7);
-impl_rx_loc!(31, 'A', 0);
+impl_rx_loc!(0, PA1);
+impl_rx_loc!(1, PA2);
+impl_rx_loc!(2, PA3);
+impl_rx_loc!(3, PA4);
+impl_rx_loc!(4, PA5);
+impl_rx_loc!(5, PB11);
+impl_rx_loc!(6, PB12);
+impl_rx_loc!(7, PB13);
+impl_rx_loc!(8, PB14);
+impl_rx_loc!(9, PB15);
+impl_rx_loc!(10, PC6);
+impl_rx_loc!(11, PC7);
+impl_rx_loc!(12, PC8);
+impl_rx_loc!(13, PC9);
+impl_rx_loc!(14, PC10);
+impl_rx_loc!(15, PC11);
+impl_rx_loc!(16, PD9);
+impl_rx_loc!(17, PD10);
+impl_rx_loc!(18, PD11);
+impl_rx_loc!(19, PD12);
+impl_rx_loc!(20, PD13);
+impl_rx_loc!(21, PD14);
+impl_rx_loc!(22, PD15);
+impl_rx_loc!(23, PF0);
+impl_rx_loc!(24, PF1);
+impl_rx_loc!(25, PF2);
+impl_rx_loc!(26, PF3);
+impl_rx_loc!(27, PF4);
+impl_rx_loc!(28, PF5);
+impl_rx_loc!(29, PF6);
+impl_rx_loc!(30, PF7);
+impl_rx_loc!(31, PA0);
 
 /// Marker trait to enforce which (output) pins can be used as an SPI CS output.
 ///
@@ -883,7 +809,7 @@ impl_rx_loc!(31, 'A', 0);
 ///
 /// Please consult the [Data Sheet - page 85](../../../../../doc/efm32pg1-datasheet.pdf#page=85) (`US0_CS` or `US1_CS` Alternate
 /// Functionality) to see which pins can be used as SPI CS pins.
-pub trait UsartCsPin {
+pub trait UsartCsPin: Pin {
     /// Value to be written to USARTn_ROUTELOC0 to select the pin which wil function as the CS/SS pin
     /// `Pin` types which can function as CS/SS pins will implement this trait
     fn loc(&self) -> u8;
@@ -892,11 +818,8 @@ pub trait UsartCsPin {
 /// Implement the `UsartCsPin` trait for the `US0_CS`/`US1_CS` alternate function.
 /// See [Data Sheet](../../../../../doc/efm32pg1-datasheet.pdf#page=86).
 macro_rules! impl_cs_loc {
-    ($loc:literal, $port:literal, $pin:literal) => {
-        impl<MODE> UsartCsPin for Pin<$port, $pin, MODE>
-        where
-            MODE: OutputMode,
-        {
+    ($loc:literal, $pin:ident) => {
+        impl UsartCsPin for crate::peripherals::$pin {
             fn loc(&self) -> u8 {
                 $loc
             }
@@ -904,95 +827,35 @@ macro_rules! impl_cs_loc {
     };
 }
 
-impl_cs_loc!(0, 'A', 3);
-impl_cs_loc!(1, 'A', 4);
-impl_cs_loc!(2, 'A', 5);
-impl_cs_loc!(3, 'B', 11);
-impl_cs_loc!(4, 'B', 12);
-impl_cs_loc!(5, 'B', 13);
-impl_cs_loc!(6, 'B', 14);
-impl_cs_loc!(7, 'B', 15);
-impl_cs_loc!(8, 'C', 6);
-impl_cs_loc!(9, 'C', 7);
-impl_cs_loc!(10, 'C', 8);
-impl_cs_loc!(11, 'C', 9);
-impl_cs_loc!(12, 'C', 10);
-impl_cs_loc!(13, 'C', 11);
-impl_cs_loc!(14, 'D', 9);
-impl_cs_loc!(15, 'D', 10);
-impl_cs_loc!(16, 'D', 11);
-impl_cs_loc!(17, 'D', 12);
-impl_cs_loc!(18, 'D', 13);
-impl_cs_loc!(19, 'D', 14);
-impl_cs_loc!(20, 'D', 15);
-impl_cs_loc!(21, 'F', 0);
-impl_cs_loc!(22, 'F', 1);
-impl_cs_loc!(23, 'F', 2);
-impl_cs_loc!(24, 'F', 3);
-impl_cs_loc!(25, 'F', 4);
-impl_cs_loc!(26, 'F', 5);
-impl_cs_loc!(27, 'F', 6);
-impl_cs_loc!(28, 'F', 7);
-impl_cs_loc!(29, 'A', 0);
-impl_cs_loc!(30, 'A', 1);
-impl_cs_loc!(31, 'A', 2);
-
-/// Resolve the `ROUTELOC0` value for a CLK pin at runtime, or `None` if the pin is not a valid
-/// SPI clock pin. Mirrors the `impl_clock_loc!` macro table.
-const fn clk_loc(port: PortId, pin: PinId) -> Option<u8> {
-    let pin = pin as u8;
-    match port {
-        PortId::A if pin >= 2 && pin <= 5 => Some(pin - 2),
-        PortId::A if pin <= 1 => Some(30 + pin),
-        PortId::B if pin >= 11 && pin <= 15 => Some(4 + (pin - 11)),
-        PortId::C if pin >= 6 && pin <= 11 => Some(9 + (pin - 6)),
-        PortId::D if pin >= 9 && pin <= 15 => Some(15 + (pin - 9)),
-        PortId::F if pin <= 7 => Some(22 + pin),
-        _ => None,
-    }
-}
-
-/// Resolve the `ROUTELOC0` value for a TX pin at runtime, or `None` if the pin is not a valid
-/// SPI TX pin. Mirrors the `impl_tx_loc!` macro table.
-const fn tx_loc(port: PortId, pin: PinId) -> Option<u8> {
-    let pin = pin as u8;
-    match port {
-        PortId::A if pin <= 5 => Some(pin),
-        PortId::B if pin >= 11 && pin <= 15 => Some(6 + (pin - 11)),
-        PortId::C if pin >= 6 && pin <= 11 => Some(11 + (pin - 6)),
-        PortId::D if pin >= 9 && pin <= 15 => Some(17 + (pin - 9)),
-        PortId::F if pin <= 7 => Some(24 + pin),
-        _ => None,
-    }
-}
-
-/// Resolve the `ROUTELOC0` value for an RX pin at runtime, or `None` if the pin is not a valid
-/// SPI RX pin. Mirrors the `impl_rx_loc!` macro table.
-const fn rx_loc(port: PortId, pin: PinId) -> Option<u8> {
-    let pin = pin as u8;
-    match port {
-        PortId::A if pin >= 1 && pin <= 5 => Some(pin - 1),
-        PortId::A if pin == 0 => Some(31),
-        PortId::B if pin >= 11 && pin <= 15 => Some(5 + (pin - 11)),
-        PortId::C if pin >= 6 && pin <= 11 => Some(10 + (pin - 6)),
-        PortId::D if pin >= 9 && pin <= 15 => Some(16 + (pin - 9)),
-        PortId::F if pin <= 7 => Some(23 + pin),
-        _ => None,
-    }
-}
-
-/// Resolve the `ROUTELOC0` value for a CS pin at runtime, or `None` if the pin is not a valid
-/// SPI CS pin. Mirrors the `impl_cs_loc!` macro table.
-#[allow(dead_code)]
-const fn cs_loc(port: PortId, pin: PinId) -> Option<u8> {
-    let pin = pin as u8;
-    match port {
-        PortId::A if pin >= 3 && pin <= 5 => Some(pin - 3),
-        PortId::A if pin <= 2 => Some(29 + pin),
-        PortId::B if pin >= 11 && pin <= 15 => Some(3 + (pin - 11)),
-        PortId::C if pin >= 6 && pin <= 11 => Some(8 + (pin - 6)),
-        PortId::D if pin >= 9 && pin <= 15 => Some(14 + (pin - 9)),
-        PortId::F if pin <= 7 => Some(21 + pin),
-        _ => None,
-    }
-}
+impl_cs_loc!(0, PA3);
+impl_cs_loc!(1, PA4);
+impl_cs_loc!(2, PA5);
+impl_cs_loc!(3, PB11);
+impl_cs_loc!(4, PB12);
+impl_cs_loc!(5, PB13);
+impl_cs_loc!(6, PB14);
+impl_cs_loc!(7, PB15);
+impl_cs_loc!(8, PC6);
+impl_cs_loc!(9, PC7);
+impl_cs_loc!(10, PC8);
+impl_cs_loc!(11, PC9);
+impl_cs_loc!(12, PC10);
+impl_cs_loc!(13, PC11);
+impl_cs_loc!(14, PD9);
+impl_cs_loc!(15, PD10);
+impl_cs_loc!(16, PD11);
+impl_cs_loc!(17, PD12);
+impl_cs_loc!(18, PD13);
+impl_cs_loc!(19, PD14);
+impl_cs_loc!(20, PD15);
+impl_cs_loc!(21, PF0);
+impl_cs_loc!(22, PF1);
+impl_cs_loc!(23, PF2);
+impl_cs_loc!(24, PF3);
+impl_cs_loc!(25, PF4);
+impl_cs_loc!(26, PF5);
+impl_cs_loc!(27, PF6);
+impl_cs_loc!(28, PF7);
+impl_cs_loc!(29, PA0);
+impl_cs_loc!(30, PA1);
+impl_cs_loc!(31, PA2);

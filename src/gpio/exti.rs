@@ -23,70 +23,41 @@
 //! |    14    |   any  | 12, 13, 14, 15 |
 //! |    15    |   any  | 12, 13, 14, 15 |
 //!
-//! In order to ensure that binding an Exti to a Pin is always valid, the user is expected to convert their pin and exti
-//! into an [`ExtiBoundPin`].
-//!
-//! This ensures that:
-//!     - Only enabled pins can be bound to and exti (i.e. that the pin mode is not `Disabled`, `DisabledPu` or `Analog`)
-//!     - The mode of the pin does not change while it's bound to an exti
-//!     - Only valid Pin-Exti bindings are allowed
-//!
-//! When creating an [`ExtiBoundPin`], the interrupt handler for the bound exti has to be provided. The HAL will take
-//! care to call the apropriate handler whenever an Exti flag is raised, and it will also clear the Exti flag before
-//! executing the handler.
+//! An [`ExtiInput`] binds a pin to one of the external interrupt singletons (`p.Exti0`..`p.Exti15`). The table above
+//! is checked at compile time: the pin and the external interrupt must belong to the same [`Group`].
 //!
 //! ```rust,no_run
-//! fn handler(exti: ExtiId) {
+//! fn on_press(exti: ExtiId) {
 //!     // ...
 //! }
 //!
-//! // Typestate Pin
-//! let mut btn0 = gpio
-//!     .pf6
-//!     .into_mode::<InFloat>()
-//!     .into_exti_bound_pin(gpio.exti4ctrl, handler);
-//!
-//! // Dynamic Pin
-//! let mut btn1 = gpio
-//!     .pf7
-//!     .into_mode::<InFilt>()
-//!     .into_dynamic_pin()
-//!     .try_into_exti_bound_pin(gpio.exti5ctrl, handler)
-//!     .unwrap();
+//! let mut btn = ExtiInput::new(p.PF6, p.Exti6, Pull::None);
+//! btn.set_edge(ExtiEdge::Falling);
+//! btn.set_handler(on_press);
+//! btn.enable();
 //! ```
-//! Or you can also use a closure
-//! ```rust,no_run
-//! let mut btn0 = gpio
-//!     .pf6
-//!     .into_mode::<InFloat>()
-//!     .into_exti_bound_pin(gpio.exti4ctrl, |exti| {
-//!         // ...
-//!     });
-//! ```
-//! Unfortunatelly, since the closure in the example above will be constrained to a function pointer, it cannot capture
-//! any variables from its environment.
 //!
-//! Since this module provides a way for the user to run their code on specific external interrupts, both GPIO
-//! interrupt vectors are implemented here, so you don't have to worry about EVEN or ODD external interrupts.
+//! With one of the embassy features, an `ExtiInput` can also be awaited (`btn.wait_for_falling_edge().await`). The
+//! async methods select the edge, and enable and disable the external interrupt themselves.
 //!
+//! The HAL implements both GPIO interrupt vectors (`GPIO_EVEN` and `GPIO_ODD`), so you don't have to worry about
+//! EVEN or ODD external interrupts. The external interrupt flag is cleared before your handler runs.
 
 use crate::{
-    gpio::{
-        GpioError, Pin,
-        dynamic::DynamicPin,
-        pin::{PinInfo, mode::EnabledMode},
-    },
+    gpio::{GpioError, Input, Level, Pin, Pull},
     pac::interrupt,
+    peripherals,
 };
-use core::cell::RefCell;
+use core::{cell::RefCell, marker::PhantomData};
 use critical_section::{CriticalSection, Mutex};
+use embassy_hal_internal::{Peri, PeripheralType};
 
 /// Number of External Interrupts
 pub const EXTI_COUNT: usize = 16;
 
 /// External interrupt Handler function.
 /// Gets the ExtiId of the active external interrupt passed in as parameter
-type ExtiHandler = fn(ExtiId);
+pub type ExtiHandler = fn(ExtiId);
 
 /// Handler which does nothing
 pub(crate) fn default_handler(_: ExtiId) {}
@@ -96,7 +67,7 @@ static EXTI_HANDLERS: Mutex<RefCell<[ExtiHandler; EXTI_COUNT]>> =
     Mutex::new(RefCell::new([default_handler; _]));
 
 /// Set the handler function for the given external interrupt
-pub(crate) fn set_handler(cs: CriticalSection, exti: ExtiId, handler: ExtiHandler) {
+fn set_handler(cs: CriticalSection, exti: ExtiId, handler: ExtiHandler) {
     EXTI_HANDLERS.borrow(cs).borrow_mut()[exti as usize] = handler;
 }
 
@@ -104,6 +75,10 @@ pub(crate) fn set_handler(cs: CriticalSection, exti: ExtiId, handler: ExtiHandle
 fn base_handler(exti: ExtiId) {
     // Clearing the interrupt flag _before_ executing the handler so that the handler can raise it back if needed
     mmio::exti_clear(exti);
+
+    #[cfg(feature = "_efemb")]
+    asynch::on_interrupt(exti);
+
     let handle = critical_section::with(|cs| EXTI_HANDLERS.borrow(cs).borrow()[exti as usize]);
     handle(exti);
 }
@@ -122,203 +97,361 @@ fn GPIO_EVEN() {
     }
 }
 
-impl<const P: char, const N: u8, MODE> Pin<P, N, MODE> {
-    /// Convert the typestate `Pin` into an [`ExtiBoundPin`]
-    pub fn into_exti_bound_pin<const GN: u8, const EN: u8>(
-        self,
-        mut exti_ctrl: ExtiCtrl<EN>,
-        handler: ExtiHandler,
-    ) -> ExtiBoundPin<Pin<P, N, MODE>, EN>
-    where
-        Pin<P, N, MODE>: PinInfo,
-        // Only enabled pins may be bound to an external interrupt
-        MODE: EnabledMode,
-        // Only allow binding the Pin to the Exti if both are part of the same ExtiGroup
-        ExtiCtrl<EN>: ExtiGroup<GN>,
-        Self: ExtiGroup<GN>,
-    {
-        critical_section::with(|cs| {
-            exti_ctrl.disable();
-            exti_ctrl.clear();
+mod sealed {
+    pub trait SealedGroup {}
 
-            // It's safe to use `exti_bind_unchecked` here since the checks have been done by the type system.
-            // i.e. an `AsyncInputPin` can only be created if both the `Pin` and `ExtiCtrl` implement the same
-            // `ExtiGroup<GN>` trait ... therefore we know the pin can be bound to the external interrupt
-            mmio::exti_bind_unchecked(exti_ctrl.id(), self.port(), self.pin());
-
-            // Set the interrupt handler for async pins
-            set_handler(cs, exti_ctrl.id(), handler);
-        });
-
-        ExtiBoundPin::new(self, exti_ctrl)
+    pub trait SealedChannel {
+        const ID: super::ExtiId;
     }
 }
 
-impl DynamicPin {
-    /// Try to convert a [`DynamicPin`] into an [`ExtiBoundPin`]
-    ///
-    /// This may fail if the pin is disabled, or if the Exti cannot be bound to this pin
-    ///
-    /// See [`crate::gpio::exti`] for more info on which pins can be bound to which external interrupts
-    pub fn try_into_exti_bound_pin<const EN: u8>(
-        self,
-        mut exti_ctrl: ExtiCtrl<EN>,
-        handler: ExtiHandler,
-    ) -> Result<ExtiBoundPin<DynamicPin, EN>, GpioError> {
-        if !mmio::exti_is_bind_valid(exti_ctrl.id(), self.pin()) {
-            Err(GpioError::InvalidExiBind {
-                exti: exti_ctrl.id(),
-                port: self.port(),
-                pin: self.pin(),
-            })
-        } else if !self.mode().readable() {
-            // Pin is Disabled or in Analog mode
-            Err(GpioError::InvalidMode(self.mode()))
-        } else {
-            critical_section::with(|cs| {
-                exti_ctrl.disable();
-                exti_ctrl.clear();
-                mmio::exti_bind_unchecked(exti_ctrl.id(), self.port(), self.pin());
-                // Set the interrupt handler for async pins
-                set_handler(cs, exti_ctrl.id(), handler);
-            });
+/// Group of pins and external interrupts which can be bound to each other (see the table in the [module](self) docs)
+pub trait Group: sealed::SealedGroup {}
 
-            Ok(ExtiBoundPin::new(self, exti_ctrl))
+/// Pins 0..3 and external interrupts 0..3
+pub enum Group0 {}
+/// Pins 4..7 and external interrupts 4..7
+pub enum Group1 {}
+/// Pins 8..11 and external interrupts 8..11
+pub enum Group2 {}
+/// Pins 12..15 and external interrupts 12..15
+pub enum Group3 {}
+
+impl sealed::SealedGroup for Group0 {}
+impl sealed::SealedGroup for Group1 {}
+impl sealed::SealedGroup for Group2 {}
+impl sealed::SealedGroup for Group3 {}
+impl Group for Group0 {}
+impl Group for Group1 {}
+impl Group for Group2 {}
+impl Group for Group3 {}
+
+/// Pin which can be bound to the external interrupts of its [`Group`]
+///
+/// This trait is lost when converting a pin to an [`AnyPin`](crate::gpio::AnyPin).
+pub trait ExtiPin: Pin {
+    /// Group of the pin
+    type Group: Group;
+}
+
+/// External interrupt singleton (`peripherals::Exti0`..`peripherals::Exti15`)
+#[allow(private_bounds)]
+pub trait Channel: PeripheralType + sealed::SealedChannel {
+    /// Group of the external interrupt
+    type Group: Group;
+
+    /// External interrupt ID
+    fn id(&self) -> ExtiId {
+        Self::ID
+    }
+}
+
+macro_rules! impl_channels {
+    ($(($name:ident, $group:ident)),* $(,)?) => {
+        $(
+            impl sealed::SealedChannel for peripherals::$name {
+                const ID: ExtiId = ExtiId::$name;
+            }
+
+            impl Channel for peripherals::$name {
+                type Group = $group;
+            }
+        )*
+    };
+}
+
+impl_channels!(
+    (Exti0, Group0),
+    (Exti1, Group0),
+    (Exti2, Group0),
+    (Exti3, Group0),
+    (Exti4, Group1),
+    (Exti5, Group1),
+    (Exti6, Group1),
+    (Exti7, Group1),
+    (Exti8, Group2),
+    (Exti9, Group2),
+    (Exti10, Group2),
+    (Exti11, Group2),
+    (Exti12, Group3),
+    (Exti13, Group3),
+    (Exti14, Group3),
+    (Exti15, Group3),
+);
+
+/// Input pin bound to an external interrupt
+///
+/// The external interrupt starts disabled, with no edge selected and no handler. Dropping the `ExtiInput` disables the
+/// external interrupt, removes its handler and disconnects the pin.
+#[derive(Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct ExtiInput<'d> {
+    pin: Input<'d>,
+    exti: ExtiId,
+    _channel: PhantomData<&'d mut ()>,
+}
+
+impl<'d> ExtiInput<'d> {
+    /// Create an input pin bound to the external interrupt `channel`
+    ///
+    /// The pin and the external interrupt must belong to the same [`Group`].
+    pub fn new<P: ExtiPin, C: Channel<Group = P::Group>>(
+        pin: Peri<'d, P>,
+        channel: Peri<'d, C>,
+        pull: Pull,
+    ) -> Self {
+        Self::bind(Input::new(pin, pull), channel)
+    }
+
+    /// Same as [`ExtiInput::new`], with the input glitch suppression filter enabled
+    pub fn new_with_filter<P: ExtiPin, C: Channel<Group = P::Group>>(
+        pin: Peri<'d, P>,
+        channel: Peri<'d, C>,
+        pull: Pull,
+    ) -> Self {
+        Self::bind(Input::new_with_filter(pin, pull), channel)
+    }
+
+    fn bind<C: Channel>(pin: Input<'d>, channel: Peri<'d, C>) -> Self {
+        let exti = channel.id();
+        critical_section::with(|cs| {
+            mmio::exti_disable(exti);
+            mmio::exti_clear(exti);
+            mmio::exti_edge_clear(exti, ExtiEdge::Both);
+            // The type system checked that the pin and the external interrupt are in the same group
+            mmio::exti_bind_unchecked(exti, pin.pin.pin.port(), pin.pin.pin.pin());
+            set_handler(cs, exti, default_handler);
+        });
+        Self {
+            pin,
+            exti,
+            _channel: PhantomData,
+        }
+    }
+
+    /// External interrupt ID
+    pub fn id(&self) -> ExtiId {
+        self.exti
+    }
+
+    /// Get whether the pin input level is high
+    pub fn is_high(&self) -> bool {
+        self.pin.is_high()
+    }
+
+    /// Get whether the pin input level is low
+    pub fn is_low(&self) -> bool {
+        self.pin.is_low()
+    }
+
+    /// Get the pin input level
+    pub fn get_level(&self) -> Level {
+        self.pin.get_level()
+    }
+
+    /// Select the edge(s) which trigger the external interrupt
+    pub fn set_edge(&mut self, edge: ExtiEdge) {
+        mmio::exti_edge_select(self.exti, edge);
+    }
+
+    /// Get the edge(s) which trigger the external interrupt
+    pub fn edge(&self) -> Option<ExtiEdge> {
+        mmio::exti_edge_get(self.exti)
+    }
+
+    /// Enable the external interrupt
+    pub fn enable(&mut self) {
+        mmio::exti_enable(self.exti);
+    }
+
+    /// Disable the external interrupt
+    pub fn disable(&mut self) {
+        mmio::exti_disable(self.exti);
+    }
+
+    /// Get whether the external interrupt flag is raised
+    pub fn is_pending(&self) -> bool {
+        mmio::exti_get(self.exti)
+    }
+
+    /// Clear the external interrupt flag
+    pub fn clear(&mut self) {
+        mmio::exti_clear(self.exti);
+    }
+
+    /// Set the function called on each external interrupt
+    pub fn set_handler(&mut self, handler: ExtiHandler) {
+        critical_section::with(|cs| set_handler(cs, self.exti, handler));
+    }
+
+    /// Remove the external interrupt handler
+    pub fn clear_handler(&mut self) {
+        critical_section::with(|cs| set_handler(cs, self.exti, default_handler));
+    }
+}
+
+impl<'d> Drop for ExtiInput<'d> {
+    fn drop(&mut self) {
+        critical_section::with(|cs| {
+            mmio::exti_disable(self.exti);
+            mmio::exti_clear(self.exti);
+            mmio::exti_edge_clear(self.exti, ExtiEdge::Both);
+            set_handler(cs, self.exti, default_handler);
+        });
+    }
+}
+
+impl<'d> embedded_hal::digital::ErrorType for ExtiInput<'d> {
+    type Error = core::convert::Infallible;
+}
+
+impl<'d> embedded_hal::digital::InputPin for ExtiInput<'d> {
+    fn is_high(&mut self) -> Result<bool, Self::Error> {
+        Ok((*self).is_high())
+    }
+
+    fn is_low(&mut self) -> Result<bool, Self::Error> {
+        Ok((*self).is_low())
+    }
+}
+
+#[cfg(feature = "_efemb")]
+impl<'d> ExtiInput<'d> {
+    /// Wait until the pin is high. If it is already high, return immediately.
+    pub async fn wait_for_high(&mut self) {
+        let wait = asynch::ExtiFuture::new(self.exti, ExtiEdge::Rising);
+        if self.is_high() {
+            return;
+        }
+        wait.await
+    }
+
+    /// Wait until the pin is low. If it is already low, return immediately.
+    pub async fn wait_for_low(&mut self) {
+        let wait = asynch::ExtiFuture::new(self.exti, ExtiEdge::Falling);
+        if self.is_low() {
+            return;
+        }
+        wait.await
+    }
+
+    /// Wait for the pin to undergo a transition from low to high.
+    pub async fn wait_for_rising_edge(&mut self) {
+        asynch::ExtiFuture::new(self.exti, ExtiEdge::Rising).await
+    }
+
+    /// Wait for the pin to undergo a transition from high to low.
+    pub async fn wait_for_falling_edge(&mut self) {
+        asynch::ExtiFuture::new(self.exti, ExtiEdge::Falling).await
+    }
+
+    /// Wait for the pin to undergo any transition, i.e low to high OR high to low.
+    pub async fn wait_for_any_edge(&mut self) {
+        asynch::ExtiFuture::new(self.exti, ExtiEdge::Both).await
+    }
+}
+
+#[cfg(feature = "_efemb")]
+impl<'d> embedded_hal_async::digital::Wait for ExtiInput<'d> {
+    async fn wait_for_high(&mut self) -> Result<(), Self::Error> {
+        self.wait_for_high().await;
+        Ok(())
+    }
+
+    async fn wait_for_low(&mut self) -> Result<(), Self::Error> {
+        self.wait_for_low().await;
+        Ok(())
+    }
+
+    async fn wait_for_rising_edge(&mut self) -> Result<(), Self::Error> {
+        self.wait_for_rising_edge().await;
+        Ok(())
+    }
+
+    async fn wait_for_falling_edge(&mut self) -> Result<(), Self::Error> {
+        self.wait_for_falling_edge().await;
+        Ok(())
+    }
+
+    async fn wait_for_any_edge(&mut self) -> Result<(), Self::Error> {
+        self.wait_for_any_edge().await;
+        Ok(())
+    }
+}
+
+/// Async support: an [`asynch::ExtiFuture`] marks its external interrupt as awaited, and the interrupt handler
+/// disables it and wakes the task.
+#[cfg(feature = "_efemb")]
+mod asynch {
+    use super::{EXTI_COUNT, ExtiEdge, ExtiId, mmio};
+    use core::{
+        future::Future,
+        pin::Pin,
+        sync::atomic::{AtomicU16, Ordering},
+        task::{Context, Poll},
+    };
+    use embassy_sync::waitqueue::AtomicWaker;
+
+    /// Embassy task wakers for each external interrupt
+    static WAKERS: [AtomicWaker; EXTI_COUNT] = [const { AtomicWaker::new() }; EXTI_COUNT];
+    /// External interrupts awaited by an `ExtiFuture`, one bit each
+    static AWAITED: AtomicU16 = AtomicU16::new(0);
+
+    /// Called by the GPIO interrupt handler for each raised external interrupt
+    pub(super) fn on_interrupt(exti: ExtiId) {
+        let bit = 1 << exti as u16;
+        if AWAITED.fetch_and(!bit, Ordering::AcqRel) & bit != 0 {
+            mmio::exti_disable(exti);
+            WAKERS[exti as usize].wake();
+        }
+    }
+
+    #[must_use = "futures do nothing unless you `.await` or poll them"]
+    pub(super) struct ExtiFuture {
+        exti: ExtiId,
+    }
+
+    impl ExtiFuture {
+        /// Arm the external interrupt for the given edge
+        pub(super) fn new(exti: ExtiId, edge: ExtiEdge) -> Self {
+            critical_section::with(|_| {
+                mmio::exti_disable(exti);
+                mmio::exti_clear(exti);
+                mmio::exti_edge_select(exti, edge);
+                AWAITED.fetch_or(1 << exti as u16, Ordering::AcqRel);
+                mmio::exti_enable(exti);
+            });
+            Self { exti }
+        }
+    }
+
+    impl Future for ExtiFuture {
+        type Output = ();
+
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            WAKERS[self.exti as usize].register(cx.waker());
+
+            // The interrupt handler clears the awaited bit when the edge occurred
+            if AWAITED.load(Ordering::Acquire) & (1 << self.exti as u16) == 0 {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        }
+    }
+
+    impl Drop for ExtiFuture {
+        fn drop(&mut self) {
+            // Disarm the external interrupt if the edge did not occur
+            critical_section::with(|_| {
+                let bit = 1 << self.exti as u16;
+                if AWAITED.fetch_and(!bit, Ordering::AcqRel) & bit != 0 {
+                    mmio::exti_disable(self.exti);
+                }
+            });
         }
     }
 }
-
-/// A `PIN` which is bound to an external interrupt `ExtiCtrl<EN>`
-///
-/// You can construct one from:
-/// - An enabled typestate pin [`Pin::into_exti_bound_pin`]
-/// - An enabled dynamic pin [`DynamicPin::try_into_exti_bound_pin`]
-///
-/// Use the provided methods to get references to the original `PIN` and `ExtiCtrl`
-#[derive(Debug)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct ExtiBoundPin<PIN, const EN: u8> {
-    pin: PIN,
-    exti_ctrl: ExtiCtrl<EN>,
-}
-
-impl<PIN, const EN: u8> ExtiBoundPin<PIN, EN> {
-    pub(crate) fn new(pin: PIN, exti_ctrl: ExtiCtrl<EN>) -> Self {
-        Self { pin, exti_ctrl }
-    }
-
-    /// Get a reference to the original pin
-    pub fn pin_ref(&self) -> &PIN {
-        &self.pin
-    }
-
-    /// Get a mutable reference to the original pin
-    pub fn pin_ref_mut(&mut self) -> &mut PIN {
-        &mut self.pin
-    }
-
-    /// Get a reference to the original external interrupt controller
-    pub fn exti_ctrl_ref(&self) -> &ExtiCtrl<EN> {
-        &self.exti_ctrl
-    }
-
-    /// Get a mutable reference to the original external interrupt controller
-    pub fn exti_ctrl_ref_mut(&mut self) -> &mut ExtiCtrl<EN> {
-        &mut self.exti_ctrl
-    }
-
-    /// Return the PIN and `ExtiCtrl` used to construct this `ExtiBoundPin`
-    pub fn release(self) -> (PIN, ExtiCtrl<EN>) {
-        // cleanup
-        critical_section::with(|cs| {
-            mmio::exti_disable(self.exti_ctrl.id());
-            mmio::exti_clear(self.exti_ctrl.id());
-            mmio::exti_edge_clear(self.exti_ctrl.id(), ExtiEdge::Both);
-            set_handler(cs, self.exti_ctrl.id(), default_handler);
-        });
-
-        (self.pin, self.exti_ctrl)
-    }
-}
-
-/// Controller for External Interrupt `EN`
-#[derive(Debug)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct ExtiCtrl<const EN: u8> {
-    /// Ensure only this crate can instantiate `ExtiCtrl` (see [`ExtiCtrl::new`])
-    _p: (),
-}
-
-impl<const EN: u8> ExtiCtrl<EN> {
-    /// Create the controller for External Interrupt `N`
-    pub(crate) fn new() -> Self {
-        Self { _p: () }
-    }
-
-    /// Get the External Interrupt ID from this controller
-    pub fn id(&self) -> ExtiId {
-        ExtiId::from_u8_unchecked(EN)
-    }
-
-    /// Sellect the interrupt edge for this Exti
-    pub fn edge_select(&mut self, edge: ExtiEdge) {
-        mmio::exti_edge_select(self.id(), edge);
-    }
-
-    /// Enable interrupts for this Exti
-    pub fn enable(&mut self) {
-        mmio::exti_enable(self.id());
-    }
-
-    /// Disable interrupts for this Exti
-    pub fn disable(&mut self) {
-        mmio::exti_disable(self.id());
-    }
-
-    /// Clear interrupt flag for this Exti
-    pub fn clear(&mut self) {
-        mmio::exti_clear(self.id());
-    }
-}
-
-/// This trait is used to map which Exti can be bound to which typestate Pin
-///
-/// A pin and an external interrupt can only be bound if they both implement the same `ExtiGroup<GN>`
-pub trait ExtiGroup<const GN: u8> {}
-
-impl ExtiGroup<0> for ExtiCtrl<0> {}
-impl ExtiGroup<0> for ExtiCtrl<1> {}
-impl ExtiGroup<0> for ExtiCtrl<2> {}
-impl ExtiGroup<0> for ExtiCtrl<3> {}
-impl ExtiGroup<1> for ExtiCtrl<4> {}
-impl ExtiGroup<1> for ExtiCtrl<5> {}
-impl ExtiGroup<1> for ExtiCtrl<6> {}
-impl ExtiGroup<1> for ExtiCtrl<7> {}
-impl ExtiGroup<2> for ExtiCtrl<8> {}
-impl ExtiGroup<2> for ExtiCtrl<9> {}
-impl ExtiGroup<2> for ExtiCtrl<10> {}
-impl ExtiGroup<2> for ExtiCtrl<11> {}
-impl ExtiGroup<3> for ExtiCtrl<12> {}
-impl ExtiGroup<3> for ExtiCtrl<13> {}
-impl ExtiGroup<3> for ExtiCtrl<14> {}
-impl ExtiGroup<3> for ExtiCtrl<15> {}
-
-impl<const P: char, MODE> ExtiGroup<0> for Pin<P, 0, MODE> {}
-impl<const P: char, MODE> ExtiGroup<0> for Pin<P, 1, MODE> {}
-impl<const P: char, MODE> ExtiGroup<0> for Pin<P, 2, MODE> {}
-impl<const P: char, MODE> ExtiGroup<0> for Pin<P, 3, MODE> {}
-impl<const P: char, MODE> ExtiGroup<1> for Pin<P, 4, MODE> {}
-impl<const P: char, MODE> ExtiGroup<1> for Pin<P, 5, MODE> {}
-impl<const P: char, MODE> ExtiGroup<1> for Pin<P, 6, MODE> {}
-impl<const P: char, MODE> ExtiGroup<1> for Pin<P, 7, MODE> {}
-impl<const P: char, MODE> ExtiGroup<2> for Pin<P, 8, MODE> {}
-impl<const P: char, MODE> ExtiGroup<2> for Pin<P, 9, MODE> {}
-impl<const P: char, MODE> ExtiGroup<2> for Pin<P, 10, MODE> {}
-impl<const P: char, MODE> ExtiGroup<2> for Pin<P, 11, MODE> {}
-impl<const P: char, MODE> ExtiGroup<3> for Pin<P, 12, MODE> {}
-impl<const P: char, MODE> ExtiGroup<3> for Pin<P, 13, MODE> {}
-impl<const P: char, MODE> ExtiGroup<3> for Pin<P, 14, MODE> {}
-impl<const P: char, MODE> ExtiGroup<3> for Pin<P, 15, MODE> {}
 
 /// External Interrupt ID
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -426,7 +559,6 @@ pub enum ExtiEdge {
 pub mod mmio {
     use crate::gpio::{
         exti::{ExtiEdge, ExtiId},
-        pin::PinId,
         port::PortId,
     };
 
@@ -436,7 +568,7 @@ pub mod mmio {
     const SEL_PORT_BIT_MASK: u32 = 0x0F;
     const SEL_PIN_BIT_MASK: u32 = 0b11;
 
-    pub(crate) fn exti_bind_unchecked(exti: ExtiId, port: PortId, pin: PinId) {
+    pub(crate) fn exti_bind_unchecked(exti: ExtiId, port: PortId, pin: u8) {
         let gpio = gpio();
         let offset = (exti as u8 % SEL_GROUPS) * SEL_GROUP_SIZE;
         let port_reg_val = (port as u32) << offset;
@@ -457,8 +589,8 @@ pub mod mmio {
         }
     }
 
-    /// Get the pin binding of the given external interrupt ID
-    pub fn exti_bind_get(exti: ExtiId) -> (PortId, PinId) {
+    /// Get the pin binding (port, pin number) of the given external interrupt ID
+    pub fn exti_bind_get(exti: ExtiId) -> (PortId, u8) {
         let gpio = gpio();
 
         let pin_base_id = (exti as u8 / SEL_GROUP_SIZE) * SEL_GROUP_SIZE;
@@ -473,10 +605,7 @@ pub mod mmio {
         let port = ((port_reg_val & port_mask) >> offset) as u8;
         let pin = ((pin_reg_val & pin_mask) >> offset) as u8 + pin_base_id;
 
-        (
-            PortId::from_u8_unchecked(port),
-            PinId::from_u8_unchecked(pin),
-        )
+        (PortId::from_u8_unchecked(port), pin)
     }
 
     /// Enable given external interrupt
@@ -595,10 +724,10 @@ pub mod mmio {
         gpio().ien().modify(|w| w.set_em4wu(1u16 << exti as u8));
     }
 
-    /// Check if given Pin can be bound to given Exti
-    pub const fn exti_is_bind_valid(exti: ExtiId, pin: PinId) -> bool {
+    /// Check if the pin with the given number can be bound to given Exti
+    pub const fn exti_is_bind_valid(exti: ExtiId, pin: u8) -> bool {
         let exti_group = exti as u8 / SEL_GROUP_SIZE;
-        let pin_group = pin as u8 / SEL_GROUP_SIZE;
+        let pin_group = pin / SEL_GROUP_SIZE;
         exti_group == pin_group
     }
 

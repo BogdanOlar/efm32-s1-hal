@@ -7,13 +7,11 @@ use crate::{
         list::{DescList, FinMode, TargetAddr},
         transfer::{ChannelTransfer, TransferParams},
     },
-    gpio::dynamic::DynamicPin,
     usart::{
         UsartId, UsartInstance,
         spi::{Config, SpiError, SpiLowLevel, SpiParts, TX_FILLER_BYTE},
     },
 };
-use embassy_hal_internal::Peri;
 // (Peri imported via crate)
 use embedded_hal::spi::ErrorType;
 
@@ -230,25 +228,6 @@ impl<'d, T: UsartInstance> Spi<'d, T> {
             // Zero-sized transfers return OK() immediately without starting DMA
             Ok(())
         }
-    }
-
-    /// Drop self, and release respurces used to construct this driver
-    ///
-    /// # Returns
-    ///
-    /// (Spi HAL peripheral, CLK pin, TX pin, RX pin, TX DmaChannel, RX DmaChannel)
-    pub fn release(
-        self,
-    ) -> (
-        Peri<'d, T>,
-        DynamicPin,
-        DynamicPin,
-        DynamicPin,
-        DmaChannel,
-        DmaChannel,
-    ) {
-        let (peri, p1, p2, p3) = self.low_level.release();
-        (peri, p1, p2, p3, self.tx, self.rx)
     }
 
     /// Helpher method to start the transfer without involving the read/write slices, just their address and size

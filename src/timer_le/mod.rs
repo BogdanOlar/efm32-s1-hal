@@ -8,7 +8,7 @@ pub mod irq;
 pub use crate::pac::letimer::vals::Repmode;
 use crate::{
     Sealed, SingleCycleRMW,
-    gpio::pin::Pin,
+    gpio::{Drive, Flex, Pin},
     pac::{
         CMU,
         letimer::{
@@ -19,10 +19,8 @@ use crate::{
     peripherals,
     timer_le::irq::{LETIMER_HANDLER, default_handler},
 };
-use core::marker::PhantomData;
 use cortex_m::{asm::nop, peripheral::NVIC};
 use embassy_hal_internal::Peri;
-use embedded_hal::digital::OutputPin;
 
 /// LeTimer peripheral ID
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
@@ -312,12 +310,14 @@ impl<'d, T: LeTimerInstance> LeTimer<'d, T> {
         }
     }
 
-    /// Convert timer to PWM
-    pub fn into_ch0_pwm<PIN>(self, pin: PIN) -> LeTimerPwm<0, PIN>
-    where
-        PIN: OutputPin + LeTimerPin<0>,
-    {
+    /// Convert timer to a PWM output on `pin`
+    ///
+    /// The pin is configured as a push-pull output, and disconnected when the [`LeTimerPwm`] is dropped.
+    pub fn into_ch0_pwm(self, pin: Peri<'d, impl LeTimerPin<0>>) -> LeTimerPwm<'d, 0> {
         let le_timer = self.peri.regs();
+        let loc = pin.loc();
+        let mut pin = Flex::new(pin);
+        pin.set_as_output(Drive::Primary);
 
         le_timer.rep0().write(|w| w.set_rep0(1));
         le_timer.comp0().write(|w| w.set_comp0(1000));
@@ -325,7 +325,7 @@ impl<'d, T: LeTimerInstance> LeTimer<'d, T> {
         le_timer.routepen().write(|w| w.set_out0pen(true));
         le_timer
             .routeloc0()
-            .write(|w| w.set_out0loc(Out0loc::from_bits(pin.loc())));
+            .write(|w| w.set_out0loc(Out0loc::from_bits(loc)));
         le_timer.ctrl().write(|w| {
             w.set_comp0top(true);
             w.set_ufoa0(Ufoa0::Pwm)
@@ -339,9 +339,7 @@ impl<'d, T: LeTimerInstance> LeTimer<'d, T> {
             nop()
         }
 
-        LeTimerPwm {
-            _pwm_pin: PhantomData,
-        }
+        LeTimerPwm { _pin: pin }
     }
 }
 
@@ -473,23 +471,20 @@ impl From<Interrupts> for u32 {
 }
 
 /// Low Energy Timer PWM
-pub struct LeTimerPwm<const CN: u8, PIN>
-where
-    PIN: OutputPin + LeTimerPin<CN>,
-{
-    _pwm_pin: PhantomData<PIN>,
+pub struct LeTimerPwm<'d, const CN: u8> {
+    _pin: Flex<'d>,
 }
 
 /// Trait for each of the LE timer channels and their sets of 32 pins
-pub trait LeTimerPin<const CN: u8> {
+pub trait LeTimerPin<const CN: u8>: Pin {
     /// Value to be written to LETIMERn_ROUTELOC0 register for the Pin implementing this trait
     fn loc(&self) -> u8;
 }
 
 /// Implement pin location trait for each of the LE timer channels and their sets of 32 pins
 macro_rules! impl_le_timer_channel_loc {
-    ($channel:literal, $loc:literal, $port:literal, $pin:literal) => {
-        impl<ANY> LeTimerPin<$channel> for Pin<$port, $pin, ANY> {
+    ($channel:literal, $loc:literal, $pin:ident) => {
+        impl LeTimerPin<$channel> for crate::peripherals::$pin {
             fn loc(&self) -> u8 {
                 $loc
             }
@@ -497,68 +492,68 @@ macro_rules! impl_le_timer_channel_loc {
     };
 }
 
-impl_le_timer_channel_loc!(0, 0, 'A', 0);
-impl_le_timer_channel_loc!(0, 1, 'A', 1);
-impl_le_timer_channel_loc!(0, 2, 'A', 2);
-impl_le_timer_channel_loc!(0, 3, 'A', 3);
-impl_le_timer_channel_loc!(0, 4, 'A', 4);
-impl_le_timer_channel_loc!(0, 5, 'A', 5);
-impl_le_timer_channel_loc!(0, 6, 'B', 11);
-impl_le_timer_channel_loc!(0, 7, 'B', 12);
-impl_le_timer_channel_loc!(0, 8, 'B', 13);
-impl_le_timer_channel_loc!(0, 9, 'B', 14);
-impl_le_timer_channel_loc!(0, 10, 'B', 15);
-impl_le_timer_channel_loc!(0, 11, 'C', 6);
-impl_le_timer_channel_loc!(0, 12, 'C', 7);
-impl_le_timer_channel_loc!(0, 13, 'C', 8);
-impl_le_timer_channel_loc!(0, 14, 'C', 9);
-impl_le_timer_channel_loc!(0, 15, 'C', 10);
-impl_le_timer_channel_loc!(0, 16, 'C', 11);
-impl_le_timer_channel_loc!(0, 17, 'D', 9);
-impl_le_timer_channel_loc!(0, 18, 'D', 10);
-impl_le_timer_channel_loc!(0, 19, 'D', 11);
-impl_le_timer_channel_loc!(0, 20, 'D', 12);
-impl_le_timer_channel_loc!(0, 21, 'D', 13);
-impl_le_timer_channel_loc!(0, 22, 'D', 14);
-impl_le_timer_channel_loc!(0, 23, 'D', 15);
-impl_le_timer_channel_loc!(0, 24, 'F', 0);
-impl_le_timer_channel_loc!(0, 25, 'F', 1);
-impl_le_timer_channel_loc!(0, 26, 'F', 2);
-impl_le_timer_channel_loc!(0, 27, 'F', 3);
-impl_le_timer_channel_loc!(0, 28, 'F', 4);
-impl_le_timer_channel_loc!(0, 29, 'F', 5);
-impl_le_timer_channel_loc!(0, 30, 'F', 6);
-impl_le_timer_channel_loc!(0, 31, 'F', 7);
+impl_le_timer_channel_loc!(0, 0, PA0);
+impl_le_timer_channel_loc!(0, 1, PA1);
+impl_le_timer_channel_loc!(0, 2, PA2);
+impl_le_timer_channel_loc!(0, 3, PA3);
+impl_le_timer_channel_loc!(0, 4, PA4);
+impl_le_timer_channel_loc!(0, 5, PA5);
+impl_le_timer_channel_loc!(0, 6, PB11);
+impl_le_timer_channel_loc!(0, 7, PB12);
+impl_le_timer_channel_loc!(0, 8, PB13);
+impl_le_timer_channel_loc!(0, 9, PB14);
+impl_le_timer_channel_loc!(0, 10, PB15);
+impl_le_timer_channel_loc!(0, 11, PC6);
+impl_le_timer_channel_loc!(0, 12, PC7);
+impl_le_timer_channel_loc!(0, 13, PC8);
+impl_le_timer_channel_loc!(0, 14, PC9);
+impl_le_timer_channel_loc!(0, 15, PC10);
+impl_le_timer_channel_loc!(0, 16, PC11);
+impl_le_timer_channel_loc!(0, 17, PD9);
+impl_le_timer_channel_loc!(0, 18, PD10);
+impl_le_timer_channel_loc!(0, 19, PD11);
+impl_le_timer_channel_loc!(0, 20, PD12);
+impl_le_timer_channel_loc!(0, 21, PD13);
+impl_le_timer_channel_loc!(0, 22, PD14);
+impl_le_timer_channel_loc!(0, 23, PD15);
+impl_le_timer_channel_loc!(0, 24, PF0);
+impl_le_timer_channel_loc!(0, 25, PF1);
+impl_le_timer_channel_loc!(0, 26, PF2);
+impl_le_timer_channel_loc!(0, 27, PF3);
+impl_le_timer_channel_loc!(0, 28, PF4);
+impl_le_timer_channel_loc!(0, 29, PF5);
+impl_le_timer_channel_loc!(0, 30, PF6);
+impl_le_timer_channel_loc!(0, 31, PF7);
 
-impl_le_timer_channel_loc!(1, 0, 'A', 1);
-impl_le_timer_channel_loc!(1, 1, 'A', 2);
-impl_le_timer_channel_loc!(1, 2, 'A', 3);
-impl_le_timer_channel_loc!(1, 3, 'A', 4);
-impl_le_timer_channel_loc!(1, 4, 'A', 5);
-impl_le_timer_channel_loc!(1, 5, 'B', 11);
-impl_le_timer_channel_loc!(1, 6, 'B', 12);
-impl_le_timer_channel_loc!(1, 7, 'B', 13);
-impl_le_timer_channel_loc!(1, 8, 'B', 14);
-impl_le_timer_channel_loc!(1, 9, 'B', 15);
-impl_le_timer_channel_loc!(1, 10, 'C', 6);
-impl_le_timer_channel_loc!(1, 11, 'C', 7);
-impl_le_timer_channel_loc!(1, 12, 'C', 8);
-impl_le_timer_channel_loc!(1, 13, 'C', 9);
-impl_le_timer_channel_loc!(1, 14, 'C', 10);
-impl_le_timer_channel_loc!(1, 15, 'C', 11);
-impl_le_timer_channel_loc!(1, 16, 'D', 9);
-impl_le_timer_channel_loc!(1, 17, 'D', 10);
-impl_le_timer_channel_loc!(1, 18, 'D', 11);
-impl_le_timer_channel_loc!(1, 19, 'D', 12);
-impl_le_timer_channel_loc!(1, 20, 'D', 13);
-impl_le_timer_channel_loc!(1, 21, 'D', 14);
-impl_le_timer_channel_loc!(1, 22, 'D', 15);
-impl_le_timer_channel_loc!(1, 23, 'F', 0);
-impl_le_timer_channel_loc!(1, 24, 'F', 1);
-impl_le_timer_channel_loc!(1, 25, 'F', 2);
-impl_le_timer_channel_loc!(1, 26, 'F', 3);
-impl_le_timer_channel_loc!(1, 27, 'F', 4);
-impl_le_timer_channel_loc!(1, 28, 'F', 5);
-impl_le_timer_channel_loc!(1, 29, 'F', 6);
-impl_le_timer_channel_loc!(1, 30, 'F', 7);
-impl_le_timer_channel_loc!(1, 31, 'A', 0);
+impl_le_timer_channel_loc!(1, 0, PA1);
+impl_le_timer_channel_loc!(1, 1, PA2);
+impl_le_timer_channel_loc!(1, 2, PA3);
+impl_le_timer_channel_loc!(1, 3, PA4);
+impl_le_timer_channel_loc!(1, 4, PA5);
+impl_le_timer_channel_loc!(1, 5, PB11);
+impl_le_timer_channel_loc!(1, 6, PB12);
+impl_le_timer_channel_loc!(1, 7, PB13);
+impl_le_timer_channel_loc!(1, 8, PB14);
+impl_le_timer_channel_loc!(1, 9, PB15);
+impl_le_timer_channel_loc!(1, 10, PC6);
+impl_le_timer_channel_loc!(1, 11, PC7);
+impl_le_timer_channel_loc!(1, 12, PC8);
+impl_le_timer_channel_loc!(1, 13, PC9);
+impl_le_timer_channel_loc!(1, 14, PC10);
+impl_le_timer_channel_loc!(1, 15, PC11);
+impl_le_timer_channel_loc!(1, 16, PD9);
+impl_le_timer_channel_loc!(1, 17, PD10);
+impl_le_timer_channel_loc!(1, 18, PD11);
+impl_le_timer_channel_loc!(1, 19, PD12);
+impl_le_timer_channel_loc!(1, 20, PD13);
+impl_le_timer_channel_loc!(1, 21, PD14);
+impl_le_timer_channel_loc!(1, 22, PD15);
+impl_le_timer_channel_loc!(1, 23, PF0);
+impl_le_timer_channel_loc!(1, 24, PF1);
+impl_le_timer_channel_loc!(1, 25, PF2);
+impl_le_timer_channel_loc!(1, 26, PF3);
+impl_le_timer_channel_loc!(1, 27, PF4);
+impl_le_timer_channel_loc!(1, 28, PF5);
+impl_le_timer_channel_loc!(1, 29, PF6);
+impl_le_timer_channel_loc!(1, 30, PF7);
+impl_le_timer_channel_loc!(1, 31, PA0);

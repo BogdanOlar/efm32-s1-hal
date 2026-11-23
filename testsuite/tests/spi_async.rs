@@ -19,7 +19,6 @@ mod tests {
     use efm32_hal::{
         crc::{algos::CRC_32_CKSUM, Crc, CrcDriver},
         dma::{descriptor::Descriptor, Dma},
-        gpio::{Gpio, InFilt, OutPp},
         peripherals::Usart0,
         usart::spi::{dma::Spi, Config, SpiParts},
     };
@@ -86,14 +85,13 @@ mod tests {
         let p = efm32_hal::init();
 
         let crc = CrcDriver::new(p.Gpcrc).into_algo_32(&CRC_32_CKSUM);
-        let gpio = Gpio::new(p.Gpio);
         let dma = Dma::init(p.Ldma);
         let spi = efm32_hal::usart::spi::dma::Spi::new(
             SpiParts::new(
                 p.Usart0,
-                gpio.pc8.into_mode::<OutPp>(),
-                gpio.pc6.into_mode::<OutPp>(),
-                gpio.pc7.into_mode::<InFilt>(),
+                p.PC8,
+                p.PC6,
+                p.PC7,
             ),
             &Config::new(MODE_2, 1).with_loopback(true),
             dma.ch1,

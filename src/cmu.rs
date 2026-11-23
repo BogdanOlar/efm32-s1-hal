@@ -1,7 +1,7 @@
 //! Clock Management Unit
 //!
 
-use crate::gpio::{pin::Pin, pin::mode::OutputMode};
+use crate::gpio::Pin;
 use crate::pac::{
     CMU, CRYOTIMER, WDOG0,
     cmu::vals::{Dbg, Hf, Hfclklepresc, HfperprescPresc, HfprescPresc, Lfa, Lfb, Lfe, Selected},
@@ -631,17 +631,14 @@ pub enum CmuClkOutId {
 
 /// Location for CMU pin 0
 /// Pins which can be used as CMU output implement this trait
-pub trait CmuPin0 {
+pub trait CmuPin0: Pin {
     /// Location value
     fn loc(&self) -> u8;
 }
 
 macro_rules! impl_clock_0_loc {
-    ($loc:literal, $port:literal, $pin:literal) => {
-        impl<MODE> CmuPin0 for Pin<$port, $pin, MODE>
-        where
-            MODE: OutputMode,
-        {
+    ($loc:literal, $pin:ident) => {
+        impl CmuPin0 for crate::peripherals::$pin {
             fn loc(&self) -> u8 {
                 $loc
             }
@@ -649,28 +646,25 @@ macro_rules! impl_clock_0_loc {
     };
 }
 
-impl_clock_0_loc!(0, 'A', 1);
-impl_clock_0_loc!(1, 'B', 15);
-impl_clock_0_loc!(2, 'C', 6);
-impl_clock_0_loc!(3, 'C', 11);
-impl_clock_0_loc!(4, 'D', 9);
-impl_clock_0_loc!(5, 'D', 14);
-impl_clock_0_loc!(6, 'F', 2);
-impl_clock_0_loc!(7, 'F', 7);
+impl_clock_0_loc!(0, PA1);
+impl_clock_0_loc!(1, PB15);
+impl_clock_0_loc!(2, PC6);
+impl_clock_0_loc!(3, PC11);
+impl_clock_0_loc!(4, PD9);
+impl_clock_0_loc!(5, PD14);
+impl_clock_0_loc!(6, PF2);
+impl_clock_0_loc!(7, PF7);
 
 /// Location for CMU pin 1
 /// Pins which can be used as CMU output implement this trait
-pub trait CmuPin1 {
+pub trait CmuPin1: Pin {
     /// Location value
     fn loc(&self) -> u8;
 }
 
 macro_rules! impl_clock_1_loc {
-    ($loc:literal, $port:literal, $pin:literal) => {
-        impl<MODE> CmuPin1 for Pin<$port, $pin, MODE>
-        where
-            MODE: OutputMode,
-        {
+    ($loc:literal, $pin:ident) => {
+        impl CmuPin1 for crate::peripherals::$pin {
             fn loc(&self) -> u8 {
                 $loc
             }
@@ -678,11 +672,11 @@ macro_rules! impl_clock_1_loc {
     };
 }
 
-impl_clock_1_loc!(0, 'A', 0);
-impl_clock_1_loc!(1, 'B', 14);
-impl_clock_1_loc!(2, 'C', 7);
-impl_clock_1_loc!(3, 'C', 10);
-impl_clock_1_loc!(4, 'D', 10);
-impl_clock_1_loc!(5, 'D', 15);
-impl_clock_1_loc!(6, 'F', 3);
-impl_clock_1_loc!(7, 'F', 6);
+impl_clock_1_loc!(0, PA0);
+impl_clock_1_loc!(1, PB14);
+impl_clock_1_loc!(2, PC7);
+impl_clock_1_loc!(3, PC10);
+impl_clock_1_loc!(4, PD10);
+impl_clock_1_loc!(5, PD15);
+impl_clock_1_loc!(6, PF3);
+impl_clock_1_loc!(7, PF6);

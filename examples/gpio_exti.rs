@@ -8,10 +8,7 @@ use critical_section::Mutex;
 use defmt::info;
 use defmt_rtt as _;
 use efm32_hal::{
-    gpio::{
-        dynamic::DynamicPin,
-        exti::{self, ExtiEdge, ExtiId},
-    },
+    gpio::exti::{self, ExtiEdge, ExtiId, ExtiInput},
     pac::Interrupt,
     prelude::*,
 };
@@ -19,8 +16,8 @@ use efm32_hal::{
 use embassy_time as _;
 use panic_probe as _;
 
-static LED0: Mutex<RefCell<Option<DynamicPin>>> = Mutex::new(RefCell::new(None));
-static LED1: Mutex<RefCell<Option<DynamicPin>>> = Mutex::new(RefCell::new(None));
+static LED0: Mutex<RefCell<Option<Output<'static>>>> = Mutex::new(RefCell::new(None));
+static LED1: Mutex<RefCell<Option<Output<'static>>>> = Mutex::new(RefCell::new(None));
 
 #[entry]
 fn main() -> ! {
@@ -44,48 +41,42 @@ fn main() -> ! {
     critical_section::with(|cs| {
         LED0.borrow(cs)
             .borrow_mut()
-            .replace(gpio.pf4.into_mode::<OutPp>().into_dynamic_pin());
+            .replace(Output::new(p.PF4, Level::Low, Drive::Primary));
     });
 
     // ---- Btn 0 ----
-    let mut btn0 = gpio
-        .pf6
-        .into_mode::<InFloat>()
-        .into_exti_bound_pin(gpio.exti4ctrl, |exti| {
-            critical_section::with(|cs| {
-                let mut led = LED0.borrow(cs).borrow_mut();
-                if let Some(led) = led.as_mut() {
-                    exti_toggle(exti, led);
-                }
-            });
+    // PF6 and Exti4 are both in group 1 (pins and external interrupts 4..7)
+    let mut btn0 = ExtiInput::new(p.PF6, p.Exti4, Pull::None);
+    btn0.set_handler(|exti| {
+        critical_section::with(|cs| {
+            let mut led = LED0.borrow(cs).borrow_mut();
+            if let Some(led) = led.as_mut() {
+                exti_toggle(exti, led);
+            }
         });
-    btn0.exti_ctrl_ref_mut().edge_select(ExtiEdge::Falling);
-    btn0.exti_ctrl_ref_mut().enable();
+    });
+    btn0.set_edge(ExtiEdge::Falling);
+    btn0.enable();
 
     // ---- Led 1 ----
     critical_section::with(|cs| {
         LED1.borrow(cs)
             .borrow_mut()
-            .replace(gpio.pf5.into_mode::<OutPpAlt>().into_dynamic_pin());
+            .replace(Output::new(p.PF5, Level::Low, Drive::Alternate));
     });
 
     // ---- Btn 1 ----
-    // we'll make btn1 pin a dynamic pin and try to bind it to ExtiCtrl<5>, which is a valid binding, so we can unwrap()
-    let mut btn1 = gpio
-        .pf7
-        .into_mode::<InFilt>()
-        .into_dynamic_pin()
-        .try_into_exti_bound_pin(gpio.exti5ctrl, |exti| {
-            critical_section::with(|cs| {
-                let mut led = LED1.borrow(cs).borrow_mut();
-                if let Some(led) = led.as_mut() {
-                    exti_toggle(exti, led);
-                }
-            });
-        })
-        .unwrap();
-    btn1.exti_ctrl_ref_mut().edge_select(ExtiEdge::Falling);
-    btn1.exti_ctrl_ref_mut().enable();
+    let mut btn1 = ExtiInput::new_with_filter(p.PF7, p.Exti5, Pull::None);
+    btn1.set_handler(|exti| {
+        critical_section::with(|cs| {
+            let mut led = LED1.borrow(cs).borrow_mut();
+            if let Some(led) = led.as_mut() {
+                exti_toggle(exti, led);
+            }
+        });
+    });
+    btn1.set_edge(ExtiEdge::Falling);
+    btn1.enable();
 
     // ---- Print EXTI ----
     info!("External interrupts:");
@@ -105,17 +96,17 @@ fn main() -> ! {
     }
 }
 
-fn exti_toggle(exti: ExtiId, led: &mut DynamicPin) {
+fn exti_toggle(exti: ExtiId, led: &mut Output<'static>) {
     if let Some(edge) = exti::mmio::exti_edge_get(exti) {
         let new_edge = match edge {
             ExtiEdge::Rising => {
                 info!("{} Released", exti);
-                let _ = led.set_low();
+                led.set_low();
                 ExtiEdge::Falling
             }
             ExtiEdge::Falling => {
                 info!("{} Pressed", exti);
-                let _ = led.set_high();
+                led.set_high();
                 ExtiEdge::Rising
             }
             ExtiEdge::Both => {
