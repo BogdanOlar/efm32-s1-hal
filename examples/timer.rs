@@ -5,9 +5,11 @@
 
 use cortex_m_rt::entry;
 use efm32_hal::{
+    bind_interrupts,
     cmu::Cmu,
     gpio::{Drive, Level, Output},
-    timer::{Channels, Config, Presc, Timer},
+    peripherals,
+    timer::{self, Channels, Config, Presc, Timer},
 };
 
 use embedded_hal::{delay::DelayNs, pwm::SetDutyCycle};
@@ -19,6 +21,10 @@ use panic_halt as _; // you can put a breakpoint on `rust_begin_unwind` to catch
 use defmt::println;
 use defmt_rtt as _;
 
+bind_interrupts!(struct Irqs {
+    TIMER0 => timer::InterruptHandler<peripherals::Timer0>;
+});
+
 #[entry]
 fn main() -> ! {
     let _core_p = cortex_m::Peripherals::take().unwrap();
@@ -29,6 +35,7 @@ fn main() -> ! {
     let mut pin_delay = Output::new(p.PD14, Level::Low, Drive::Primary);
     let mut timer = Timer::new(
         p.Timer0,
+        Irqs,
         &Config {
             presc: Presc::Div1024,
             ..Default::default()

@@ -8,9 +8,8 @@ static RTCC_WAKER: embassy_sync::waitqueue::AtomicWaker =
     embassy_sync::waitqueue::AtomicWaker::new();
 static RTCC_RAW_FLAGS: AtomicU32 = AtomicU32::new(0);
 
-/// Async handler for the RTCC
-#[allow(dead_code)]
-pub(super) fn async_handler(flags: Interrupts) {
+/// Called by the RTCC interrupt handler with the (cleared) flags of the enabled interrupts
+pub(super) fn on_interrupt(flags: Interrupts) {
     // Accumulate flags until the future consumes them, so none are lost if several IRQs fire before it is polled
     RTCC_RAW_FLAGS.fetch_or(flags.into(), Ordering::SeqCst);
 
@@ -49,7 +48,7 @@ pub(crate) mod time_driver {
         pac::interrupt,
         peripherals,
         rtcc::{
-            ChannelConfig, ChannelId, ChannelMode, Config, Interrupt, InterruptConfig, Interrupts,
+            ChannelConfig, ChannelId, ChannelMode, Config, Interrupt, Interrupts,
             RtTimer,
         },
     };
@@ -129,12 +128,9 @@ pub(crate) mod time_driver {
                     },
                     Default::default(),
                 ],
-                interrupts: InterruptConfig {
-                    // CC0 (alarm) interrupt stays disabled until an alarm is armed
-                    flags: Interrupts::new(Interrupt::Overflow).with_flag(Interrupt::Cc1),
-                    // RTCC IRQ is handled by the time driver itself
-                    handler: None,
-                },
+                // CC0 (alarm) interrupt stays disabled until an alarm is armed. The RTCC IRQ is handled by the time driver
+                // itself
+                interrupts: Interrupts::new(Interrupt::Overflow).with_flag(Interrupt::Cc1),
                 ..Default::default()
             });
 

@@ -5,6 +5,10 @@ use defmt::error;
 use efm32_hal::crc::Crc;
 
 #[cfg(test)]
+efm32_hal::bind_interrupts!(struct Irqs {
+    LDMA => efm32_hal::dma::InterruptHandler;
+});
+
 #[embedded_test::tests]
 mod tests {
     use crate::test_transfer;
@@ -528,7 +532,7 @@ mod tests {
     fn init() -> (Crc<u32>, Dma) {
         let p = efm32_hal::init();
         let crc = CrcDriver::new(p.Gpcrc).into_algo_32(&CRC_32_CKSUM);
-        let dma = Dma::init(p.Ldma);
+        let dma = Dma::init(p.Ldma, crate::Irqs);
         (crc, dma)
     }
 }

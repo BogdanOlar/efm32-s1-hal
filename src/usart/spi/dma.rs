@@ -32,7 +32,7 @@ pub struct Spi<'d, T: UsartInstance> {
 impl<'d, T: UsartInstance> Spi<'d, T> {
     /// Spi Master implementation using Dma channels.
     ///
-    /// Implements both [`embedded_hal::spi::SpiBus`], as well as [`embedded_hal_async::spi::SpiBus`] (if one of the
+    /// Implements both [`embedded_hal::spi::SpiBus`], as well as `embedded_hal_async::spi::SpiBus` (if one of the
     /// `efemb-timdrv-*` crate features is enabled).
     ///
     /// # DMA Channel Priority (Errata USART_E203)

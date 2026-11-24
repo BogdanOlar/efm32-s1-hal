@@ -19,10 +19,14 @@ const BUF_UNIT_SIZE: usize = 1024 * 10;
 // const TRANSFER_UNIT_COUNT: usize = 300;
 const TRANSFER_UNIT_COUNT: usize = 0x800 * 4 + 5;
 
+efm32_hal::bind_interrupts!(struct Irqs {
+    LDMA => efm32_hal::dma::InterruptHandler;
+});
+
 #[entry]
 fn main() -> ! {
     let p = efm32_hal::init();
-    let dma = Dma::init(p.Ldma);
+    let dma = Dma::init(p.Ldma, Irqs);
 
     let mut ch = dma.ch1;
     for i in 0..10 {

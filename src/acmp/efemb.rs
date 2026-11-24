@@ -8,11 +8,12 @@ static ACMP_WAKERS: [embassy_sync::waitqueue::AtomicWaker; AcmpId::COUNT] =
     [const { embassy_sync::waitqueue::AtomicWaker::new() }; _];
 static ACMP_RAW_FLAGS: [AtomicU32; AcmpId::COUNT] = [const { AtomicU32::new(0) }; _];
 
-pub(super) fn async_handler<const PN: u8>(flags: Interrupts) {
+/// Called by the Acmp interrupt handler with the (cleared) flags of the enabled interrupts
+pub(super) fn on_interrupt(id: AcmpId, flags: Interrupts) {
     // Accumulate flags until the future consumes them, so none are lost if several IRQs fire before it is polled
-    ACMP_RAW_FLAGS[PN as usize].fetch_or(flags.into(), core::sync::atomic::Ordering::SeqCst);
+    ACMP_RAW_FLAGS[id as usize].fetch_or(flags.into(), core::sync::atomic::Ordering::SeqCst);
 
-    ACMP_WAKERS[PN as usize].wake();
+    ACMP_WAKERS[id as usize].wake();
 }
 
 pub(super) struct InterruptsFuture<'d, T: AcmpInstance> {

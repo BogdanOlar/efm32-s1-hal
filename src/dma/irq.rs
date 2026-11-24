@@ -2,24 +2,20 @@
 
 use crate::{
     dma::{CHANNEL_COUNT, ChannelId, DmaError, DmaResult, mmio},
-    pac::interrupt,
+    interrupt,
 };
-use core::cell::RefCell;
+use core::{
+    cell::RefCell,
+    sync::atomic::{AtomicU8, Ordering},
+};
 use critical_section::{CriticalSection, Mutex};
-
-/// Handler function for a DMA interrupt
-type DmaIrqHandler = fn(ChannelId, DmaResult);
-
-/// Handler which does nothing
-const fn default_handler(_: ChannelId, _: DmaResult) {}
 
 /// Communication channels between DMA IRQ and the main thread. One for each `DmaChannel`
 static IRQ_CHANNELS: Mutex<RefCell<[Option<DmaResult>; CHANNEL_COUNT]>> =
     Mutex::new(RefCell::new([None; _]));
 
-/// Interrupt handlers for each DMA Channel
-static HANDLERS: Mutex<RefCell<[DmaIrqHandler; CHANNEL_COUNT]>> =
-    Mutex::new(RefCell::new([default_handler; _]));
+/// Channels with an ongoing transfer, one bit each. The interrupt handler only reports the results of these channels
+static ARMED: AtomicU8 = AtomicU8::new(0);
 
 pub(crate) fn irq_ch_take(cs: CriticalSection, id: ChannelId) -> Option<DmaResult> {
     IRQ_CHANNELS.borrow(cs).borrow_mut()[id as usize].take()
@@ -29,30 +25,53 @@ pub(crate) fn irq_ch_set(cs: CriticalSection, id: ChannelId, new: Option<DmaResu
     IRQ_CHANNELS.borrow(cs).borrow_mut()[id as usize] = new;
 }
 
-/// Set the handler function for the given DMA channel
-pub(crate) fn set_handler(cs: CriticalSection, id: ChannelId, handler: DmaIrqHandler) {
-    HANDLERS.borrow(cs).borrow_mut()[id as usize] = handler;
+/// Report the results of the given channel's transfer (from the interrupt handler)
+pub(crate) fn arm(id: ChannelId) {
+    ARMED.fetch_or(1 << id as u8, Ordering::AcqRel);
 }
 
-/// Clear the handler function for the given DMA channel
-pub(crate) fn clear_handler(cs: CriticalSection, id: ChannelId) {
-    HANDLERS.borrow(cs).borrow_mut()[id as usize] = default_handler;
+/// Stop reporting the results of the given channel's transfer
+pub(crate) fn disarm(id: ChannelId) {
+    ARMED.fetch_and(!(1 << id as u8), Ordering::AcqRel);
 }
 
-#[interrupt]
-fn LDMA() {
-    // process any channel error
-    if let Some(id) = mmio::ch_error() {
-        mmio::if_error_clear();
-        mmio::ifc_set(id);
-        let handle = critical_section::with(|cs| HANDLERS.borrow(cs).borrow()[id as usize]);
-        handle(id, Err(DmaError::Transfer));
+/// Report the result of a channel's transfer, if it's armed
+fn complete(id: ChannelId, result: DmaResult) {
+    if ARMED.load(Ordering::Acquire) & (1 << id as u8) == 0 {
+        return;
     }
 
-    // process channel done flags
-    for id in mmio::if_raised() {
-        mmio::ifc_set(id);
-        let handle = critical_section::with(|cs| HANDLERS.borrow(cs).borrow()[id as usize]);
-        handle(id, Ok(()));
+    #[cfg(feature = "debug-spi-dma-info")]
+    info!("IRQ {:?}: {:?}", id, result);
+
+    // signal to the main thread that transfer is resolved
+    critical_section::with(|cs| irq_ch_set(cs, id, Some(result)));
+
+    // Wake the task awaiting this transfer, if any
+    #[cfg(feature = "_efemb")]
+    super::efemb::DMA_WAKERS[id as usize].wake();
+}
+
+/// LDMA interrupt handler, to be bound to the `LDMA` interrupt with [`crate::bind_interrupts!`]
+///
+/// It clears the interrupt flags of all the channels, and resolves their transfers.
+pub struct InterruptHandler {
+    _private: (),
+}
+
+impl interrupt::typelevel::Handler<interrupt::typelevel::LDMA> for InterruptHandler {
+    unsafe fn on_interrupt() {
+        // process any channel error
+        if let Some(id) = mmio::ch_error() {
+            mmio::if_error_clear();
+            mmio::ifc_set(id);
+            complete(id, Err(DmaError::Transfer));
+        }
+
+        // process channel done flags
+        for id in mmio::if_raised() {
+            mmio::ifc_set(id);
+            complete(id, Ok(()));
+        }
     }
 }

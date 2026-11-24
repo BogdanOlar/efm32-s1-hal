@@ -8,8 +8,9 @@ use critical_section::Mutex;
 use defmt::info;
 use defmt_rtt as _;
 use efm32_hal::{
+    bind_interrupts,
     gpio::exti::{self, ExtiEdge, ExtiId, ExtiInput},
-    pac::Interrupt,
+    interrupt::typelevel::{GPIO_EVEN, Handler},
     prelude::*,
 };
 use panic_probe as _;
@@ -18,16 +19,27 @@ use embassy_time as _;
 
 static BTN0_CHANNEL: Mutex<RefCell<Option<bool>>> = Mutex::new(RefCell::new(None));
 
+/// Handles button 0 (`Exti4`, an even external interrupt)
+///
+/// It's listed before `exti::InterruptHandler`, which clears the external interrupt flags.
+struct Btn0Handler;
+
+impl Handler<GPIO_EVEN> for Btn0Handler {
+    unsafe fn on_interrupt() {
+        for exti in exti::mmio::exti_flags_even() {
+            btn0_exti_handler(exti);
+        }
+    }
+}
+
+bind_interrupts!(struct Irqs {
+    GPIO_EVEN => Btn0Handler, exti::InterruptHandler;
+});
+
 #[entry]
 fn main() -> ! {
     let mut core_p = cortex_m::Peripherals::take().unwrap();
     let p = efm32_hal::init();
-
-    // ---- NVIC ----
-    unsafe {
-        cortex_m::peripheral::NVIC::unmask(Interrupt::GPIO_EVEN);
-        cortex_m::peripheral::NVIC::unmask(Interrupt::GPIO_ODD);
-    }
 
     let mut gpio = Gpio::new(p.Gpio);
 
@@ -36,8 +48,7 @@ fn main() -> ! {
     gpio.port_f.set_din_dis_alt(DataInCtrl::Disabled);
 
     // ---- Btn 0 ----
-    let mut btn0 = ExtiInput::new(p.PF6, p.Exti4, Pull::None);
-    btn0.set_handler(btn0_exti_handler);
+    let mut btn0 = ExtiInput::new(p.PF6, p.Exti4, Pull::None, Irqs);
     btn0.set_edge(ExtiEdge::Falling);
     btn0.enable();
 

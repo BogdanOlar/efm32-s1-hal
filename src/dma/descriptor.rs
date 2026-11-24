@@ -138,7 +138,7 @@ impl From<TransferDescriptor> for Descriptor {
 /// This descriptor defines a typical data transfer which may be a Loop or Link transfer.
 ///
 /// # TODO
-/// constrain the [`DescList`] to never end with a Loop descriptor which is Link
+/// constrain the [`DescList`](crate::dma::list::DescList) to never end with a Loop descriptor which is Link
 #[derive(Default, Clone, Copy, Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct LoopTransferDescriptor {
@@ -272,7 +272,7 @@ impl From<LoopTransferDescriptor> for Descriptor {
 ///
 /// This descriptor defines an intra-channel synchronizing structure.
 ///
-/// This descriptor can only be linked from memory (e.g written to a [`DescList`])
+/// This descriptor can only be linked from memory (e.g written to a [`DescList`](crate::dma::list::DescList))
 #[derive(Default, Clone, Copy, Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct SyncDescriptor {
@@ -357,7 +357,7 @@ impl From<SyncDescriptor> for Descriptor {
 ///
 /// This descriptor defines a write-immediate structure.
 ///
-/// This descriptor can only be linked from memory (e.g written to a [`DescList`])
+/// This descriptor can only be linked from memory (e.g written to a [`DescList`](crate::dma::list::DescList))
 #[derive(Default, Clone, Copy, Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct ImmediateDescriptor {

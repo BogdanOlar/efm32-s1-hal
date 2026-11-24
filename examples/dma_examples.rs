@@ -19,12 +19,16 @@ use panic_probe as _;
 // required for defmt timestamps to work
 use embassy_time as _;
 
+efm32_hal::bind_interrupts!(struct Irqs {
+    LDMA => efm32_hal::dma::InterruptHandler;
+});
+
 #[entry]
 fn main() -> ! {
     // Also starts the embassy time driver (for defmt timestamps)
     let p = efm32_hal::init();
 
-    let dma = Dma::init(p.Ldma);
+    let dma = Dma::init(p.Ldma, Irqs);
 
     let ret = simple_inter_channel_synchronization(dma.ch0, dma.ch1);
     if let Err(e) = &ret {

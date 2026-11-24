@@ -25,7 +25,7 @@ const DEFAULT_ULF_RCO_FREQUENCY: u32 = 1;
 
 /// CMU driver
 ///
-/// Created from the CMU peripheral singleton obtained from [`crate::efm32_init`]. The builder
+/// Created from the CMU peripheral singleton obtained from [`crate::init`]. The builder
 /// methods ([`Cmu::with_hf_clk`], [`Cmu::with_lfa_clk`], ...) configure the clock tree and return
 /// `Self` for chaining. Call [`Cmu::freeze`] to consume the driver and obtain the read-only
 /// [`Clocks`] snapshot.
@@ -338,7 +338,7 @@ impl Cmu {
 ///
 /// Created by [`Cmu::freeze`]. Contains the frequencies of all clock domains after the clock
 /// tree has been configured. The fields are read-only; reconfiguration requires a new [`Cmu`]
-/// driver from [`crate::efm32_init`].
+/// driver from [`crate::init`].
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Clocks {

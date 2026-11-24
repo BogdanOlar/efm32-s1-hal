@@ -18,6 +18,10 @@ rustdoc-args = ["--cfg", "docsrs"]
 [workspace]
 members = ["testsuite"]
 
+[lints.rust]
+# `embassy_hal_internal::interrupt_mod!` (in `lib.rs`) checks for an `rt` feature, which this crate doesn't have
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("rt"))'] }
+
 [dependencies]
 # efm32-pac = { version = "0.4.4", features = ["critical-section", "rt", "atomics", "defmt"] }
 efm32-pac = { path = "../efm32-pac/", features = ["critical-section", "rt", "atomics", "defmt", "efm32pg1b"] }

@@ -6,6 +6,10 @@ use efm32_hal::{crc::Crc, usart::spi};
 use embedded_hal::spi::{ErrorType, SpiBus};
 
 #[cfg(test)]
+efm32_hal::bind_interrupts!(struct Irqs {
+    LDMA => efm32_hal::dma::InterruptHandler;
+});
+
 #[embedded_test::tests]
 mod tests {
     use crate::test_transfer;
@@ -54,7 +58,7 @@ mod tests {
             ),
             &Config::new(MODE_2, 1).with_loopback(true),
         );
-        let dma = Dma::init(p.Ldma);
+        let dma = Dma::init(p.Ldma, crate::Irqs);
         (spi, crc, dma)
     }
 

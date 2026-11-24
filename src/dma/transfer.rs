@@ -33,10 +33,8 @@ impl<'tl, P: TransferParams<'tl>> ChannelTransfer<'tl, P> {
         {
             self.ch.stop();
 
-            critical_section::with(|cs| {
-                // Clear the IRQ handler
-                irq::clear_handler(cs, self.ch.id());
-            });
+            // Stop reporting this channel's results
+            irq::disarm(self.ch.id());
 
             Some(transfer_result)
         } else {

@@ -2,18 +2,17 @@
 
 #[cfg(feature = "_efemb")]
 pub mod efemb;
-pub mod irq;
 
 use crate::{
     Sealed, SingleCycleRMW,
-    acmp::irq::default_handler,
+    interrupt::{self, typelevel::Interrupt as _},
     pac::acmp::{
         regs::Ifs,
         vals::{Csressel, HysteresisHyst, Vasel},
     },
     peripherals,
 };
-use cortex_m::peripheral::NVIC;
+use core::marker::PhantomData;
 use embassy_hal_internal::Peri;
 
 /// Acmp peripheral ID
@@ -30,31 +29,54 @@ impl AcmpId {
     pub const COUNT: usize = 1;
 }
 
-/// Handler function for an ACMP interrupt
-pub type AcmpIrqHandler = fn(flags: Interrupts, regs: crate::pac::acmp::Acmp);
-
-/// A timer peripheral instance usable by the HAL timer driver.
+/// An analog comparator peripheral instance usable by the HAL Acmp driver.
 pub trait AcmpInstance: Sealed + embassy_hal_internal::PeripheralType + 'static {
-    /// Returns the chiptool PAC register-block handle for this timer instance.
-    fn regs(&self) -> crate::pac::acmp::Acmp;
+    /// PAC register block of this Acmp instance
+    const REGS: crate::pac::acmp::Acmp;
     /// Acmp peripheral ID
-    fn id(&self) -> AcmpId;
-    /// Peripheral Interrupt
-    fn interrupt(&self) -> crate::pac::Interrupt;
+    const ID: AcmpId;
+    /// Interrupt of this Acmp instance
+    type Interrupt: interrupt::typelevel::Interrupt;
+
+    /// Returns the chiptool PAC register-block handle for this Acmp instance.
+    fn regs(&self) -> crate::pac::acmp::Acmp {
+        Self::REGS
+    }
+
+    /// Acmp peripheral ID
+    fn id(&self) -> AcmpId {
+        Self::ID
+    }
 }
 
 impl Sealed for peripherals::Acmp0 {}
 impl AcmpInstance for peripherals::Acmp0 {
-    fn regs(&self) -> crate::pac::acmp::Acmp {
-        crate::pac::ACMP0
-    }
+    const REGS: crate::pac::acmp::Acmp = crate::pac::ACMP0;
+    const ID: AcmpId = AcmpId::Acmp0;
+    type Interrupt = interrupt::typelevel::ACMP0;
+}
 
-    fn id(&self) -> AcmpId {
-        AcmpId::Acmp0
-    }
+/// Acmp interrupt handler, to be bound to the comparator's interrupt (`ACMP0`) with [`crate::bind_interrupts!`]
+///
+/// It clears the raised flags of the enabled interrupts, and passes them to the task awaiting `Acmp::interrupts`
+/// (with one of the `efemb-timdrv-*` features).
+/// The flags of the disabled interrupts are left untouched, so that they can be polled.
+pub struct InterruptHandler<T: AcmpInstance> {
+    _phantom: PhantomData<T>,
+}
 
-    fn interrupt(&self) -> crate::pac::Interrupt {
-        crate::pac::Interrupt::ACMP0
+impl<T: AcmpInstance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandler<T> {
+    unsafe fn on_interrupt() {
+        let regs = T::REGS;
+        let flags = Interrupts::new_unchecked(regs.if_().read().0 & regs.ien().read().0);
+
+        // clear interrupt flags
+        regs.ifc().write_value(Ifs(flags.into()));
+
+        #[cfg(feature = "_efemb")]
+        efemb::on_interrupt(T::ID, flags);
+        #[cfg(not(feature = "_efemb"))]
+        let _ = flags;
     }
 }
 
@@ -68,12 +90,17 @@ pub struct Acmp<'d, T: AcmpInstance> {
 impl<'d, T: AcmpInstance> Acmp<'d, T> {
     /// New Acmp driver
     ///
-    /// **NOTE**: This will enable the NVIC interrupt
-    pub fn new(peri: Peri<'d, T>, config: &Config) -> Self {
+    /// The comparator's interrupt must be bound to [`InterruptHandler`] with [`crate::bind_interrupts!`], and is
+    /// enabled in the NVIC.
+    pub fn new(
+        peri: Peri<'d, T>,
+        _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
+        config: &Config,
+    ) -> Self {
         let mut instance = Self { peri };
         let p = instance.peri.regs();
 
-        NVIC::mask(instance.peri.interrupt());
+        T::Interrupt::disable();
 
         // enable clock
         crate::pac::CMU
@@ -98,11 +125,6 @@ impl<'d, T: AcmpInstance> Acmp<'d, T> {
         instance.set_input_pos(config.input_sel.pos_sel);
 
         // initialize interrupts
-        if let Some(handler) = config.interrupts.handler {
-            instance.set_irq_handler(handler);
-        } else {
-            instance.clear_irq_handler();
-        }
         if let Some(edge) = config.interrupts.edge {
             instance.enable_interrupt(Interruptsel::Edge(edge));
         }
@@ -112,9 +134,9 @@ impl<'d, T: AcmpInstance> Acmp<'d, T> {
         if config.interrupts.conflict {
             instance.enable_interrupt(Interruptsel::Conflict);
         }
-        unsafe {
-            NVIC::unmask(instance.peri.interrupt());
-        };
+        T::Interrupt::unpend();
+        // SAFETY: the interrupt is bound to `InterruptHandler` (checked by the `Binding`)
+        unsafe { T::Interrupt::enable() };
 
         // enable/disable acmp
         instance.set_enabled(config.enabled);
@@ -258,22 +280,6 @@ impl<'d, T: AcmpInstance> Acmp<'d, T> {
     pub async fn interrupts(&self) -> Interrupts {
         efemb::InterruptsFuture::new(unsafe { self.peri.clone_unchecked() }).await
     }
-
-    pub(crate) fn set_irq_handler(&mut self, handler: AcmpIrqHandler) {
-        critical_section::with(|cs| {
-            irq::ACMP_HANDLER[self.peri.id() as usize]
-                .borrow(cs)
-                .replace(handler)
-        });
-    }
-
-    pub(crate) fn clear_irq_handler(&mut self) {
-        critical_section::with(|cs| {
-            irq::ACMP_HANDLER[self.peri.id() as usize]
-                .borrow(cs)
-                .replace(default_handler)
-        });
-    }
 }
 
 /// Acmp interrupt
@@ -375,8 +381,6 @@ pub struct InteruptsConfig {
     pub warmup: bool,
     /// Enable conflict interrupt
     pub conflict: bool,
-    /// Optionally provide an IRQ handler function
-    pub handler: Option<AcmpIrqHandler>,
 }
 
 /// Acmp config

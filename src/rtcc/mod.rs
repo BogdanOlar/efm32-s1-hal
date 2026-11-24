@@ -8,20 +8,19 @@
 
 #[cfg(feature = "_efemb")]
 pub mod efemb;
-pub mod irq;
 
 pub use crate::pac::rtcc::vals::{CcCtrlCmoa, CcCtrlIcEdge, CcCtrlPrsSel, CntPresc};
 use crate::{
     SingleCycleRMW,
+    interrupt::{self, typelevel::Interrupt as _},
     pac::{
         CMU, RTCC,
         msc::vals::Lockkey,
         rtcc::{regs::Ifs, vals::CcCtrlMode},
     },
     peripherals,
-    rtcc::irq::{RTCC_HANDLER, default_handler},
 };
-use cortex_m::{asm::nop, peripheral::NVIC};
+use cortex_m::asm::nop;
 use embassy_hal_internal::Peri;
 
 /// Rtcc Capture/Compare channel IDs
@@ -43,15 +42,33 @@ impl peripherals::Rtcc {
     pub(crate) const fn regs(&self) -> crate::pac::rtcc::Rtcc {
         RTCC
     }
-
-    /// Peripheral Interrupt
-    pub(crate) const fn interrupt(&self) -> crate::pac::Interrupt {
-        crate::pac::Interrupt::RTCC
-    }
 }
 
-/// Handler function for the RTCC interrupt
-pub type RtTimerIrqHandler = fn(flags: Interrupts, regs: crate::pac::rtcc::Rtcc);
+/// RTCC interrupt handler, to be bound to the `RTCC` interrupt with [`crate::bind_interrupts!`]
+///
+/// It clears the raised flags of the enabled interrupts, and passes them to the task awaiting `RtTimer::interrupt`
+/// (with one of the `efemb-timdrv-*` features).
+/// The flags of the disabled interrupts are left untouched, so that they can be polled.
+///
+/// When the RTCC is the embassy time driver (`efemb-timdrv-rtcc-*` features), the time driver handles its interrupt
+/// itself, and the `Rtcc` singleton isn't available.
+pub struct InterruptHandler {
+    _private: (),
+}
+
+impl interrupt::typelevel::Handler<interrupt::typelevel::RTCC> for InterruptHandler {
+    unsafe fn on_interrupt() {
+        let flags = Interrupts::new_unchecked(RTCC.if_().read().0 & RTCC.ien().read().0);
+
+        // clear interrupt flags
+        RTCC.ifc().write_value(Ifs(flags.into()));
+
+        #[cfg(feature = "_efemb")]
+        efemb::on_interrupt(flags);
+        #[cfg(not(feature = "_efemb"))]
+        let _ = flags;
+    }
+}
 
 /// RTCC timer (normal mode)
 #[derive(Debug)]
@@ -66,8 +83,13 @@ impl<'d> RtTimer<'d> {
 
     /// Instantiate a RtTimer driver
     ///
-    /// The LFECLK must be enabled before calling this.
-    pub fn new(peri: Peri<'d, peripherals::Rtcc>, config: &Config) -> Self {
+    /// The LFECLK must be enabled before calling this. The `RTCC` interrupt must be bound to [`InterruptHandler`] with
+    /// [`crate::bind_interrupts!`], and is enabled in the NVIC.
+    pub fn new(
+        peri: Peri<'d, peripherals::Rtcc>,
+        _irq: impl interrupt::typelevel::Binding<interrupt::typelevel::RTCC, InterruptHandler> + 'd,
+        config: &Config,
+    ) -> Self {
         Self::new_uninit(peri).with_config(config)
     }
 
@@ -85,13 +107,12 @@ impl<'d> RtTimer<'d> {
 
     /// Stop the timer, and configure it
     ///
-    /// The timer has to be started with [`RtTimer::start`] afterwards.
-    ///
-    /// **NOTE**: This will enable the NVIC interrupt
+    /// The timer has to be started with [`RtTimer::start`] afterwards. The `RTCC` interrupt is disabled in the NVIC
+    /// while the timer is configured, and enabled afterwards.
     pub fn set_config(&mut self, config: &Config) {
         let p = self.peri.regs();
 
-        NVIC::mask(self.peri.interrupt());
+        interrupt::typelevel::RTCC::disable();
 
         // Enable RTCC clock
         CMU.lfeclken0().modify(|w| w.set_rtcc(true));
@@ -144,15 +165,11 @@ impl<'d> RtTimer<'d> {
             self.set_channel_config(channel, channel_config);
         }
 
-        // Handle interrupt configs
-        match config.interrupts.handler {
-            Some(handler) => self.set_irq_handler(handler),
-            None => self.clear_irq_handler(),
-        }
-        self.enable_interrupts(config.interrupts.flags);
-        unsafe {
-            NVIC::unmask(self.peri.interrupt());
-        };
+        self.enable_interrupts(config.interrupts);
+        interrupt::typelevel::RTCC::unpend();
+        // SAFETY: the interrupt is bound to `InterruptHandler` (checked by the `Binding` given to `RtTimer::new()`), or
+        // handled by the embassy time driver
+        unsafe { interrupt::typelevel::RTCC::enable() };
     }
 
     /// Configure a Capture/Compare channel
@@ -299,7 +316,7 @@ impl<'d> RtTimer<'d> {
 
     /// Async await for timer interrupt
     ///
-    /// Only interrupts enabled with [`RtTimer::enable_interrupts`] (or [`InterruptConfig::flags`]) will be returned.
+    /// Only interrupts enabled with [`RtTimer::enable_interrupts`] (or [`Config::interrupts`]) will be returned.
     #[cfg(feature = "_efemb")]
     pub async fn interrupt(&self) -> Interrupts {
         efemb::interrupts().await
@@ -333,14 +350,6 @@ impl<'d> RtTimer<'d> {
 
         self.disable_interrupt(flag);
     }
-
-    pub(crate) fn set_irq_handler(&mut self, handler: RtTimerIrqHandler) {
-        critical_section::with(|cs| RTCC_HANDLER.borrow(cs).replace(handler));
-    }
-
-    pub(crate) fn clear_irq_handler(&mut self) {
-        critical_section::with(|cs| RTCC_HANDLER.borrow(cs).replace(default_handler));
-    }
 }
 
 /// RtTimer driver config
@@ -366,8 +375,8 @@ pub struct Config {
     pub precount: u16,
     /// Capture/Compare channels configuration
     pub channels: [ChannelConfig; 3],
-    /// Enable interrupts, and provide an optional Interrupt Handler function
-    pub interrupts: InterruptConfig,
+    /// Enabled interrupts
+    pub interrupts: Interrupts,
 }
 
 impl Default for Config {
@@ -485,16 +494,6 @@ impl From<CompareBase> for bool {
     fn from(value: CompareBase) -> Self {
         value == CompareBase::PreCnt
     }
-}
-
-/// RtTimer peripheral interrupt configuration
-#[derive(Debug, Default)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct InterruptConfig {
-    /// Enable interrupt flags
-    pub flags: Interrupts,
-    /// Optional timer interrupt request handler function
-    pub handler: Option<RtTimerIrqHandler>,
 }
 
 /// RTCC Interrupt Flags

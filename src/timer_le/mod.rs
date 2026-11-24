@@ -3,12 +3,12 @@
 
 #[cfg(feature = "_efemb")]
 pub mod efemb;
-pub mod irq;
 
 pub use crate::pac::letimer::vals::Repmode;
 use crate::{
     Sealed, SingleCycleRMW,
     gpio::{Drive, Flex, Pin},
+    interrupt::{self, typelevel::Interrupt as _},
     pac::{
         CMU,
         letimer::{
@@ -17,9 +17,9 @@ use crate::{
         },
     },
     peripherals,
-    timer_le::irq::{LETIMER_HANDLER, default_handler},
 };
-use cortex_m::{asm::nop, peripheral::NVIC};
+use core::marker::PhantomData;
+use cortex_m::asm::nop;
 use embassy_hal_internal::Peri;
 
 /// LeTimer peripheral ID
@@ -40,31 +40,57 @@ impl LeTimerId {
 pub trait LeTimerInstance:
     Sealed + embassy_hal_internal::PeripheralType + Send + Sync + 'static
 {
-    /// Returns the chiptool PAC register-block handle for this timer instance.
-    fn regs(&self) -> crate::pac::letimer::LeTimer;
+    /// PAC register block of this timer instance
+    const REGS: crate::pac::letimer::LeTimer;
     /// Timer peripheral ID
-    fn id(&self) -> LeTimerId;
-    /// Peripheral Interrupt
-    fn interrupt(&self) -> crate::pac::Interrupt;
+    const ID: LeTimerId;
+    /// Interrupt of this timer instance
+    type Interrupt: interrupt::typelevel::Interrupt;
+
+    /// Returns the chiptool PAC register-block handle for this timer instance.
+    fn regs(&self) -> crate::pac::letimer::LeTimer {
+        Self::REGS
+    }
+
+    /// Timer peripheral ID
+    fn id(&self) -> LeTimerId {
+        Self::ID
+    }
 }
 
 impl Sealed for peripherals::LeTimer0 {}
 impl LeTimerInstance for peripherals::LeTimer0 {
-    fn regs(&self) -> crate::pac::letimer::LeTimer {
-        crate::pac::LETIMER0
-    }
-
-    fn id(&self) -> LeTimerId {
-        LeTimerId::LeTimer0
-    }
-
-    fn interrupt(&self) -> crate::pac::Interrupt {
-        crate::pac::Interrupt::LETIMER0
-    }
+    const REGS: crate::pac::letimer::LeTimer = crate::pac::LETIMER0;
+    const ID: LeTimerId = LeTimerId::LeTimer0;
+    type Interrupt = interrupt::typelevel::LETIMER0;
 }
 
-/// Handler function for a LETIMER interrupt
-pub type LeTimerIrqHandler = fn(flags: Interrupts, regs: crate::pac::letimer::LeTimer);
+/// LeTimer interrupt handler, to be bound to the timer's interrupt (`LETIMER0`) with [`crate::bind_interrupts!`]
+///
+/// It clears the raised flags of the enabled interrupts, and passes them to the task awaiting `LeTimer::interrupt`
+/// (with one of the `efemb-timdrv-*` features).
+/// The flags of the disabled interrupts are left untouched, so that they can be polled.
+///
+/// When `LETIMER0` is the embassy time driver (`efemb-timdrv-letim0-*` features), the time driver handles its
+/// interrupt itself, and the `LeTimer0` singleton isn't available.
+pub struct InterruptHandler<T: LeTimerInstance> {
+    _phantom: PhantomData<T>,
+}
+
+impl<T: LeTimerInstance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandler<T> {
+    unsafe fn on_interrupt() {
+        let regs = T::REGS;
+        let flags = Interrupts::new_unchecked(regs.if_().read().0 & regs.ien().read().0);
+
+        // clear interrupt flags
+        regs.ifc().write_value(Ifs(flags.into()));
+
+        #[cfg(feature = "_efemb")]
+        efemb::on_interrupt(T::ID, flags);
+        #[cfg(not(feature = "_efemb"))]
+        let _ = flags;
+    }
+}
 
 /// Low Energy timer
 /// Timer
@@ -76,7 +102,14 @@ pub struct LeTimer<'d, T: LeTimerInstance> {
 
 impl<'d, T: LeTimerInstance> LeTimer<'d, T> {
     /// Instantiate a LeTimer driver
-    pub fn new(peri: Peri<'d, T>, config: &Config) -> Self {
+    ///
+    /// The timer's interrupt must be bound to [`InterruptHandler`] with [`crate::bind_interrupts!`], and is enabled in
+    /// the NVIC.
+    pub fn new(
+        peri: Peri<'d, T>,
+        _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
+        config: &Config,
+    ) -> Self {
         Self::new_uninit(peri).with_config(config)
     }
 
@@ -94,11 +127,11 @@ impl<'d, T: LeTimerInstance> LeTimer<'d, T> {
 
     /// Configure timer
     ///
-    /// **NOTE**: This will enable the NVIC interrupt
+    /// The timer's interrupt is disabled in the NVIC while the timer is configured, and enabled afterwards.
     pub fn set_config(&mut self, config: &Config) {
         let p = self.peri.regs();
 
-        NVIC::mask(self.peri.interrupt());
+        T::Interrupt::disable();
 
         // Enable LE Timer
         CMU.lfaclken0()
@@ -127,15 +160,11 @@ impl<'d, T: LeTimerInstance> LeTimer<'d, T> {
         p.rep0().write(|w| w.set_rep0(config.rep0));
         p.rep1().write(|w| w.set_rep1(config.rep1));
 
-        // Handle interrupt configs
-        match config.interrupts.handler {
-            Some(handler) => self.set_irq_handler(handler),
-            None => self.clear_irq_handler(),
-        }
-        self.enable_interrupts(config.interrupts.flags);
-        unsafe {
-            NVIC::unmask(self.peri.interrupt());
-        };
+        self.enable_interrupts(config.interrupts);
+        T::Interrupt::unpend();
+        // SAFETY: the interrupt is bound to `InterruptHandler` (checked by the `Binding` given to `LeTimer::new()`), or
+        // handled by the embassy time driver
+        unsafe { T::Interrupt::enable() };
     }
 
     /// Start Timer
@@ -273,26 +302,10 @@ impl<'d, T: LeTimerInstance> LeTimer<'d, T> {
 
     /// Async await for timer interrupt
     ///
-    /// Only interrupts enabled with [`LeTimer::enable_interrupts`] (or [`InterruptConfig::flags`]) will be returned.
+    /// Only interrupts enabled with [`LeTimer::enable_interrupts`] (or [`Config::interrupts`]) will be returned.
     #[cfg(feature = "_efemb")]
     pub async fn interrupt(&self) -> Interrupts {
         efemb::InterruptsFuture::new(unsafe { self.peri.clone_unchecked() }).await
-    }
-
-    pub(crate) fn set_irq_handler(&mut self, handler: LeTimerIrqHandler) {
-        critical_section::with(|cs| {
-            LETIMER_HANDLER[self.peri.id() as usize]
-                .borrow(cs)
-                .replace(handler)
-        });
-    }
-
-    pub(crate) fn clear_irq_handler(&mut self) {
-        critical_section::with(|cs| {
-            LETIMER_HANDLER[self.peri.id() as usize]
-                .borrow(cs)
-                .replace(default_handler)
-        });
     }
 
     /// Write `CMD` register,
@@ -365,8 +378,8 @@ pub struct Config {
     pub rep0: u8,
     /// Repeat counter 1 (`REP1`)
     pub rep1: u8,
-    /// Enable interrupts, and provide an optional Interrupt Handler function
-    pub interrupts: InterruptConfig,
+    /// Enabled interrupts
+    pub interrupts: Interrupts,
 }
 
 impl Default for Config {
@@ -385,16 +398,6 @@ impl Default for Config {
             interrupts: Default::default(),
         }
     }
-}
-
-/// LeTimer peripheral interrupt configuration
-#[derive(Debug, Default)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct InterruptConfig {
-    /// Enable interrupt flags
-    pub flags: Interrupts,
-    /// Optional timer interrupt request handler function
-    pub handler: Option<LeTimerIrqHandler>,
 }
 
 /// LeTimer Compare Channel ID

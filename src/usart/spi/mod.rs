@@ -354,10 +354,10 @@ pub enum BitOrder {
     MsbFirst,
 }
 
-/// SPI operating configuration for an [`Spi`] driver.
+/// SPI operating configuration for the [`SpiBlocking`] and [`dma::Spi`] drivers.
 ///
 /// `Config` carries the settings that can be changed on an existing driver via
-/// [`Spi::set_config`]:
+/// [`SpiBlocking::set_config`] / [`dma::Spi::set_config`]:
 ///   - the SPI [`Mode`] (CPOL/CPHA),
 ///   - the baudrate divider `N`,
 ///   - the [`BitOrder`],

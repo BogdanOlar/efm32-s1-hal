@@ -9,7 +9,9 @@
 //!
 
 pub mod descriptor;
-pub mod irq;
+mod irq;
+
+pub use irq::InterruptHandler;
 pub mod list;
 pub(crate) mod mmio;
 pub mod transfer;
@@ -19,10 +21,9 @@ pub mod efemb;
 use crate::{
     dma::{
         descriptor::{Addr, Descriptor, TransferDescriptor, UnitSize},
-        irq::set_handler,
         transfer::{ChannelTransfer, MemoryTransferParams, TransferParams},
     },
-    pac::Interrupt,
+    interrupt::{self, typelevel::Interrupt as _},
     peripherals,
 };
 use embassy_hal_internal::Peri;
@@ -62,10 +63,16 @@ pub struct Dma {
 impl Dma {
     /// Initialize DMA, consuming the LDMA peripheral singleton.
     ///
-    /// The singleton (`[`peripherals::Ldma`]`, from [`crate::efm32_init`]) is consumed so a
+    /// The singleton ([`peripherals::Ldma`], from [`crate::init`]) is consumed so a
     /// second `Dma::init` on the same peripheral cannot be called. Each channel gets its own
     /// copy of the singleton (via `steal()`), tying peripheral ownership to the channel.
-    pub fn init(peri: Peri<'static, peripherals::Ldma>) -> Self {
+    ///
+    /// The `LDMA` interrupt must be bound to [`InterruptHandler`] with [`crate::bind_interrupts!`], which resolves the
+    /// transfers. It is enabled in the NVIC.
+    pub fn init(
+        peri: Peri<'static, peripherals::Ldma>,
+        _irq: impl interrupt::typelevel::Binding<interrupt::typelevel::LDMA, InterruptHandler> + 'static,
+    ) -> Self {
         // Consume the peripheral singleton.
         let _ = peri;
 
@@ -79,9 +86,9 @@ impl Dma {
         // See LDMA reference manual §7.3.5 "Managing Transfer Errors".
         mmio::ien_error_enable();
 
-        unsafe {
-            cortex_m::peripheral::NVIC::unmask(Interrupt::LDMA);
-        }
+        interrupt::typelevel::LDMA::unpend();
+        // SAFETY: the `LDMA` interrupt is bound to `InterruptHandler`
+        unsafe { interrupt::typelevel::LDMA::enable() };
 
         // SAFETY: each channel operates on a distinct LDMA channel register set; the
         // stolen singletons are disjoint by channel number.
@@ -275,16 +282,8 @@ impl DmaChannel {
         // cancel any on-going transfers
         self.cancel();
 
-        // Set the non-blocking IRQ handler
-        critical_section::with(|cs| {
-            set_handler(cs, self.id(), |id, transfer_result| {
-                #[cfg(feature = "debug-spi-dma-info")]
-                info!("IRQ {:?}: {:?}", id, transfer_result);
-
-                // signal to the main thread that transfer is resolved
-                critical_section::with(|csd| irq::irq_ch_set(csd, id, Some(transfer_result)));
-            })
-        });
+        // Have the interrupt handler report this transfer's result
+        irq::arm(self.id());
 
         unsafe { self.start(desc, with_sw_trigger) };
     }
@@ -299,16 +298,8 @@ impl DmaChannel {
         // cancel any on-going transfers
         self.cancel();
 
-        // Set the non-blocking IRQ handler
-        critical_section::with(|cs| {
-            set_handler(cs, self.id(), |id, transfer_result| {
-                #[cfg(feature = "debug-spi-dma-info")]
-                info!("IRQ {:?}: {:?}", id, transfer_result);
-
-                // signal to the main thread that transfer is resolved
-                critical_section::with(|csd| irq::irq_ch_set(csd, id, Some(transfer_result)));
-            })
-        });
+        // Have the interrupt handler report this transfer's result
+        irq::arm(self.id());
 
         unsafe { self.start(desc, with_sw_trigger) };
 
@@ -339,7 +330,7 @@ impl DmaChannel {
     ///
     /// If a linked descriptor list is needed, then the `dst` is used as storage. This allows transfers of any length.
     ///
-    /// The returned [`ChannelTransfer`](transfer::ChannelTransfer) token takes a mutable reference to the channel,
+    /// The returned [`ChannelTransfer`] token takes a mutable reference to the channel,
     /// preventing its use while the transfer is ongoing.
     ///
     /// If the `ChannelTransfer` is dropped while the DMA channel is still active, then the transfer is canceled leaving
@@ -389,18 +380,8 @@ impl DmaChannel {
 
         match Self::m2m_descriptors(src, dst)? {
             Some(first_descriptor) => {
-                // Set the IRQ handler for this channel transfer
-                critical_section::with(|cs| {
-                    set_handler(cs, self.id(), |id, transfer_result| {
-                        #[cfg(feature = "debug-spi-dma-info")]
-                        info!("IRQ {:?}: {:?}", id, transfer_result);
-
-                        // signal to the main thread that transfer is resolved
-                        critical_section::with(|csd| {
-                            irq::irq_ch_set(csd, id, Some(transfer_result))
-                        });
-                    })
-                });
+                // Have the interrupt handler report this transfer's result
+                irq::arm(self.id());
 
                 // Start the transfer. The descriptor was built safely by `m2m_descriptors`.
                 unsafe { self.start(&first_descriptor, true) };
@@ -498,9 +479,9 @@ impl DmaChannel {
     pub fn cancel(&mut self) {
         self.stop();
 
-        // Clear the IRQ handler and any pending result
+        // Stop reporting this channel's results, and drop any pending result
+        irq::disarm(self.id);
         critical_section::with(|cs| {
-            irq::clear_handler(cs, self.id);
             let _ = irq::irq_ch_take(cs, self.id);
         });
     }

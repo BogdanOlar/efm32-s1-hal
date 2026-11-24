@@ -3,7 +3,6 @@
 
 #[cfg(feature = "_efemb")]
 pub mod efemb;
-pub mod irq;
 
 pub use crate::pac::timer::vals::{
     CcCtrlCmoa, CcCtrlIcEdge, CcCtrlIcEvCtrl, CcCtrlMode, CcCtrlPrsSel, CcLoc, Clksel, CtrlMode,
@@ -13,12 +12,11 @@ use crate::{
     Sealed, SingleCycleRMW,
     cmu::Clocks,
     gpio::{Drive, Flex, Pin},
+    interrupt::{self, typelevel::Interrupt as _},
     pac::timer::regs::Ifs,
     peripherals, prs,
-    timer::irq::{TIMER_HANDLER, default_handler},
 };
-use core::convert::Infallible;
-use cortex_m::peripheral::NVIC;
+use core::{convert::Infallible, marker::PhantomData};
 use embassy_hal_internal::Peri;
 use embedded_hal::{
     delay::DelayNs,
@@ -43,46 +41,62 @@ impl TimerId {
 
 /// A timer peripheral instance usable by the HAL timer driver.
 pub trait TimerInstance: Sealed + embassy_hal_internal::PeripheralType + 'static {
-    /// Returns the chiptool PAC register-block handle for this timer instance.
-    fn regs(&self) -> crate::pac::timer::Timer;
+    /// PAC register block of this timer instance
+    const REGS: crate::pac::timer::Timer;
     /// Timer peripheral ID
-    fn id(&self) -> TimerId;
-    /// Peripheral Interrupt
-    fn interrupt(&self) -> crate::pac::Interrupt;
+    const ID: TimerId;
+    /// Interrupt of this timer instance
+    type Interrupt: interrupt::typelevel::Interrupt;
+
+    /// Returns the chiptool PAC register-block handle for this timer instance.
+    fn regs(&self) -> crate::pac::timer::Timer {
+        Self::REGS
+    }
+
+    /// Timer peripheral ID
+    fn id(&self) -> TimerId {
+        Self::ID
+    }
 }
 
 impl Sealed for peripherals::Timer0 {}
 impl TimerInstance for peripherals::Timer0 {
-    fn regs(&self) -> crate::pac::timer::Timer {
-        crate::pac::TIMER0
-    }
-
-    fn id(&self) -> TimerId {
-        TimerId::Timer0
-    }
-
-    fn interrupt(&self) -> crate::pac::Interrupt {
-        crate::pac::Interrupt::TIMER0
-    }
+    const REGS: crate::pac::timer::Timer = crate::pac::TIMER0;
+    const ID: TimerId = TimerId::Timer0;
+    type Interrupt = interrupt::typelevel::TIMER0;
 }
 
 impl Sealed for peripherals::Timer1 {}
 impl TimerInstance for peripherals::Timer1 {
-    fn regs(&self) -> crate::pac::timer::Timer {
-        crate::pac::TIMER1
-    }
-
-    fn id(&self) -> TimerId {
-        TimerId::Timer1
-    }
-
-    fn interrupt(&self) -> crate::pac::Interrupt {
-        crate::pac::Interrupt::TIMER1
-    }
+    const REGS: crate::pac::timer::Timer = crate::pac::TIMER1;
+    const ID: TimerId = TimerId::Timer1;
+    type Interrupt = interrupt::typelevel::TIMER1;
 }
 
-/// Handler function for a TIMER interrupt
-pub type TimerIrqHandler = fn(flags: Interrupts, regs: crate::pac::timer::Timer);
+/// Timer interrupt handler, to be bound to the timer's interrupt (`TIMER0` or `TIMER1`) with
+/// [`crate::bind_interrupts!`]
+///
+/// It clears the raised flags of the enabled interrupts, and passes them to the task awaiting `Timer::interrupt`
+/// (with one of the `efemb-timdrv-*` features).
+/// The flags of the disabled interrupts are left untouched, so that they can be polled.
+pub struct InterruptHandler<T: TimerInstance> {
+    _phantom: PhantomData<T>,
+}
+
+impl<T: TimerInstance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandler<T> {
+    unsafe fn on_interrupt() {
+        let regs = T::REGS;
+        let flags = Interrupts::new_unchecked(regs.if_().read().0 & regs.ien().read().0);
+
+        // clear interrupt flags
+        regs.ifc().write_value(Ifs(flags.into()));
+
+        #[cfg(feature = "_efemb")]
+        efemb::on_interrupt(T::ID, flags);
+        #[cfg(not(feature = "_efemb"))]
+        let _ = flags;
+    }
+}
 
 /// Timer
 #[derive(Debug)]
@@ -96,8 +110,13 @@ pub struct Timer<'d, T: TimerInstance> {
 impl<'d, T: TimerInstance> Timer<'d, T> {
     /// New Timer driver
     ///
-    /// **NOTE**: This will enable the NVIC interrupt
-    pub fn new(peri: Peri<'d, T>, config: &Config) -> Self {
+    /// The timer's interrupt must be bound to [`InterruptHandler`] with [`crate::bind_interrupts!`], and is enabled in
+    /// the NVIC.
+    pub fn new(
+        peri: Peri<'d, T>,
+        _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
+        config: &Config,
+    ) -> Self {
         let channels = Channels {
             ch0: Channel::new(&peri),
             ch1: Channel::new(&peri),
@@ -107,7 +126,7 @@ impl<'d, T: TimerInstance> Timer<'d, T> {
         let mut instance = Self { peri, channels };
         let p = instance.peri.regs();
 
-        NVIC::mask(instance.peri.interrupt());
+        T::Interrupt::disable();
 
         // Enable the timer peripheral clock for this instance.
         crate::pac::CMU
@@ -145,16 +164,10 @@ impl<'d, T: TimerInstance> Timer<'d, T> {
             .ch3
             .set_config(&config.channels.configs[ChannelId::Ch3 as usize]);
 
-        // Handle interrupt configs
-        match config.interrupts.handler {
-            // FIXME: unmask in NVIC?
-            Some(handler) => instance.set_irq_handler(handler),
-            None => instance.clear_irq_handler(),
-        }
-        instance.enable_interrupts(config.interrupts.flags);
-        unsafe {
-            NVIC::unmask(instance.peri.interrupt());
-        };
+        instance.enable_interrupts(config.interrupts);
+        T::Interrupt::unpend();
+        // SAFETY: the interrupt is bound to `InterruptHandler` (checked by the `Binding`)
+        unsafe { T::Interrupt::enable() };
 
         instance
     }
@@ -239,22 +252,6 @@ impl<'d, T: TimerInstance> Timer<'d, T> {
     #[cfg(feature = "_efemb")]
     pub async fn interrupt(&self) -> Interrupts {
         efemb::InterruptsFuture::new(unsafe { self.peri.clone_unchecked() }).await
-    }
-
-    pub(crate) fn set_irq_handler(&mut self, handler: TimerIrqHandler) {
-        critical_section::with(|cs| {
-            TIMER_HANDLER[self.peri.id() as usize]
-                .borrow(cs)
-                .replace(handler)
-        });
-    }
-
-    pub(crate) fn clear_irq_handler(&mut self) {
-        critical_section::with(|cs| {
-            TIMER_HANDLER[self.peri.id() as usize]
-                .borrow(cs)
-                .replace(default_handler)
-        });
     }
 }
 
@@ -466,8 +463,8 @@ pub struct Config {
     pub top: u16,
     /// Capture/Compare configs for channels
     pub channels: ChannelCofigs,
-    /// Enable interrupts, and provide an optional Interrupt Handler function
-    pub interrupts: InterruptConfig,
+    /// Enabled interrupts
+    pub interrupts: Interrupts,
 }
 
 impl Default for Config {
@@ -485,16 +482,6 @@ impl Default for Config {
             interrupts: Default::default(),
         }
     }
-}
-
-/// Timer peripheral interrupt configuration
-#[derive(Debug, Default)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct InterruptConfig {
-    /// Enable interrupt flags
-    pub flags: Interrupts,
-    /// Optional timer interrupt reques thandler function
-    pub handler: Option<TimerIrqHandler>,
 }
 
 /// Timer Capture/Compare Channel ID

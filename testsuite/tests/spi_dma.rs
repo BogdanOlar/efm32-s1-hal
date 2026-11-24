@@ -6,6 +6,10 @@ use efm32_hal::{crc::Crc, usart::spi};
 use embedded_hal::spi::{ErrorType, SpiBus};
 
 #[cfg(test)]
+efm32_hal::bind_interrupts!(struct Irqs {
+    LDMA => efm32_hal::dma::InterruptHandler;
+});
+
 #[embedded_test::tests]
 mod tests {
     use crate::{test_buffers, test_read, test_transfer, test_write};
@@ -48,7 +52,7 @@ mod tests {
     fn init() -> (Spi<'static, Usart0>, Spi<'static, Usart1>, Crc<u32>) {
         let p = efm32_hal::init();
         let crc = CrcDriver::new(p.Gpcrc).into_algo_32(&CRC_32_CKSUM);
-        let dma = Dma::init(p.Ldma);
+        let dma = Dma::init(p.Ldma, crate::Irqs);
         let spi0 = efm32_hal::usart::spi::dma::Spi::new(
             SpiParts::new(
                 p.Usart0,

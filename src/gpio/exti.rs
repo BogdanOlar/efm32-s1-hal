@@ -26,74 +26,86 @@
 //! An [`ExtiInput`] binds a pin to one of the external interrupt singletons (`p.Exti0`..`p.Exti15`). The table above
 //! is checked at compile time: the pin and the external interrupt must belong to the same [`Group`].
 //!
-//! ```rust,no_run
-//! fn on_press(exti: ExtiId) {
-//!     // ...
-//! }
+//! The even external interrupts trigger the `GPIO_EVEN` interrupt, and the odd ones the `GPIO_ODD` interrupt. The
+//! interrupt of the external interrupt must be bound to [`InterruptHandler`] with [`crate::bind_interrupts!`], and
+//! [`ExtiInput::new`] enables it in the NVIC.
 //!
-//! let mut btn = ExtiInput::new(p.PF6, p.Exti6, Pull::None);
-//! btn.set_edge(ExtiEdge::Falling);
-//! btn.set_handler(on_press);
-//! btn.enable();
+//! With one of the embassy features, an `ExtiInput` can be awaited (`btn.wait_for_falling_edge().await`). The async
+//! methods select the edge, and enable and disable the external interrupt themselves:
+//!
+//! ```rust,ignore
+//! bind_interrupts!(struct Irqs {
+//!     GPIO_EVEN => exti::InterruptHandler;
+//!     GPIO_ODD => exti::InterruptHandler;
+//! });
+//!
+//! let mut btn = ExtiInput::new(p.PF6, p.Exti6, Pull::None, Irqs);
+//! btn.wait_for_falling_edge().await;
 //! ```
 //!
-//! With one of the embassy features, an `ExtiInput` can also be awaited (`btn.wait_for_falling_edge().await`). The
-//! async methods select the edge, and enable and disable the external interrupt themselves.
+//! [`InterruptHandler`] clears the flags of all the raised (and enabled) external interrupts. To handle external
+//! interrupts with your own interrupt handler, list it **before** `InterruptHandler`, and read the flags with
+//! [`mmio::exti_flags_even`] / [`mmio::exti_flags_odd`]:
 //!
-//! The HAL implements both GPIO interrupt vectors (`GPIO_EVEN` and `GPIO_ODD`), so you don't have to worry about
-//! EVEN or ODD external interrupts. The external interrupt flag is cleared before your handler runs.
+//! ```rust,ignore
+//! struct OnPress;
+//!
+//! impl interrupt::typelevel::Handler<interrupt::typelevel::GPIO_EVEN> for OnPress {
+//!     unsafe fn on_interrupt() {
+//!         for exti in exti::mmio::exti_flags_even() {
+//!             // ...
+//!         }
+//!     }
+//! }
+//!
+//! bind_interrupts!(struct Irqs {
+//!     GPIO_EVEN => OnPress, exti::InterruptHandler;
+//! });
+//!
+//! let mut btn = ExtiInput::new(p.PF6, p.Exti6, Pull::None, Irqs);
+//! btn.set_edge(ExtiEdge::Falling);
+//! btn.enable();
+//! ```
 
 use crate::{
     gpio::{GpioError, Input, Level, Pin, Pull},
-    pac::interrupt,
+    interrupt::{self, typelevel::Interrupt as _},
     peripherals,
 };
-use core::{cell::RefCell, marker::PhantomData};
-use critical_section::{CriticalSection, Mutex};
+use core::marker::PhantomData;
 use embassy_hal_internal::{Peri, PeripheralType};
 
 /// Number of External Interrupts
 pub const EXTI_COUNT: usize = 16;
 
-/// External interrupt Handler function.
-/// Gets the ExtiId of the active external interrupt passed in as parameter
-pub type ExtiHandler = fn(ExtiId);
+/// Handle the raised external interrupts of one of the GPIO interrupts
+fn on_interrupt(flags: impl Iterator<Item = ExtiId>) {
+    for exti in flags {
+        // Clear the flag _before_ anything else, so that a new edge raises it again
+        mmio::exti_clear(exti);
 
-/// Handler which does nothing
-pub(crate) fn default_handler(_: ExtiId) {}
-
-/// External interrupt handlers
-static EXTI_HANDLERS: Mutex<RefCell<[ExtiHandler; EXTI_COUNT]>> =
-    Mutex::new(RefCell::new([default_handler; _]));
-
-/// Set the handler function for the given external interrupt
-fn set_handler(cs: CriticalSection, exti: ExtiId, handler: ExtiHandler) {
-    EXTI_HANDLERS.borrow(cs).borrow_mut()[exti as usize] = handler;
-}
-
-/// Handler which calls the user provided handlers in `EXTI_HANDLERS`
-fn base_handler(exti: ExtiId) {
-    // Clearing the interrupt flag _before_ executing the handler so that the handler can raise it back if needed
-    mmio::exti_clear(exti);
-
-    #[cfg(feature = "_efemb")]
-    asynch::on_interrupt(exti);
-
-    let handle = critical_section::with(|cs| EXTI_HANDLERS.borrow(cs).borrow()[exti as usize]);
-    handle(exti);
-}
-
-#[interrupt]
-fn GPIO_ODD() {
-    for exti in mmio::exti_flags_odd() {
-        base_handler(exti);
+        #[cfg(feature = "_efemb")]
+        asynch::on_interrupt(exti);
     }
 }
 
-#[interrupt]
-fn GPIO_EVEN() {
-    for exti in mmio::exti_flags_even() {
-        base_handler(exti);
+/// GPIO interrupt handler, to be bound to both the `GPIO_EVEN` and `GPIO_ODD` interrupts with
+/// [`crate::bind_interrupts!`]
+///
+/// It clears the flags of the raised (and enabled) external interrupts, and wakes the tasks awaiting them.
+pub struct InterruptHandler {
+    _private: (),
+}
+
+impl interrupt::typelevel::Handler<interrupt::typelevel::GPIO_EVEN> for InterruptHandler {
+    unsafe fn on_interrupt() {
+        on_interrupt(mmio::exti_flags_even());
+    }
+}
+
+impl interrupt::typelevel::Handler<interrupt::typelevel::GPIO_ODD> for InterruptHandler {
+    unsafe fn on_interrupt() {
+        on_interrupt(mmio::exti_flags_odd());
     }
 }
 
@@ -139,6 +151,8 @@ pub trait ExtiPin: Pin {
 pub trait Channel: PeripheralType + sealed::SealedChannel {
     /// Group of the external interrupt
     type Group: Group;
+    /// GPIO interrupt triggered by the external interrupt (`GPIO_EVEN` or `GPIO_ODD`)
+    type Interrupt: interrupt::typelevel::Interrupt;
 
     /// External interrupt ID
     fn id(&self) -> ExtiId {
@@ -147,7 +161,7 @@ pub trait Channel: PeripheralType + sealed::SealedChannel {
 }
 
 macro_rules! impl_channels {
-    ($(($name:ident, $group:ident)),* $(,)?) => {
+    ($(($name:ident, $group:ident, $irq:ident)),* $(,)?) => {
         $(
             impl sealed::SealedChannel for peripherals::$name {
                 const ID: ExtiId = ExtiId::$name;
@@ -155,34 +169,35 @@ macro_rules! impl_channels {
 
             impl Channel for peripherals::$name {
                 type Group = $group;
+                type Interrupt = interrupt::typelevel::$irq;
             }
         )*
     };
 }
 
 impl_channels!(
-    (Exti0, Group0),
-    (Exti1, Group0),
-    (Exti2, Group0),
-    (Exti3, Group0),
-    (Exti4, Group1),
-    (Exti5, Group1),
-    (Exti6, Group1),
-    (Exti7, Group1),
-    (Exti8, Group2),
-    (Exti9, Group2),
-    (Exti10, Group2),
-    (Exti11, Group2),
-    (Exti12, Group3),
-    (Exti13, Group3),
-    (Exti14, Group3),
-    (Exti15, Group3),
+    (Exti0, Group0, GPIO_EVEN),
+    (Exti1, Group0, GPIO_ODD),
+    (Exti2, Group0, GPIO_EVEN),
+    (Exti3, Group0, GPIO_ODD),
+    (Exti4, Group1, GPIO_EVEN),
+    (Exti5, Group1, GPIO_ODD),
+    (Exti6, Group1, GPIO_EVEN),
+    (Exti7, Group1, GPIO_ODD),
+    (Exti8, Group2, GPIO_EVEN),
+    (Exti9, Group2, GPIO_ODD),
+    (Exti10, Group2, GPIO_EVEN),
+    (Exti11, Group2, GPIO_ODD),
+    (Exti12, Group3, GPIO_EVEN),
+    (Exti13, Group3, GPIO_ODD),
+    (Exti14, Group3, GPIO_EVEN),
+    (Exti15, Group3, GPIO_ODD),
 );
 
 /// Input pin bound to an external interrupt
 ///
-/// The external interrupt starts disabled, with no edge selected and no handler. Dropping the `ExtiInput` disables the
-/// external interrupt, removes its handler and disconnects the pin.
+/// The external interrupt starts disabled, with no edge selected. Dropping the `ExtiInput` disables the external
+/// interrupt and disconnects the pin.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct ExtiInput<'d> {
@@ -194,12 +209,17 @@ pub struct ExtiInput<'d> {
 impl<'d> ExtiInput<'d> {
     /// Create an input pin bound to the external interrupt `channel`
     ///
-    /// The pin and the external interrupt must belong to the same [`Group`].
+    /// The pin and the external interrupt must belong to the same [`Group`]. The GPIO interrupt of the external
+    /// interrupt (`GPIO_EVEN` or `GPIO_ODD`) must be bound to [`InterruptHandler`], and is enabled in the NVIC.
     pub fn new<P: ExtiPin, C: Channel<Group = P::Group>>(
         pin: Peri<'d, P>,
         channel: Peri<'d, C>,
         pull: Pull,
-    ) -> Self {
+        _irq: impl interrupt::typelevel::Binding<C::Interrupt, InterruptHandler> + 'd,
+    ) -> Self
+    where
+        InterruptHandler: interrupt::typelevel::Handler<C::Interrupt>,
+    {
         Self::bind(Input::new(pin, pull), channel)
     }
 
@@ -208,20 +228,26 @@ impl<'d> ExtiInput<'d> {
         pin: Peri<'d, P>,
         channel: Peri<'d, C>,
         pull: Pull,
-    ) -> Self {
+        _irq: impl interrupt::typelevel::Binding<C::Interrupt, InterruptHandler> + 'd,
+    ) -> Self
+    where
+        InterruptHandler: interrupt::typelevel::Handler<C::Interrupt>,
+    {
         Self::bind(Input::new_with_filter(pin, pull), channel)
     }
 
     fn bind<C: Channel>(pin: Input<'d>, channel: Peri<'d, C>) -> Self {
         let exti = channel.id();
-        critical_section::with(|cs| {
+        critical_section::with(|_| {
             mmio::exti_disable(exti);
             mmio::exti_clear(exti);
             mmio::exti_edge_clear(exti, ExtiEdge::Both);
             // The type system checked that the pin and the external interrupt are in the same group
             mmio::exti_bind_unchecked(exti, pin.pin.pin.port(), pin.pin.pin.pin());
-            set_handler(cs, exti, default_handler);
         });
+        // SAFETY: the interrupt is bound to `InterruptHandler` (checked by the caller's `Binding`). It's shared by the
+        // other even (or odd) external interrupts, so it's never disabled
+        unsafe { C::Interrupt::enable() };
         Self {
             pin,
             exti,
@@ -278,25 +304,14 @@ impl<'d> ExtiInput<'d> {
     pub fn clear(&mut self) {
         mmio::exti_clear(self.exti);
     }
-
-    /// Set the function called on each external interrupt
-    pub fn set_handler(&mut self, handler: ExtiHandler) {
-        critical_section::with(|cs| set_handler(cs, self.exti, handler));
-    }
-
-    /// Remove the external interrupt handler
-    pub fn clear_handler(&mut self) {
-        critical_section::with(|cs| set_handler(cs, self.exti, default_handler));
-    }
 }
 
 impl<'d> Drop for ExtiInput<'d> {
     fn drop(&mut self) {
-        critical_section::with(|cs| {
+        critical_section::with(|_| {
             mmio::exti_disable(self.exti);
             mmio::exti_clear(self.exti);
             mmio::exti_edge_clear(self.exti, ExtiEdge::Both);
-            set_handler(cs, self.exti, default_handler);
         });
     }
 }
@@ -632,9 +647,12 @@ pub mod mmio {
         (gpio().if_().read().ext() & (1u16 << exti as u8)) != 0
     }
 
-    /// Iterator over all raised EVEN external interrupt flags
-    pub(crate) fn exti_flags_even() -> impl Iterator<Item = ExtiId> {
-        let exti_cached_flags = gpio().if_().read().ext();
+    /// Iterator over the raised flags of the enabled EVEN external interrupts
+    ///
+    /// The flags of disabled external interrupts are left out, so that they can be polled with [`exti_get`].
+    pub fn exti_flags_even() -> impl Iterator<Item = ExtiId> {
+        let gpio = gpio();
+        let exti_cached_flags = gpio.if_().read().ext() & gpio.ien().read().ext();
 
         (ExtiId::Exti0 as u8..=ExtiId::Exti14 as u8)
             .step_by(2)
@@ -642,9 +660,12 @@ pub mod mmio {
             .map(ExtiId::from_u8_unchecked)
     }
 
-    /// Iterator over all raised ODD external interrupt flags
-    pub(crate) fn exti_flags_odd() -> impl Iterator<Item = ExtiId> {
-        let exti_cached_flags = gpio().if_().read().ext();
+    /// Iterator over the raised flags of the enabled ODD external interrupts
+    ///
+    /// The flags of disabled external interrupts are left out, so that they can be polled with [`exti_get`].
+    pub fn exti_flags_odd() -> impl Iterator<Item = ExtiId> {
+        let gpio = gpio();
+        let exti_cached_flags = gpio.if_().read().ext() & gpio.ien().read().ext();
 
         (ExtiId::Exti1 as u8..=ExtiId::Exti15 as u8)
             .step_by(2)

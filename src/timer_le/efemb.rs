@@ -9,13 +9,12 @@ static LETIMER_WAKERS: [embassy_sync::waitqueue::AtomicWaker; LeTimerId::COUNT] 
     [const { embassy_sync::waitqueue::AtomicWaker::new() }; _];
 static LETIMER_RAW_FLAGS: [AtomicU32; LeTimerId::COUNT] = [const { AtomicU32::new(0) }; _];
 
-/// Async handler for each LETIMER<PN>
-#[allow(dead_code)]
-pub(super) fn async_handler<const PN: u8>(flags: Interrupts) {
+/// Called by the LeTimer interrupt handler with the (cleared) flags of the enabled interrupts
+pub(super) fn on_interrupt(id: LeTimerId, flags: Interrupts) {
     // Accumulate flags until the future consumes them, so none are lost if several IRQs fire before it is polled
-    LETIMER_RAW_FLAGS[PN as usize].fetch_or(flags.into(), Ordering::SeqCst);
+    LETIMER_RAW_FLAGS[id as usize].fetch_or(flags.into(), Ordering::SeqCst);
 
-    LETIMER_WAKERS[PN as usize].wake();
+    LETIMER_WAKERS[id as usize].wake();
 }
 
 pub(super) struct InterruptsFuture<'d, T: LeTimerInstance> {
@@ -62,8 +61,7 @@ pub(crate) mod time_driver {
     use crate::{
         pac::interrupt,
         timer_le::{
-            ChannelId, Config, Interrupt, InterruptConfig, Interrupts, LeTimer, LeTimerInstance,
-            Repmode,
+            ChannelId, Config, Interrupt, Interrupts, LeTimer, LeTimerInstance, Repmode,
         },
     };
     use core::{
@@ -124,12 +122,9 @@ pub(crate) mod time_driver {
                 count: u16::MAX,
                 // u16::MAX - (ticks - 1)
                 comp1: Self::HALF_PERIOD.wrapping_neg(),
-                interrupts: InterruptConfig {
-                    // Comp0 (alarm) interrupt stays disabled until an alarm is armed
-                    flags: Interrupts::new(Interrupt::Underflow).with_flag(Interrupt::Comp1),
-                    // LeTimer IRQ is handled by the time driver itself
-                    handler: None,
-                },
+                // Comp0 (alarm) interrupt stays disabled until an alarm is armed. The LeTimer IRQ is handled by the time
+                // driver itself
+                interrupts: Interrupts::new(Interrupt::Underflow).with_flag(Interrupt::Comp1),
                 ..Default::default()
             });
 

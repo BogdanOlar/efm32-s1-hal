@@ -135,6 +135,85 @@ embassy_hal_internal::peripherals_struct!(
 
 pub use embassy_hal_internal::{Peri, PeripheralType};
 
+// Generate the `interrupt` module, with one type per interrupt in `interrupt::typelevel` (used by `bind_interrupts!`).
+// The macro also re-exports `cortex_m_rt::interrupt` behind an `rt` feature, which this crate doesn't have (the PAC's
+// `rt` feature is always enabled), see `[lints.rust]` in `Cargo.toml`
+embassy_hal_internal::interrupt_mod!(
+    EMU, WDOG0, LDMA, GPIO_EVEN, TIMER0, USART0_RX, USART0_TX, ACMP0, ADC0, IDAC0, I2C0, GPIO_ODD,
+    TIMER1, USART1_RX, USART1_TX, LEUART0, PCNT0, CMU, MSC, CRYPTO, LETIMER0, RTCC, CRYOTIMER,
+    FPUEH,
+);
+
+/// Bind interrupt handlers to interrupts
+///
+/// This defines the interrupt vectors, each calling the listed handlers in order, and a `Copy` struct which proves the
+/// bindings to the drivers' constructors (which then check at compile time that their interrupt is bound to their
+/// `InterruptHandler`).
+///
+/// ```rust,ignore
+/// use efm32_hal::{bind_interrupts, dma, gpio::exti};
+///
+/// bind_interrupts!(struct Irqs {
+///     LDMA => dma::InterruptHandler;
+///     GPIO_EVEN => exti::InterruptHandler;
+///     GPIO_ODD => exti::InterruptHandler;
+/// });
+///
+/// let dma = dma::Dma::init(p.Ldma, Irqs);
+/// ```
+///
+/// Your own handlers (types implementing [`interrupt::typelevel::Handler`]) can be listed too. The HAL's handlers
+/// clear the interrupt flags they handle, so list your handler **before** the HAL's handler if it needs to see them:
+///
+/// ```rust,ignore
+/// bind_interrupts!(struct Irqs {
+///     TIMER0 => MyHandler, timer::InterruptHandler<peripherals::Timer0>;
+/// });
+/// ```
+#[macro_export]
+macro_rules! bind_interrupts {
+    ($(#[$outer:meta])* $vis:vis struct $name:ident {
+        $(
+            $(#[doc = $doc:literal])*
+            $(#[cfg($cond_irq:meta)])?
+            $irq:ident => $(
+                $(#[cfg($cond_handler:meta)])?
+                $handler:ty
+            ),*;
+        )*
+    }) => {
+        #[derive(Copy, Clone)]
+        $(#[$outer])*
+        $vis struct $name;
+
+        $(
+            #[allow(non_snake_case)]
+            #[unsafe(no_mangle)]
+            $(#[cfg($cond_irq)])?
+            $(#[doc = $doc])*
+            unsafe extern "C" fn $irq() {
+                unsafe {
+                    $(
+                        $(#[cfg($cond_handler)])?
+                        <$handler as $crate::interrupt::typelevel::Handler<$crate::interrupt::typelevel::$irq>>::on_interrupt();
+                    )*
+                }
+            }
+
+            $(#[cfg($cond_irq)])?
+            $crate::bind_interrupts!(@inner
+                $(
+                    $(#[cfg($cond_handler)])?
+                    unsafe impl $crate::interrupt::typelevel::Binding<$crate::interrupt::typelevel::$irq, $handler> for $name {}
+                )*
+            );
+        )*
+    };
+    (@inner $($t:tt)*) => {
+        $($t)*
+    }
+}
+
 /// Initialize the HAL and return the (HAL) peripheral singletons.
 ///
 /// If embassy support feature is enabled, the embassy time driver will also be initialized.

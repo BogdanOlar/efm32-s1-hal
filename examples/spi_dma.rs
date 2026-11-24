@@ -20,6 +20,10 @@ use panic_halt as _; // you can put a breakpoint on `rust_begin_unwind` to catch
 use defmt::{assert_eq, error, info};
 use defmt_rtt as _;
 
+efm32_hal::bind_interrupts!(struct Irqs {
+    LDMA => efm32_hal::dma::InterruptHandler;
+});
+
 #[entry]
 fn main() -> ! {
     // transfer_u8_dma_long_symmetric(efm32_init());
@@ -29,7 +33,7 @@ fn main() -> ! {
 
 fn transfer_u8_dma_short_asymmetric_rx_longer(p: Peripherals) {
     let crc = CrcDriver::new(p.Gpcrc).into_algo_32(&CRC_32_CKSUM);
-    let dma = Dma::init(p.Ldma);
+    let dma = Dma::init(p.Ldma, Irqs);
     // RX uses the lower channel number (higher priority), see `Spi::new` (Errata USART_E203)
     let mut spi = Spi::new(
         SpiParts::new(
@@ -85,7 +89,7 @@ fn transfer_u8_dma_short_asymmetric_rx_longer(p: Peripherals) {
 #[allow(dead_code)] // alternative test, see `main`
 fn transfer_u8_dma_long_symmetric(p: Peripherals) {
     let crc = CrcDriver::new(p.Gpcrc).into_algo_32(&CRC_32_CKSUM);
-    let dma = Dma::init(p.Ldma);
+    let dma = Dma::init(p.Ldma, Irqs);
     // RX uses the lower channel number (higher priority), see `Spi::new` (Errata USART_E203)
     let mut spi = Spi::new(
         SpiParts::new(

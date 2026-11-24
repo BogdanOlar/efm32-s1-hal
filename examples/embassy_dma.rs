@@ -9,12 +9,16 @@ use embassy_executor::Spawner;
 use embassy_time as _;
 use panic_halt as _;
 
+efm32_hal::bind_interrupts!(struct Irqs {
+    LDMA => efm32_hal::dma::InterruptHandler;
+});
+
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     let p = efm32_hal::init();
 
     // Initialize GPIO
-    let dma = Dma::init(p.Ldma);
+    let dma = Dma::init(p.Ldma, Irqs);
 
     // ---- Channel 0 ----
     spawner.spawn(transfer(dma.ch0).expect("Could not spawn Task"));

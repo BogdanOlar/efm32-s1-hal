@@ -10,7 +10,7 @@ use crate::dma::{
 use embassy_sync::waitqueue::AtomicWaker;
 
 /// Embassy task wakers for each DMA channel
-static DMA_WAKERS: [AtomicWaker; CHANNEL_COUNT] = [const { AtomicWaker::new() }; _];
+pub(super) static DMA_WAKERS: [AtomicWaker; CHANNEL_COUNT] = [const { AtomicWaker::new() }; _];
 
 impl DmaChannel {
     /// Async memory-to-memory DMA transfer.
@@ -62,19 +62,8 @@ impl DmaChannel {
     ) -> DmaResult {
         self.cancel();
 
-        // Set the async IRQ handler
-        critical_section::with(|cs| {
-            irq::set_handler(cs, self.id(), |id, transfer_result| {
-                #[cfg(feature = "debug-spi-dma-info")]
-                info!("IRQ {:?}: {:?}", id, transfer_result);
-                // signal to the main thread that transfer is resolved
-                critical_section::with(|cs_inner| {
-                    irq::irq_ch_set(cs_inner, id, Some(transfer_result))
-                });
-                // Wake the task awaiting on this transfer
-                DMA_WAKERS[id as usize].wake();
-            })
-        });
+        // Have the interrupt handler report this transfer's result (and wake this task)
+        irq::arm(self.id());
 
         unsafe { self.start(desc, with_sw_trigger) };
 

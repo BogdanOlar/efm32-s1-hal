@@ -10,7 +10,7 @@ use embassy_hal_internal::PeripheralType;
 /// Identifies which USART peripheral a driver instance is bound to.
 ///
 /// `Spi` is a specialisation of the USART peripheral, so this runtime identifier lives at the
-/// `usart` module level. Drivers such as [`spi::Spi`](crate::usart::spi::Spi) store a `UsartId`
+/// `usart` module level. Drivers such as [`spi::dma::Spi`] store a `UsartId`
 /// (rather than a raw `u8`) to make the peripheral selection self-documenting and exhaustive at
 /// every `match`. The [`UsartInstance`] trait maps a peripheral singleton
 /// (`[`peripherals::Usart0`]` / `[`peripherals::Usart1`]`) to its `UsartId` and register block.
@@ -27,9 +27,9 @@ pub enum UsartId {
 /// A USART peripheral instance usable by the HAL USART/SPI drivers.
 ///
 /// Sealed and implemented only for the singleton types [`peripherals::Usart0`] and
-/// [`peripherals::Usart1`], obtained from [`crate::efm32_init`]. Drivers such as
-/// [`spi::Spi`](crate::usart::spi::Spi) are generic over `T: UsartInstance` and store the
-/// peripheral singleton (via [`PeripheralRef`](embassy_hal_internal::PeripheralRef)), so the same
+/// [`peripherals::Usart1`], obtained from [`crate::init`]. Drivers such as
+/// [`spi::dma::Spi`] are generic over `T: UsartInstance` and store the
+/// peripheral singleton (via [`Peri`](embassy_hal_internal::Peri)), so the same
 /// peripheral cannot be used to build two drivers.
 pub trait UsartInstance: Sealed + PeripheralType + 'static {
     /// Returns the runtime [`UsartId`] for this instance (used e.g. for DMA source selection).

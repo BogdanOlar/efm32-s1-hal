@@ -2,14 +2,15 @@
 #![no_std]
 
 use core::cell::RefCell;
-use cortex_m::{asm::nop, peripheral::NVIC};
+use cortex_m::asm::nop;
 use cortex_m_rt::entry;
 use critical_section::Mutex;
 use defmt::info;
 use defmt_rtt as _;
 use efm32_hal::{
+    bind_interrupts,
     gpio::exti::{self, ExtiEdge, ExtiId, ExtiInput},
-    pac::Interrupt,
+    interrupt::typelevel::{GPIO_EVEN, GPIO_ODD, Handler},
     prelude::*,
 };
 // required for defmt timestamps to work
@@ -19,17 +20,51 @@ use panic_probe as _;
 static LED0: Mutex<RefCell<Option<Output<'static>>>> = Mutex::new(RefCell::new(None));
 static LED1: Mutex<RefCell<Option<Output<'static>>>> = Mutex::new(RefCell::new(None));
 
+/// Toggles the LED of the button which raised the external interrupt
+///
+/// It's listed before `exti::InterruptHandler`, which clears the external interrupt flags.
+struct ButtonHandler;
+
+impl Handler<GPIO_EVEN> for ButtonHandler {
+    unsafe fn on_interrupt() {
+        for exti in exti::mmio::exti_flags_even() {
+            on_button(exti);
+        }
+    }
+}
+
+impl Handler<GPIO_ODD> for ButtonHandler {
+    unsafe fn on_interrupt() {
+        for exti in exti::mmio::exti_flags_odd() {
+            on_button(exti);
+        }
+    }
+}
+
+bind_interrupts!(struct Irqs {
+    GPIO_EVEN => ButtonHandler, exti::InterruptHandler;
+    GPIO_ODD => ButtonHandler, exti::InterruptHandler;
+});
+
+/// Toggle the LED of the button bound to `exti`
+fn on_button(exti: ExtiId) {
+    let led = match exti {
+        ExtiId::Exti4 => &LED0,
+        ExtiId::Exti5 => &LED1,
+        _ => return,
+    };
+    critical_section::with(|cs| {
+        if let Some(led) = led.borrow(cs).borrow_mut().as_mut() {
+            exti_toggle(exti, led);
+        }
+    });
+}
+
 #[entry]
 fn main() -> ! {
     let _core_p = cortex_m::Peripherals::take().unwrap();
     // Also starts the embassy time driver (for defmt timestamps)
     let p = efm32_hal::init();
-
-    // ---- NVIC ----
-    unsafe {
-        NVIC::unmask(Interrupt::GPIO_EVEN);
-        NVIC::unmask(Interrupt::GPIO_ODD);
-    }
 
     let mut gpio = Gpio::new(p.Gpio);
 
@@ -46,15 +81,7 @@ fn main() -> ! {
 
     // ---- Btn 0 ----
     // PF6 and Exti4 are both in group 1 (pins and external interrupts 4..7)
-    let mut btn0 = ExtiInput::new(p.PF6, p.Exti4, Pull::None);
-    btn0.set_handler(|exti| {
-        critical_section::with(|cs| {
-            let mut led = LED0.borrow(cs).borrow_mut();
-            if let Some(led) = led.as_mut() {
-                exti_toggle(exti, led);
-            }
-        });
-    });
+    let mut btn0 = ExtiInput::new(p.PF6, p.Exti4, Pull::None, Irqs);
     btn0.set_edge(ExtiEdge::Falling);
     btn0.enable();
 
@@ -66,15 +93,7 @@ fn main() -> ! {
     });
 
     // ---- Btn 1 ----
-    let mut btn1 = ExtiInput::new_with_filter(p.PF7, p.Exti5, Pull::None);
-    btn1.set_handler(|exti| {
-        critical_section::with(|cs| {
-            let mut led = LED1.borrow(cs).borrow_mut();
-            if let Some(led) = led.as_mut() {
-                exti_toggle(exti, led);
-            }
-        });
-    });
+    let mut btn1 = ExtiInput::new_with_filter(p.PF7, p.Exti5, Pull::None, Irqs);
     btn1.set_edge(ExtiEdge::Falling);
     btn1.enable();
 

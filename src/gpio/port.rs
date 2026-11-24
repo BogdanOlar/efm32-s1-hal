@@ -3,7 +3,8 @@
 //! Set port-wide configurations for each port
 //!
 //! Note that the `set_din_dis()` method is not available on port `F` unless the `use_debug_pins_as_gpio` crate feature
-//! is enabled. This protects the debug pins (`PF0`, `PF1`, `PF2`, `PF3`) from being accidentally disabled.
+//! is enabled. This protects the debug pins (`PF0`, `PF1`, `PF2`, `PF3`) from being accidentally disabled: Data In
+//! Disable also disables the inputs of the debug pins, which cuts off the debugger until the next reset.
 //!
 //! When the `use_debug_pins_as_gpio` feature is enabled, port `F` provides a fallible `set_din_dis()` method, which
 //! only succeeds once the debug pins have been released as GPIO pins with [`crate::gpio::debug::release`].
@@ -144,6 +145,11 @@ impl Port<'F'> {
     ///
     /// Disabling Data In fails with [`GpioError::DebugPinsEnabled`] while the debug pins (`PF0`..`PF3`) are still
     /// enabled, since it would cut off the debugger.
+    ///
+    /// The reference manual doesn't say so, but `DINDIS` also disables the input of the pins in their debug function:
+    /// on hardware, setting it while a debugger is attached cuts off the SWD connection immediately (the debugger gets
+    /// no response), until the next reset (`DINDIS` is cleared by reset). The Alternate Data In Disable setting
+    /// ([`Self::set_din_dis_alt`]) doesn't affect the debug pins, which is why it has no such check.
     pub fn set_din_dis(&mut self, din_dis: DataInCtrl) -> Result<(), GpioError> {
         if matches!(din_dis, DataInCtrl::Disabled) && debug_pins_enabled() {
             return Err(GpioError::DebugPinsEnabled);
