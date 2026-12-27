@@ -5,9 +5,9 @@ implements the `embedded-hal` 1.0 traits, and optionally `embedded-hal-async` wi
 
 This file is for people and agents who use the crate or work on it. The API docs (`cargo doc`) have the details.
 
-**Status:** under development, not published on crates.io, and the API still changes. Only the **EFM32PG1B** (Pearl Gecko,
-Cortex-M4F, 256 KB flash, 32 KB RAM) is implemented. The EFM32GG11 (Giant Gecko) is next, and can't be used yet. The other
-families of Series 1 aren't supported, and other series are out of scope.
+**Status:** under development, not published on crates.io, and the API still changes. Two chips are implemented, both with a
+Cortex-M4F: the **EFM32PG1B** (Pearl Gecko, up to 256 KB flash and 32 KB RAM) and the **EFM32GG11B** (Giant Gecko, up to
+2 MB flash and 512 KB RAM). The other families of Series 1 aren't supported yet, and other series are out of scope.
 
 There is no `examples/` directory on purpose: until the API settles, use this file and the tests in `testsuite/tests/`,
 which are always up to date, as examples.
@@ -35,8 +35,8 @@ The application has to choose the implementation of `critical-section`, as with 
 `undefined symbol: _critical_section_1_0_acquire`.
 
 Build for `thumbv7em-none-eabihf`. The binary crate has to pass the linker arguments itself: `-Tlink.x`, `--nmagic`, and
-`-Tdefmt.x` with the `defmt` feature (see `testsuite/build.rs`). `memory.x` in this repository describes the 256 KB / 32 KB
-parts.
+`-Tdefmt.x` with the `defmt` feature. It also has to provide the `memory.x` for its part number, since the HAL has none:
+`testsuite/build.rs` does both, and `testsuite/memory/` has a file to start from.
 
 `defmt` only shows errors by default: set the `DEFMT_LOG=info` environment variable when building to see the other logs
 (for example under `[env]` in `.cargo/config.toml`).
@@ -110,13 +110,14 @@ async fn main(_spawner: embassy_executor::Spawner) {
 
 | Feature | Effect |
 |---|---|
-| `efm32pg1b` | Chip. **Required**, since there is no default |
-| `qfn32` or `qfn48` | Package: adds the pins which only that package has. Enable at most one |
+| `efm32pg1b` or `efm32gg11` | Chip. **Required**, since there is no default. Enable only one |
+| `qfn32` or `qfn48` | Package of the EFM32PG1B: adds the pins which only that package has. Enable at most one |
+| `bga152` or `bga192` | Same for the EFM32GG11B8xx. The other packages and device lines only have the pins which are common to all |
 | `efemb-timdrv-letim0-hz-32_768`, `efemb-timdrv-letim0-hz-1_000` | Embassy support, with LETIMER0 as the time driver |
 | `efemb-timdrv-rtcc-hz-32_768`, `efemb-timdrv-rtcc-hz-1_000` | Embassy support, with the RTCC as the time driver |
 | `defmt` or `log` | Logging, and `defmt::Format` for the HAL types. Enable at most one |
 | `crc-lib-compat` | Conversions from the algorithms of the `crc` crate |
-| `use_debug_pins_as_gpio` | Lets `gpio::debug` release PF0..PF3. **Can lock the debugger out**, read its docs first |
+| `use_debug_pins_as_gpio` | Lets `gpio::debug` release PF0..PF3 (EFM32GG11B: PF0..PF2 and PF5). **Can lock the debugger out**, read its docs first |
 | `debug-spi-dma-info` | Extra logs from the SPI DMA transfers |
 
 Enable at most one `efemb-timdrv-*` feature. The timer it uses is then missing from `Peripherals`, and its interrupt can't
@@ -130,6 +131,7 @@ be bound. Features which start with `_` are private.
 - **Interrupts:** drivers which use an interrupt take a proof that it is bound, made with `bind_interrupts!`. A missing
   binding is a compile error. Your own `Handler` can be bound to the same interrupt, but list it **before** the HAL's
   handler, which clears the flags of the enabled interrupts. Flags of disabled interrupts are left alone, for polling.
+  Two comparators share an interrupt (`Acmp0` and `Acmp1` have `ACMP0`): bind the handler of each one which is used.
 - **Clocks:** set them in `Config::clocks`, or later with the `Cmu` builder. `Cmu::new(p.Cmu).freeze()` returns `Clocks`,
   with the current frequencies. The low frequency clocks are off by default: configure `lfa` before using the drivers
   of `timer_le`, and `lfe` before using `RtTimer`. The embassy time driver configures its own.
@@ -148,20 +150,22 @@ be bound. Features which start with `_` are private.
 | `timer_le::pwm` | `Pwm::new(p.LeTimer0, &clocks, ticks)?`, then `.with_out0(pin)` and/or `.with_out1(pin)` | `SetDutyCycle` |
 | `rtcc` | `RtTimer::new(p.Rtcc, Irqs, &config)` | |
 | `acmp` | `Acmp::new(p.Acmp0, Irqs, &config)` | |
-| `dma` | `Dma::init(p.Ldma, Irqs)`, then `ch0`..`ch7` | |
+| `dma` | `Dma::init(p.Ldma, Irqs)`, then `ch0`..`ch7` (EFM32GG11B: `ch23`) | |
 | `usart::spi` | `SpiBlocking::new(Parts::new(p.Usart0, clk, tx, rx), &config)` | `SpiBus` |
 | `usart::spi::dma` | `Spi::new(parts, &config, tx_channel, rx_channel)` | `SpiBus`, async `SpiBus` |
 | `prs` | `Prs::new(p.Prs).split()` | |
 | `crc` | `Driver::new(p.Gpcrc).into_algo_16(&algo)` or `.into_algo_32(&algo)` | |
 | `cmu` | `Cmu::new(p.Cmu)` | |
 
-There are no drivers yet for I2C, UART, LEUART, ADC, IDAC, PCNT, WDOG, CRYOTIMER, CRYPTO and EMU (sleep modes). Their
-singletons exist, but do nothing.
+There are no drivers yet for I2C, UART, LEUART, ADC, IDAC, PCNT, WDOG, CRYOTIMER, CRYPTO and EMU (sleep modes), nor for
+the peripherals which only the EFM32GG11B has, such as WTIMER, USB, ETH or QSPI. Their singletons exist, but do nothing.
 
 ### Pitfalls
 
 - SPI over DMA: the RX channel must have a **lower number** than the TX channel (`dma.ch1` for TX, `dma.ch0` for RX),
   otherwise transfers can hang (errata USART_E203).
+- SPI over DMA on the EFM32GG11B: keep `hf_per_prescaler` at 1. With a slower peripheral clock the transfers can fail,
+  according to the errata USART_E201, which has no workaround.
 - The SPI drivers don't control the chip select: use an `Output`, for example with `embedded-hal-bus`.
 - `Timer`, `Pwm` and `Delay` each take a whole timer, so PWM and delays need two timers.
 - The PWM drivers also take a frequency in Hz (`new_with_frequency`, `set_frequency`), up to half the clock of the timer. It's
@@ -178,6 +182,7 @@ singletons exist, but do nothing.
 
 ```sh
 cargo clippy --features efm32pg1b,defmt,qfn48
+cargo clippy --features efm32gg11,defmt,bga192
 cargo doc --features efm32pg1b,defmt,qfn48,use_debug_pins_as_gpio,efemb-timdrv-letim0-hz-32_768 --open
 
 # On-device tests: these need a board with a debug probe, and reflash it
@@ -196,8 +201,9 @@ A plain `cargo test` in the root doesn't work, since the HAL crate has no host t
 check that the tests build. Run the full tests with and without `efemb`: some tests only exist without it. After a change
 to a test, also run the chip tests alone, since they use other clocks.
 
-Before finishing a change, also run clippy for the feature sets which it can affect, each with `efm32pg1b`: none,
-`defmt,qfn48`, `log,qfn48`, each time driver, and `qfn48,use_debug_pins_as_gpio`.
+Before finishing a change, also run clippy for the feature sets which it can affect, each with `efm32pg1b` and with
+`efm32gg11`: none, `defmt`, `log`, each time driver, and `use_debug_pins_as_gpio`, with and without a package (`qfn48`,
+`bga192`).
 
 ### Changing the PAC
 
@@ -213,7 +219,9 @@ which needs it.
 
 ### Layout
 
-- `src/lib.rs`: `init()`, `Config`, the peripheral and interrupt lists, `bind_interrupts!`, `SingleCycleRMW`
+- `src/lib.rs`: `init()`, `Config`, `bind_interrupts!`, `SingleCycleRMW`
+- `src/chip/<chip>.rs`: everything which differs between the chips: peripherals, interrupts, pins of the packages and of the
+  drivers, DMA requests, PRS signals, clock limits. The drivers have no `cfg` for a chip
 - `src/<module>/mod.rs`: driver. `efemb.rs`: its Embassy parts. `mmio.rs`: raw register helpers
 - `testsuite/`: on-device tests (`embedded-test`), a separate workspace member
   - `tests/`: chip tests, one file per driver. `tests/board/`: board tests
@@ -235,9 +243,9 @@ which needs it.
 - A pin trait takes the instance too (`spi::TxPin<T>`, `timer::ChannelPin<T, CN>`), since each instance can have its own pins.
 - Check register behaviour in the reference manual **and** the errata, and cite the section in a comment when it isn't
   obvious.
-- Use `sc_set` / `sc_clear` for atomic bit changes, but never on the EMU, RMU and CRYOTIMER, which don't support them, nor on
-  the low energy peripherals (WDOG, PCNT, LEUART, LETIMER, RTCC), because of the errata EFR_E201. Use `write_value` for the
-  write-only `IFS` and `IFC` registers.
+- Use `sc_set` / `sc_clear` for atomic bit changes, but never on the EMU, RMU and CRYOTIMER, nor on the ETH, SDIO, CAN, QSPI,
+  USB and TRNG of the EFM32GG11B, which don't support them. Never on the low energy peripherals either (WDOG, PCNT, LEUART,
+  LETIMER, RTCC), because of the errata EFR_E201. Use `write_value` for the write-only `IFS` and `IFC` registers.
 - Every public item has a doc comment, and derives `Debug` and, with the `defmt` feature, `defmt::Format`. The comments
   with `##` in `Cargo.toml` become the feature docs.
 - Log with the macros of `src/fmt.rs`, so that both `defmt` and `log` work.
@@ -251,7 +259,8 @@ which needs it.
   can.
 - Features select the tests: one per chip (`efm32pg1b`), one per board (`slstk3401a`, which selects its chip), and `efemb`
   for the async ones.
-- A new chip needs a file in `src/chip/` and in `memory/`, and a new board one in `src/board/`, each with its feature.
+- A new chip needs a file in `src/chip/` and in `memory/` of the testsuite, and a new board one in `src/board/`, each with
+  its feature.
 - Tests must run **unattended**: no buttons, no jumpers, no expected output for somebody to read. Use loopback modes,
   pull resistors (see `PinId::pull` in `gpio.rs`) or a second clock (see `board/clocks.rs`) as the stimulus or the
   reference.

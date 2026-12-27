@@ -6,7 +6,7 @@ use crate::{
 };
 use core::{
     cell::RefCell,
-    sync::atomic::{AtomicU8, Ordering},
+    sync::atomic::{AtomicU32, Ordering},
 };
 use critical_section::{CriticalSection, Mutex};
 
@@ -17,7 +17,7 @@ static IRQ_CHANNELS: Mutex<RefCell<[Option<TransferResult>; CHANNEL_COUNT]>> =
     Mutex::new(RefCell::new([None; _]));
 
 /// Channels with an ongoing transfer, one bit each. The interrupt handler only reports the results of these channels
-static ARMED: AtomicU8 = AtomicU8::new(0);
+static ARMED: AtomicU32 = AtomicU32::new(0);
 
 pub(crate) fn irq_ch_take(cs: CriticalSection, id: ChannelId) -> Option<TransferResult> {
     IRQ_CHANNELS.borrow(cs).borrow_mut()[id as usize].take()

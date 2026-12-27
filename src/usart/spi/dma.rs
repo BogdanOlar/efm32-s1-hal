@@ -2,13 +2,13 @@
 
 use crate::{
     dma::{
-        self, ChReqSel,
+        self,
         descriptor::{Descriptor, TransferDescriptor, UnitSize},
         list::{DescList, FinMode, TargetAddr},
         transfer::{ChannelTransfer, NoParams, TransferParams},
     },
     usart::{
-        Id, Instance,
+        Instance,
         spi::{Config, Error, Parts, SpiLowLevel, TX_FILLER_BYTE},
     },
 };
@@ -52,9 +52,8 @@ impl<'d, T: Instance> Spi<'d, T> {
         tx.reset();
         rx.reset();
 
-        let (tx_sel, rx_sel) = Self::dma_sources(low_level.peri.id());
-        tx.set_peripheral_req(tx_sel);
-        rx.set_peripheral_req(rx_sel);
+        tx.set_peripheral_req(T::TX_REQUEST);
+        rx.set_peripheral_req(T::RX_REQUEST);
 
         Self {
             low_level,
@@ -362,15 +361,6 @@ impl<'d, T: Instance> Spi<'d, T> {
         };
 
         Ok((tx_desc, rx_desc))
-    }
-
-    /// Helper function to get the appropriate peripheral DMA channel trigger sources based on
-    /// the USART peripheral [`Id`]. Returns `(tx_source, rx_source)`.
-    const fn dma_sources(id: Id) -> (ChReqSel, ChReqSel) {
-        match id {
-            Id::Usart0 => (ChReqSel::Usart0TxBl, ChReqSel::Usart0RxDataAvl),
-            Id::Usart1 => (ChReqSel::Usart1TxBl, ChReqSel::Usart1RxDataAvl),
-        }
     }
 }
 

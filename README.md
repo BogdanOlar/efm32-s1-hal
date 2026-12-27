@@ -17,7 +17,7 @@ crate targets the EFM32 families of Series 1. These are the first two:
 | Feature | Device | State |
 |---|---|---|
 | `efm32pg1b` | [EFM32PG1B Pearl Gecko](https://www.silabs.com/mcu/32-bit/efm32-pearl-gecko/device.EFM32PG1B200F256GM48) | Supported, tested on hardware |
-| None yet | [EFM32GG11B Giant Gecko](https://www.silabs.com/mcu/32-bit-microcontrollers/efm32-giant-gecko-gg11/device.efm32gg11b820f2048gl192) | In progress, can't be used yet |
+| `efm32gg11` | [EFM32GG11B Giant Gecko](https://www.silabs.com/mcu/32-bit-microcontrollers/efm32-giant-gecko-gg11/device.efm32gg11b820f2048gl192) | Supported, tested on hardware |
 
 ## Documentation
 

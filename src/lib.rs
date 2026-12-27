@@ -1,6 +1,7 @@
 //! HAL for the Series 1 of the Silicon Labs EFM32 Gecko microcontrollers
 //!
-//! Only the EFM32PG1B (Pearl Gecko) is supported so far.
+//! The EFM32PG1B (Pearl Gecko) and the EFM32GG11B (Giant Gecko) are supported so far. The chip is selected with a
+//! feature.
 //!
 //! ## Feature flags
 #![doc = document_features::document_features!()]
@@ -10,6 +11,11 @@
 #![warn(clippy::missing_safety_doc)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 // #![warn(clippy::undocumented_unsafe_blocks)]
+
+#[cfg(not(any(feature = "efm32pg1b", feature = "efm32gg11")))]
+compile_error!("Select the chip with a feature: `efm32pg1b` or `efm32gg11`");
+#[cfg(all(feature = "efm32pg1b", feature = "efm32gg11"))]
+compile_error!("Select only one chip");
 
 pub use efm32_s1_pac as pac;
 
@@ -70,124 +76,32 @@ macro_rules! peripherals_definition {
     };
 }
 
-// Generate the HAL peripheral types. Every pin of the chip has a type, even the pins that the package doesn't bond
-// out, so that the pin tables of the drivers don't depend on the package.
-peripherals_definition!(
-    Acmp0, Adc, Idac, Gpio, I2c, Usart0, Usart1, Timer0, Timer1, Gpcrc, Cryotimer, Rtcc, LeTimer0,
-    LeUart0, Pcnt, Wdog0, Msc, Fpueh, Ldma, Emu, Cmu, Rmu, Prs, Crypto,
-    // GPIO pins
-    PA0, PA1, PA2, PA3, PA4, PA5, PB11, PB12, PB13, PB14, PB15, PC6, PC7, PC8, PC9, PC10, PC11,
-    PD9, PD10, PD11, PD12, PD13, PD14, PD15, PF0, PF1, PF2, PF3, PF4, PF5, PF6, PF7,
-    // GPIO external interrupts
-    Exti0, Exti1, Exti2, Exti3, Exti4, Exti5, Exti6, Exti7, Exti8, Exti9, Exti10, Exti11, Exti12,
-    Exti13, Exti14, Exti15,
-    // The debug pins PF0..PF3, released as GPIO pins with `gpio::debug::release`
-    #[cfg(feature = "use_debug_pins_as_gpio")]
-    DebugPins,
-);
+/// Implement the pin traits of the drivers, such as `ChannelPin<Timer0, 0>`, for pins with their routing locations
+macro_rules! impl_locations {
+    (@trait $trait:path => [$($loc:literal $pin:ident),* $(,)?]) => {
+        $(
+            impl $trait for peripherals::$pin {
+                fn loc(&self) -> u8 {
+                    $loc
+                }
+            }
+        )*
+    };
+    ($($trait:path),+ => $pins:tt) => {
+        $(impl_locations!(@trait $trait => $pins);)+
+    };
+}
 
-// Generate the HAL peripheral singletons. Corresponding drivers can use these to create driver instances.
-embassy_hal_internal::peripherals_struct!(
-    Acmp0,
-    Adc,
-    Idac,
-    Gpio,
-    I2c,
-    Usart0,
-    Usart1,
-    Timer0,
-    Timer1,
-    Gpcrc,
-    Cryotimer,
-    // Only hand out the Rtcc HAL peripheral if it is **not** used for the embassy timer driver
-    #[cfg(not(feature = "_timdrv-rtcc"))]
-    Rtcc,
-    // Only hand out the LeTimer0 HAL peripheral if it is **not** used for the embassy timer driver
-    #[cfg(not(feature = "_timdrv-letim0"))]
-    LeTimer0,
-    LeUart0,
-    Pcnt,
-    Wdog0,
-    Msc,
-    Fpueh,
-    Ldma,
-    Emu,
-    Cmu,
-    Rmu,
-    Prs,
-    Crypto,
-    // GPIO pins bonded out by the package. The debug pins PF0..PF3 are released with `gpio::debug::release`.
-    PA0,
-    PA1,
-    #[cfg(feature = "qfn48")]
-    PA2,
-    #[cfg(feature = "qfn48")]
-    PA3,
-    #[cfg(feature = "qfn48")]
-    PA4,
-    #[cfg(feature = "qfn48")]
-    PA5,
-    PB11,
-    PB12,
-    PB13,
-    PB14,
-    PB15,
-    #[cfg(feature = "qfn48")]
-    PC6,
-    #[cfg(any(feature = "qfn32", feature = "qfn48"))]
-    PC7,
-    #[cfg(any(feature = "qfn32", feature = "qfn48"))]
-    PC8,
-    #[cfg(any(feature = "qfn32", feature = "qfn48"))]
-    PC9,
-    PC10,
-    PC11,
-    PD9,
-    PD10,
-    PD11,
-    PD12,
-    PD13,
-    PD14,
-    PD15,
-    #[cfg(any(feature = "qfn32", feature = "qfn48"))]
-    PF4,
-    #[cfg(feature = "qfn48")]
-    PF5,
-    #[cfg(feature = "qfn48")]
-    PF6,
-    #[cfg(feature = "qfn48")]
-    PF7,
-    // GPIO external interrupts
-    Exti0,
-    Exti1,
-    Exti2,
-    Exti3,
-    Exti4,
-    Exti5,
-    Exti6,
-    Exti7,
-    Exti8,
-    Exti9,
-    Exti10,
-    Exti11,
-    Exti12,
-    Exti13,
-    Exti14,
-    Exti15,
-    #[cfg(feature = "use_debug_pins_as_gpio")]
-    DebugPins,
-);
+// What differs between the chips: peripherals, interrupts, pins, and the lists which the drivers turn into types.
+//
+// `interrupt_mod!`, which it uses, also re-exports `cortex_m_rt::interrupt` behind an `rt` feature, which this crate
+// doesn't have (the PAC's `rt` feature is always enabled), see `[lints.rust]` in `Cargo.toml`
+#[cfg_attr(feature = "efm32pg1b", path = "chip/efm32pg1b.rs")]
+#[cfg_attr(feature = "efm32gg11", path = "chip/efm32gg11.rs")]
+mod chip;
 
+pub use chip::{Peripherals, interrupt, peripherals};
 pub use embassy_hal_internal::{Peri, PeripheralType};
-
-// Generate the `interrupt` module, with one type per interrupt in `interrupt::typelevel` (used by `bind_interrupts!`).
-// The macro also re-exports `cortex_m_rt::interrupt` behind an `rt` feature, which this crate doesn't have (the PAC's
-// `rt` feature is always enabled), see `[lints.rust]` in `Cargo.toml`
-embassy_hal_internal::interrupt_mod!(
-    EMU, WDOG0, LDMA, GPIO_EVEN, TIMER0, USART0_RX, USART0_TX, ACMP0, ADC0, IDAC0, I2C0, GPIO_ODD,
-    TIMER1, USART1_RX, USART1_TX, LEUART0, PCNT0, CMU, MSC, CRYPTO, LETIMER0, RTCC, CRYOTIMER,
-    FPUEH,
-);
 
 /// Bind interrupt handlers to interrupts
 ///

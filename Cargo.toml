@@ -48,9 +48,11 @@ default = []
 #! Pick exactly *ONE* of the features.
 ## EFM32PG1B (Pearl Gecko)
 efm32pg1b = ["efm32-s1-pac/efm32pg1b"]
+## EFM32GG11B (Giant Gecko)
+efm32gg11 = ["efm32-s1-pac/efm32gg11"]
 
 #! ### General
-## Allow changing the function of the debug pins (`PF0`, `PF1`, `PF2`, `PF3`).
+## Allow changing the function of the debug pins (`PF0`, `PF1`, `PF2`, and `PF3`, or `PF5` on the EFM32GG11B).
 ##
 ## **⚠️ DANGER:** once the debug pins are reconfigured, the debugger can no longer connect to the device
 ## (EFM32PG1 RM §26.3.4.2.3). If this happens early after reset, regular flashing/debugging stops working,
@@ -60,11 +62,17 @@ efm32pg1b = ["efm32-s1-pac/efm32pg1b"]
 use_debug_pins_as_gpio = []
 
 #! ### Controller package
-#! Pick either *ONE* of the features, or *NONE*.
-## Controller package QFN32 without DC-DC GPIO.
+#! Pick either *ONE* of the features, or *NONE*. Without one, only the pins which all the packages of the chip have can
+#! be used.
+## EFM32PG1B: controller package QFN32 without DC-DC GPIO.
 qfn32 = []
-## Controller package QFN48 with DC-DC GPIO.
+## EFM32PG1B: controller package QFN48 with DC-DC GPIO.
 qfn48 = []
+## EFM32GG11B8xx: controller package BGA152.
+bga152 = []
+## EFM32GG11B8xx: controller package BGA192.
+bga192 = []
+
 #! ### Embassy
 #! Embassy support (async drivers and an `embassy-time` driver) is enabled by picking *ONE* of the `efemb-timdrv-*`
 #! features.

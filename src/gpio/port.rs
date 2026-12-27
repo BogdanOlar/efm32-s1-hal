@@ -3,7 +3,7 @@
 //! Set port-wide configurations for each port
 //!
 //! Note that the `set_din_dis()` method is not available on port `F` unless the `use_debug_pins_as_gpio` crate feature
-//! is enabled. This protects the debug pins (`PF0`, `PF1`, `PF2`, `PF3`) from being accidentally disabled: Data In
+//! is enabled. This protects the debug pins, which are all on this port, from being accidentally disabled: Data In
 //! Disable also disables the inputs of the debug pins, which cuts off the debugger until the next reset.
 //!
 //! When the `use_debug_pins_as_gpio` feature is enabled, port `F` provides a fallible `set_din_dis()` method, which
@@ -11,7 +11,8 @@
 
 #[cfg(feature = "use_debug_pins_as_gpio")]
 use crate::gpio::debug::debug_pins_enabled;
-use crate::{Sealed, gpio::Error};
+use crate::{Sealed, gpio::Error, peripherals};
+use embassy_hal_internal::Peri;
 
 /// Generic port type
 ///
@@ -125,25 +126,11 @@ where
     }
 }
 
-/// `set_din_dis` for the ports which don't hold the debug pins
-macro_rules! impl_set_din_dis {
-    ($($p:literal),*) => {$(
-        impl Port<$p> {
-            /// Set the Data In Disable setting of this port (not in Alternate Mode)
-            pub fn set_din_dis(&mut self, din_dis: DataInCtrl) {
-                self.set_din_dis_unchecked(din_dis);
-            }
-        }
-    )*};
-}
-
-impl_set_din_dis!('A', 'B', 'C', 'D');
-
 #[cfg(feature = "use_debug_pins_as_gpio")]
 impl Port<'F'> {
     /// Set the Data In Disable setting of this port (not in Alternate Mode)
     ///
-    /// Disabling Data In fails with [`Error::DebugPinsEnabled`] while the debug pins (`PF0`..`PF3`) are still
+    /// Disabling Data In fails with [`Error::DebugPinsEnabled`] while the debug pins are still
     /// enabled, since it would cut off the debugger.
     ///
     /// The reference manual doesn't say so, but `DINDIS` also disables the input of the pins in their debug function:
@@ -159,94 +146,109 @@ impl Port<'F'> {
     }
 }
 
-impl Sealed for Port<'A'> {}
-impl Sealed for Port<'B'> {}
-impl Sealed for Port<'C'> {}
-impl Sealed for Port<'D'> {}
-impl Sealed for Port<'F'> {}
-
-/// Type safe representation of a Port ID
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(u8)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum PortId {
-    /// Port A id
-    A = 0,
-    /// Port B id
-    B = 1,
-    /// Port C id
-    C = 2,
-    /// Port D id
-    D = 3,
-    /// Port F id
-    F = 5,
+/// `set_din_dis` for the ports which don't hold the debug pins
+macro_rules! impl_set_din_dis {
+    ('F') => {};
+    ($p:tt) => {
+        impl Port<$p> {
+            /// Set the Data In Disable setting of this port (not in Alternate Mode)
+            pub fn set_din_dis(&mut self, din_dis: DataInCtrl) {
+                self.set_din_dis_unchecked(din_dis);
+            }
+        }
+    };
 }
 
-impl PortId {
-    pub(crate) const fn from_u8_unchecked(u: u8) -> Self {
-        match u {
-            0 => Self::A,
-            1 => Self::B,
-            2 => Self::C,
-            3 => Self::D,
-            5 => Self::F,
-            _ => ::core::unreachable!(),
+/// Define the ports of the chip: field of [`Gpio`], variant of [`PortId`], letter, and number
+macro_rules! define_ports {
+    ($($field:ident: $port:ident $letter:tt = $number:literal,)+) => {
+        /// Port-wide GPIO settings
+        ///
+        /// See the [Ports](crate::gpio#ports) section.
+        #[derive(Debug)]
+        #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+        pub struct Gpio<'d> {
+            $(
+                #[doc = concat!("Port ", stringify!($port), " settings")]
+                pub $field: Port<$letter>,
+            )+
+            _peri: Peri<'d, peripherals::Gpio>,
         }
-    }
 
-    pub(crate) const fn from_char_unchecked(c: char) -> Self {
-        match c {
-            'A' => Self::A,
-            'B' => Self::B,
-            'C' => Self::C,
-            'D' => Self::D,
-            'F' => Self::F,
-            _ => ::core::unreachable!(),
+        impl<'d> Gpio<'d> {
+            /// Take the port-wide settings of all GPIO ports
+            pub fn new(peri: Peri<'d, peripherals::Gpio>) -> Self {
+                Self {
+                    $($field: Port::new(),)+
+                    _peri: peri,
+                }
+            }
         }
-    }
+
+        /// Type safe representation of a Port ID
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        #[repr(u8)]
+        #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+        pub enum PortId {
+            $(
+                #[doc = concat!("Port ", stringify!($port), " id")]
+                $port = $number,
+            )+
+        }
+
+        impl PortId {
+            pub(crate) const fn from_u8_unchecked(u: u8) -> Self {
+                match u {
+                    $($number => Self::$port,)+
+                    _ => ::core::unreachable!(),
+                }
+            }
+
+            pub(crate) const fn from_char_unchecked(c: char) -> Self {
+                match c {
+                    $($letter => Self::$port,)+
+                    _ => ::core::unreachable!(),
+                }
+            }
+        }
+
+        impl TryFrom<u8> for PortId {
+            type Error = Error;
+
+            fn try_from(value: u8) -> Result<Self, Self::Error> {
+                match value {
+                    $($number => Ok(PortId::$port),)+
+                    _ => Err(Error::InvalidPortId(value)),
+                }
+            }
+        }
+
+        impl TryFrom<char> for PortId {
+            type Error = Error;
+
+            fn try_from(value: char) -> Result<Self, Self::Error> {
+                match value {
+                    $($letter => Ok(PortId::$port),)+
+                    _ => Err(Error::InvalidPortIdLabel(value)),
+                }
+            }
+        }
+
+        impl From<PortId> for char {
+            fn from(value: PortId) -> Self {
+                match value {
+                    $(PortId::$port => $letter,)+
+                }
+            }
+        }
+
+        $(
+            impl Sealed for Port<$letter> {}
+            impl_set_din_dis!($letter);
+        )+
+    };
 }
-
-impl TryFrom<u8> for PortId {
-    type Error = Error;
-
-    fn try_from(value: u8) -> Result<Self, Self::Error> {
-        match value {
-            0 => Ok(PortId::A),
-            1 => Ok(PortId::B),
-            2 => Ok(PortId::C),
-            3 => Ok(PortId::D),
-            5 => Ok(PortId::F),
-            _ => Err(Error::InvalidPortId(value)),
-        }
-    }
-}
-
-impl TryFrom<char> for PortId {
-    type Error = Error;
-
-    fn try_from(value: char) -> Result<Self, Self::Error> {
-        match value {
-            'A' => Ok(PortId::A),
-            'B' => Ok(PortId::B),
-            'C' => Ok(PortId::C),
-            'D' => Ok(PortId::D),
-            'F' => Ok(PortId::F),
-            _ => Err(Error::InvalidPortIdLabel(value)),
-        }
-    }
-}
-
-impl From<PortId> for char {
-    fn from(value: PortId) -> Self {
-        match value {
-            PortId::A => 'A',
-            PortId::B => 'B',
-            PortId::C => 'C',
-            PortId::D => 'D',
-            PortId::F => 'F',
-        }
-    }
-}
+crate::chip::gpio_ports!(define_ports);
 
 /// Data In Control variants for `DIN_DIS` (and `ALT`) field in `GPIO_Px_CTRL` Port Control Register
 #[derive(Debug)]

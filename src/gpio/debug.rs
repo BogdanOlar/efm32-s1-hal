@@ -1,6 +1,8 @@
 //! Debug pins
 //!
-//! With the `use_debug_pins_as_gpio` feature flag, the debug (SWD/JTAG) pins `PF0`..`PF3` can be used as GPIO pins.
+//! With the `use_debug_pins_as_gpio` feature flag, the debug (SWD/JTAG) pins can be used as GPIO pins: `PF0`, `PF1`,
+//! `PF2`, and `PF3` (`PF5` on the EFM32GG11B).
+//!
 //! They are not part of [`crate::Peripherals`]: release them from the debug function with [`release`], which takes
 //! the `p.DebugPins` singleton.
 //!
@@ -22,7 +24,7 @@
 //! {
 //!     // The drivers borrow the pins, `pins` keeps owning them
 //!     let mut led = Output::new(pins.PF2.reborrow(), Level::Low, Drive::Primary);
-//!     let button = Input::new(pins.PF3.reborrow(), Pull::Up);
+//!     let button = Input::new(pins.PF0.reborrow(), Pull::Up);
 //!
 //!     if button.is_low() {
 //!         led.set_high();
@@ -47,22 +49,49 @@ use crate::{
 };
 use embassy_hal_internal::Peri;
 
-/// The debug pins, released as GPIO pins
-#[allow(non_snake_case)]
-#[derive(Debug)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Pins {
-    /// SWD clock / JTAG TCK pin (`DBG_SWCLKTCK`)
-    pub PF0: Peri<'static, peripherals::PF0>,
-    /// SWD data / JTAG TMS pin (`DBG_SWDIOTMS`)
-    pub PF1: Peri<'static, peripherals::PF1>,
-    /// JTAG TDO pin (`DBG_TDO`), also Serial Wire Output location 0 (`DBG_SWO #0`)
-    pub PF2: Peri<'static, peripherals::PF2>,
-    /// JTAG TDI pin (`DBG_TDI`)
-    pub PF3: Peri<'static, peripherals::PF3>,
-}
+/// Define [`Pins`]. The `TDI` pin isn't the same on all the chips: its name, and its number in port F
+macro_rules! define_debug_pins {
+    ($tdi:ident $tdi_number:literal) => {
+        /// The debug pins, released as GPIO pins
+        #[allow(non_snake_case)]
+        #[derive(Debug)]
+        #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+        pub struct Pins {
+            /// SWD clock / JTAG TCK pin (`DBG_SWCLKTCK`)
+            pub PF0: Peri<'static, peripherals::PF0>,
+            /// SWD data / JTAG TMS pin (`DBG_SWDIOTMS`)
+            pub PF1: Peri<'static, peripherals::PF1>,
+            /// JTAG TDO pin (`DBG_TDO`), also Serial Wire Output location 0 (`DBG_SWO #0`)
+            pub PF2: Peri<'static, peripherals::PF2>,
+            /// JTAG TDI pin (`DBG_TDI`)
+            pub $tdi: Peri<'static, peripherals::$tdi>,
+        }
 
-/// Release the debug pins `PF0`..`PF3` from the debug function, to use them as GPIO pins
+        impl Pins {
+            /// Numbers of the pins in port F
+            const NUMBERS: [usize; 4] = [0, 1, 2, $tdi_number];
+
+            /// Create the singletons of the pins
+            ///
+            /// # Safety
+            ///
+            /// The caller must have the `DebugPins` singleton, which stands for these pins
+            unsafe fn steal() -> Self {
+                unsafe {
+                    Self {
+                        PF0: peripherals::PF0::steal(),
+                        PF1: peripherals::PF1::steal(),
+                        PF2: peripherals::PF2::steal(),
+                        $tdi: peripherals::$tdi::steal(),
+                    }
+                }
+            }
+        }
+    };
+}
+crate::chip::gpio_debug_pins!(define_debug_pins);
+
+/// Release the debug pins from the debug function, to use them as GPIO pins
 ///
 /// The debug function can't be disabled while a debugger is attached (RM 26.3.4.2.3). In this case the `DebugPins`
 /// singleton is returned as the error, so that the release can be tried again later.
@@ -91,36 +120,30 @@ pub fn release(
     }
 
     // SAFETY: the `DebugPins` singleton, consumed here, stands for these four pins
-    unsafe {
-        Ok(Pins {
-            PF0: peripherals::PF0::steal(),
-            PF1: peripherals::PF1::steal(),
-            PF2: peripherals::PF2::steal(),
-            PF3: peripherals::PF3::steal(),
-        })
-    }
+    Ok(unsafe { Pins::steal() })
 }
 
-/// Give the debug pins `PF0`..`PF3` back to the debug function
+/// Give the debug pins back to the debug function
 ///
 /// This undoes [`release`]: the pins are returned to their reset configuration (disabled, `DOUT` cleared,
 /// over-voltage tolerance enabled), then their debug connections are re-enabled in `GPIO_ROUTEPEN`. A debugger can
 /// then attach again (without a reset).
 pub fn reclaim(pins: Pins) -> Peri<'static, peripherals::DebugPins> {
-    const MASK: u32 = 0b1111;
     let port = crate::pac::GPIO.port(PortId::F as usize);
 
     drop(pins);
 
     critical_section::with(|_| {
-        // Reset configuration of `PF0`..`PF3`, so that the pins don't fight the debugger
+        // Reset configuration of the pins, so that they don't fight the debugger
         port.model().modify(|w| {
-            for n in 0..4 {
+            for n in Pins::NUMBERS {
                 w.set_mode(n, Mode::Disabled);
             }
         });
-        port.dout().sc_clear(MASK);
-        port.ovtdis().sc_clear(MASK);
+        for n in Pins::NUMBERS {
+            port.dout().sc_clear(1 << n);
+            port.ovtdis().sc_clear(1 << n);
+        }
 
         // Reset values of the debug connections (`SWVPEN` is disabled after reset)
         crate::pac::GPIO.routepen().modify(|w| {
@@ -136,7 +159,7 @@ pub fn reclaim(pins: Pins) -> Peri<'static, peripherals::DebugPins> {
     unsafe { peripherals::DebugPins::steal() }
 }
 
-/// Check if debug pins are enabled (pf0, pf1, pf2, pf3)
+/// Check if debug pins are enabled
 pub fn debug_pins_enabled() -> bool {
     let routepen = crate::pac::GPIO.routepen().read();
 

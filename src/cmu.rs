@@ -1,10 +1,11 @@
 //! Clock Management Unit
 //!
 
+use crate::chip;
 use crate::gpio::Pin;
 use crate::pac::{
-    CMU, CRYOTIMER, WDOG0,
-    cmu::vals::{Dbg, Hf, Hfclklepresc, HfperprescPresc, HfprescPresc, Lfa, Lfb, Lfe, Selected},
+    CMU, CRYOTIMER, MSC, WDOG0,
+    cmu::vals::{Dbg, Hf, Hfclklepresc, HfprescPresc, Lfa, Lfb, Lfe, Selected},
     cryotimer::vals::Oscsel,
     msc,
     wdog::vals::Clksel,
@@ -150,42 +151,27 @@ impl Cmu {
     /// Configure the High Frequency clock source and prescaler.
     pub fn with_hf_clk(mut self, clk_src: HfClockSource, prescaler: HfClockPrescaler) -> Self {
         let prev_hf_clk = CMU.hfclkstatus().read().selected();
+        let prev_freq = hf_src_clk();
+        let freq = match clk_src {
+            HfClockSource::HfXO(freq) | HfClockSource::LfXO(freq) => freq,
+            HfClockSource::HfRco => DEFAULT_HF_RCO_FREQUENCY,
+            HfClockSource::LfRco => DEFAULT_LF_RCO_FREQUENCY,
+        };
 
-        match clk_src {
+        // Prepare the memories and the Low Energy peripherals before going to a higher frequency
+        if freq >= prev_freq {
+            Self::set_wait_states(freq);
+        }
+
+        let hf_clk = match clk_src {
             HfClockSource::HfXO(freq) => {
-                // Prepare flash and Low Energy peripherals (going to higher frequency)
-                // see `10.3.3 Configuration for Operating Frequencies`
-                {
-                    if freq > 25_000_000 {
-                        crate::pac::MSC
-                            .readctrl()
-                            .modify(|w| w.set_mode(msc::vals::Mode::Ws1));
-                    }
-                    if freq > 32_000_000 {
-                        CMU.ctrl().modify(|w| w.set_wshfle(true));
-                    }
-                }
-
                 CMU.oscencmd().write(|w| w.set_hfxoen(true));
                 while !CMU.status().read().hfxordy() {
                     nop();
                 }
                 CMU.hfclksel().write(|w| w.set_hf(Hf::Hfxo));
-
-                // Prepare flash and Low Energy peripherals (going to lower frequency)
-                // see `10.3.3 Configuration for Operating Frequencies`
-                {
-                    if freq <= 25_000_000 {
-                        crate::pac::MSC
-                            .readctrl()
-                            .modify(|w| w.set_mode(msc::vals::Mode::Ws0));
-                    }
-                    if freq <= 32_000_000 {
-                        CMU.ctrl().modify(|w| w.set_wshfle(false));
-                    }
-                }
-
                 HFXO_FREQUENCY.store(freq, Ordering::Relaxed);
+                Selected::Hfxo
             }
             HfClockSource::HfRco => {
                 CMU.oscencmd().write(|w| w.set_hfrcoen(true));
@@ -193,6 +179,7 @@ impl Cmu {
                     nop();
                 }
                 CMU.hfclksel().write(|w| w.set_hf(Hf::Hfrco));
+                Selected::Hfrco
             }
             HfClockSource::LfXO(freq) => {
                 CMU.oscencmd().write(|w| w.set_lfxoen(true));
@@ -201,6 +188,7 @@ impl Cmu {
                 }
                 CMU.hfclksel().write(|w| w.set_hf(Hf::Lfxo));
                 LFXO_FREQUENCY.store(freq, Ordering::Relaxed);
+                Selected::Lfxo
             }
             HfClockSource::LfRco => {
                 CMU.oscencmd().write(|w| w.set_lfrcoen(true));
@@ -208,12 +196,20 @@ impl Cmu {
                     nop();
                 }
                 CMU.hfclksel().write(|w| w.set_hf(Hf::Lfrco));
+                Selected::Lfrco
             }
+        };
+        // The oscillator is ready, so this only takes a few clock cycles
+        while CMU.hfclkstatus().read().selected() != hf_clk {
+            nop();
         }
 
-        let cur_hf_clk = CMU.hfclkstatus().read().selected();
+        // When going to a lower frequency, the wait states are needed until the clock has changed
+        if freq <= prev_freq {
+            Self::set_wait_states(freq);
+        }
 
-        if prev_hf_clk != cur_hf_clk {
+        if prev_hf_clk != hf_clk {
             match prev_hf_clk {
                 Selected::Hfrco => CMU.oscencmd().write(|w| w.set_hfrcodis(true)),
                 Selected::Hfxo => CMU.oscencmd().write(|w| w.set_hfxodis(true)),
@@ -230,10 +226,34 @@ impl Cmu {
         self
     }
 
+    /// Set the wait states of the memories, and of the interface of the Low Energy peripherals, which the given
+    /// frequency of `HFCLK` needs (RM 10.3.3)
+    fn set_wait_states(hf_clk: u32) {
+        let flash_wait_states = chip::FLASH_WAIT_STATES
+            .iter()
+            .filter(|max| hf_clk > **max)
+            .count();
+
+        // Writes to `MSC_READCTRL` have no effect while the registers of the MSC are locked, which they are after a
+        // reset, unlike what the reset value of `MSC_LOCK` says in the reference manual
+        const UNLOCK: u16 = 0x1B71;
+        const LOCK: u16 = 0;
+        let lock = MSC.lock();
+        let was_locked = lock.read().lockkey().to_bits() != 0;
+        lock.write(|w| w.set_lockkey(msc::vals::Lockkey::from_bits(UNLOCK)));
+        MSC.readctrl()
+            .modify(|w| w.set_mode(msc::vals::Mode::from_bits(flash_wait_states as u8)));
+        if was_locked {
+            lock.write(|w| w.set_lockkey(msc::vals::Lockkey::from_bits(LOCK)));
+        }
+
+        chip::set_ram_wait_states(hf_clk);
+        CMU.ctrl().modify(|w| w.set_wshfle(hf_clk > 32_000_000));
+    }
+
     /// Enable High Frequency Peripheral Clock
     pub fn with_hf_per_clk(mut self, prescaler: HfPerClockPrescaler) -> Self {
-        CMU.hfperpresc()
-            .write(|w| w.set_presc(HfperprescPresc::from_bits(prescaler.prescaler)));
+        chip::set_hf_per_prescaler(prescaler.prescaler);
 
         CMU.ctrl().modify(|w| w.set_hfperclken(true));
 
@@ -412,6 +432,17 @@ impl Cmu {
     }
 }
 
+/// Frequency of the selected high frequency clock source, before its prescaler
+fn hf_src_clk() -> u32 {
+    match CMU.hfclkstatus().read().selected() {
+        Selected::Hfxo => HFXO_FREQUENCY.load(Ordering::Relaxed),
+        Selected::Lfxo => LFXO_FREQUENCY.load(Ordering::Relaxed),
+        Selected::Lfrco => DEFAULT_LF_RCO_FREQUENCY,
+        // The HFRCO is selected after reset
+        _ => DEFAULT_HF_RCO_FREQUENCY,
+    }
+}
+
 /// Frozen clock configuration snapshot
 ///
 /// Created by [`Cmu::freeze`]. Contains the frequencies of all clock domains after the clock
@@ -497,17 +528,10 @@ impl Clocks {
     /// Calculate the frequencies from the state of the clock tree, except the watchdog and cryotimer clocks
     fn from_registers() -> Self {
         let lfxo = LFXO_FREQUENCY.load(Ordering::Relaxed);
-        let hf_src_clk = match CMU.hfclkstatus().read().selected() {
-            Selected::Hfxo => HFXO_FREQUENCY.load(Ordering::Relaxed),
-            Selected::Lfxo => lfxo,
-            Selected::Lfrco => DEFAULT_LF_RCO_FREQUENCY,
-            // The HFRCO is selected after reset
-            _ => DEFAULT_HF_RCO_FREQUENCY,
-        };
 
         let hf_clk_prescaler: u32 = CMU.hfpresc().read().presc().to_bits() as u32;
         let hf_clk_prescaler = hf_clk_prescaler + 1;
-        let hf_clk = hf_src_clk / hf_clk_prescaler;
+        let hf_clk = hf_src_clk() / hf_clk_prescaler;
 
         let hf_per_clk_prescaler: u32 = CMU.hfperpresc().read().presc().to_bits() as u32;
         let hf_per_clk_prescaler = hf_per_clk_prescaler + 1;
@@ -521,7 +545,7 @@ impl Clocks {
         let hf_exp_clk_prescaler = hf_exp_clk_prescaler + 1;
         let hf_exp_clk = hf_clk / hf_exp_clk_prescaler;
 
-        let hf_bus_clk = hf_clk;
+        let hf_bus_clk = hf_clk / chip::hf_bus_divider();
 
         let lfa_clk = match CMU.lfaclksel().read().lfa() {
             Lfa::Lfrco => Some(DEFAULT_LF_RCO_FREQUENCY),
@@ -532,10 +556,8 @@ impl Clocks {
         let lfb_clk = match CMU.lfbclksel().read().lfb() {
             Lfb::Lfrco => Some(DEFAULT_LF_RCO_FREQUENCY),
             Lfb::Lfxo => Some(lfxo),
-            Lfb::Hfclkle => Some(match CMU.hfpresc().read().hfclklepresc() {
-                Hfclklepresc::Div2 => hf_bus_clk / 2,
-                Hfclklepresc::Div4 => hf_bus_clk / 4,
-            }),
+            // The values 0, 1, etc. divide by 2, 4, etc.
+            Lfb::Hfclkle => Some(hf_bus_clk >> (CMU.hfpresc().read().hfclklepresc().to_bits() + 1)),
             Lfb::Ulfrco => Some(DEFAULT_ULF_RCO_FREQUENCY),
             _ => None,
         };
@@ -758,47 +780,9 @@ pub trait ClkOut0Pin: Pin {
     fn loc(&self) -> u8;
 }
 
-macro_rules! impl_clock_0_loc {
-    ($loc:literal, $pin:ident) => {
-        impl ClkOut0Pin for crate::peripherals::$pin {
-            fn loc(&self) -> u8 {
-                $loc
-            }
-        }
-    };
-}
-
-impl_clock_0_loc!(0, PA1);
-impl_clock_0_loc!(1, PB15);
-impl_clock_0_loc!(2, PC6);
-impl_clock_0_loc!(3, PC11);
-impl_clock_0_loc!(4, PD9);
-impl_clock_0_loc!(5, PD14);
-impl_clock_0_loc!(6, PF2);
-impl_clock_0_loc!(7, PF7);
-
 /// Location for CMU pin 1
 /// Pins which can be used as CMU output implement this trait
 pub trait ClkOut1Pin: Pin {
     /// Location value
     fn loc(&self) -> u8;
 }
-
-macro_rules! impl_clock_1_loc {
-    ($loc:literal, $pin:ident) => {
-        impl ClkOut1Pin for crate::peripherals::$pin {
-            fn loc(&self) -> u8 {
-                $loc
-            }
-        }
-    };
-}
-
-impl_clock_1_loc!(0, PA0);
-impl_clock_1_loc!(1, PB14);
-impl_clock_1_loc!(2, PC7);
-impl_clock_1_loc!(3, PC10);
-impl_clock_1_loc!(4, PD10);
-impl_clock_1_loc!(5, PD15);
-impl_clock_1_loc!(6, PF3);
-impl_clock_1_loc!(7, PF6);

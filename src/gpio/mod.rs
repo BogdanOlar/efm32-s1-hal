@@ -1,8 +1,9 @@
 //! General Purpose Input / Output
 //!
 //! Each GPIO pin of the package is a singleton in [`crate::Peripherals`] (`p.PF4`, `p.PC6`, ...). The pins that exist
-//! depend on the package, selected with the `qfn32` or `qfn48` feature flags. The debug pins `PF0`..`PF3` are only
-//! available through [`debug::release`], with the `use_debug_pins_as_gpio` feature flag.
+//! depend on the chip and on its package, which are selected with feature flags (such as `efm32pg1b` and `qfn48`). The
+//! debug pins `PF0`..`PF3` (on the EFM32GG11B: `PF0`, `PF1`, `PF2` and `PF5`) are only available through
+//! [`debug::release`], with the `use_debug_pins_as_gpio` feature flag.
 //!
 //! A pin is used through one of the drivers in this module, which take the pin (`p.PF4`, or `p.PF4.reborrow()` to
 //! get it back later) and configure its mode. Dropping a driver disconnects the pin.
@@ -49,9 +50,9 @@ pub mod debug;
 pub mod exti;
 pub mod port;
 
-pub use port::{DataInCtrl, DriveSlewRate, DriveStrength, Port, PortId};
+pub use port::{DataInCtrl, DriveSlewRate, DriveStrength, Gpio, Port, PortId};
 
-use crate::{SingleCycleRMW, pac::gpio::vals::Mode, peripherals};
+use crate::{SingleCycleRMW, pac::gpio::vals::Mode};
 use core::convert::Infallible;
 use embassy_hal_internal::{Peri, PeripheralType};
 use embedded_hal::digital::{self, ErrorKind};
@@ -59,39 +60,6 @@ use embedded_hal::digital::{self, ErrorKind};
 /// Enable the GPIO clock. Called by [`crate::init`].
 pub(crate) fn init() {
     crate::pac::CMU.hfbusclken0().modify(|w| w.set_gpio(true));
-}
-
-/// Port-wide GPIO settings
-///
-/// See the [Ports](crate::gpio#ports) section.
-#[derive(Debug)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Gpio<'d> {
-    /// Port A settings
-    pub port_a: Port<'A'>,
-    /// Port B settings
-    pub port_b: Port<'B'>,
-    /// Port C settings
-    pub port_c: Port<'C'>,
-    /// Port D settings
-    pub port_d: Port<'D'>,
-    /// Port F settings
-    pub port_f: Port<'F'>,
-    _peri: Peri<'d, peripherals::Gpio>,
-}
-
-impl<'d> Gpio<'d> {
-    /// Take the port-wide settings of all GPIO ports
-    pub fn new(peri: Peri<'d, peripherals::Gpio>) -> Self {
-        Self {
-            port_a: Port::new(),
-            port_b: Port::new(),
-            port_c: Port::new(),
-            port_d: Port::new(),
-            port_f: Port::new(),
-            _peri: peri,
-        }
-    }
 }
 
 /// Digital level of a pin
@@ -266,6 +234,13 @@ impl AnyPin {
     pub const unsafe fn steal(pin_port: PinNumber) -> Peri<'static, Self> {
         unsafe { Peri::new_unchecked(Self { pin_port }) }
     }
+
+    /// Erase the type of a pin
+    pub(crate) fn from_pin(pin: impl SealedPin) -> Self {
+        Self {
+            pin_port: pin.pin_port(),
+        }
+    }
 }
 
 embassy_hal_internal::impl_peripheral!(AnyPin);
@@ -292,68 +267,32 @@ impl defmt::Format for AnyPin {
     }
 }
 
-/// Implement [`Pin`] and [`exti::GroupPin`] for each pin singleton
+/// Implement [`Pin`] and [`exti::GroupPin`] for each pin singleton: (pin, port, number in the port, group)
 macro_rules! impl_pins {
     ($(($name:ident, $port:ident, $pin:literal, $group:ident)),* $(,)?) => {
         $(
-            impl SealedPin for peripherals::$name {
+            impl $crate::gpio::SealedPin for $crate::peripherals::$name {
                 #[inline]
-                fn pin_port(&self) -> PinNumber {
-                    PortId::$port as u8 * 16 + $pin
+                fn pin_port(&self) -> $crate::gpio::PinNumber {
+                    $crate::gpio::PortId::$port as u8 * 16 + $pin
                 }
             }
 
-            impl Pin for peripherals::$name {}
+            impl $crate::gpio::Pin for $crate::peripherals::$name {}
 
-            impl From<peripherals::$name> for AnyPin {
-                fn from(val: peripherals::$name) -> Self {
-                    Self {
-                        pin_port: val.pin_port(),
-                    }
+            impl From<$crate::peripherals::$name> for $crate::gpio::AnyPin {
+                fn from(val: $crate::peripherals::$name) -> Self {
+                    Self::from_pin(val)
                 }
             }
 
-            impl exti::GroupPin for peripherals::$name {
-                type Group = exti::$group;
+            impl $crate::gpio::exti::GroupPin for $crate::peripherals::$name {
+                type Group = $crate::gpio::exti::$group;
             }
         )*
     };
 }
-
-impl_pins!(
-    (PA0, A, 0, Group0),
-    (PA1, A, 1, Group0),
-    (PA2, A, 2, Group0),
-    (PA3, A, 3, Group0),
-    (PA4, A, 4, Group1),
-    (PA5, A, 5, Group1),
-    (PB11, B, 11, Group2),
-    (PB12, B, 12, Group3),
-    (PB13, B, 13, Group3),
-    (PB14, B, 14, Group3),
-    (PB15, B, 15, Group3),
-    (PC6, C, 6, Group1),
-    (PC7, C, 7, Group1),
-    (PC8, C, 8, Group2),
-    (PC9, C, 9, Group2),
-    (PC10, C, 10, Group2),
-    (PC11, C, 11, Group2),
-    (PD9, D, 9, Group2),
-    (PD10, D, 10, Group2),
-    (PD11, D, 11, Group2),
-    (PD12, D, 12, Group3),
-    (PD13, D, 13, Group3),
-    (PD14, D, 14, Group3),
-    (PD15, D, 15, Group3),
-    (PF0, F, 0, Group0),
-    (PF1, F, 1, Group0),
-    (PF2, F, 2, Group0),
-    (PF3, F, 3, Group0),
-    (PF4, F, 4, Group1),
-    (PF5, F, 5, Group1),
-    (PF6, F, 6, Group1),
-    (PF7, F, 7, Group1),
-);
+pub(crate) use impl_pins;
 
 /// GPIO pin whose mode can be changed at runtime
 ///
@@ -771,7 +710,7 @@ pub enum Error {
     /// Conversion of the given u8 to a [`port::DriveSlewRate`] failed
     InvalidSlewRate(u8),
 
-    /// The debug pins (`PF0`..`PF3`) are still enabled, for example because a debugger is attached
+    /// The debug pins are still enabled, for example because a debugger is attached
     DebugPinsEnabled,
 
     /// Failed to convert a literal representation of port id to a [`port::PortId`]

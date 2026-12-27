@@ -51,7 +51,10 @@ mod tests {
         is_high: [&dyn Fn() -> bool; N],
         period_cycles: u32,
     ) {
-        const SAMPLES: u32 = 4_000;
+        const SAMPLES: u32 = 500;
+        // This fraction of the period spreads the samples evenly over it. The time between them must not depend on the
+        // speed of the loop, which could always hit the same few moments of the period.
+        let step = (u64::from(period_cycles) * 1_000 / 10_618) as u32;
 
         let max = pwm.max_duty_cycle();
         for duty in [0, max / 4, max / 2, max - max / 4, max] {
@@ -60,8 +63,9 @@ mod tests {
             asm::delay(3 * period_cycles);
 
             let mut high = [0; N];
-            for _ in 0..SAMPLES {
-                asm::delay(period_cycles / 97);
+            let start = DWT::cycle_count();
+            for n in 0..SAMPLES {
+                while DWT::cycle_count().wrapping_sub(start) < n * step {}
                 for (high, is_high) in high.iter_mut().zip(is_high) {
                     *high += u32::from(is_high());
                 }

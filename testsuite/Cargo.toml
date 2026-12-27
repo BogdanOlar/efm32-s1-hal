@@ -53,6 +53,10 @@ use_debug_pins_as_gpio = ["efm32-s1-hal/use_debug_pins_as_gpio"]
 # ==== Chip tests ====
 
 [[test]]
+name = "acmp"
+harness = false
+
+[[test]]
 name = "clocks"
 harness = false
 

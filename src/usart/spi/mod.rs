@@ -7,8 +7,7 @@ pub mod dma;
 use crate::pac::usart::vals::{Clkloc, Cshold, Cssetup, Databits, Parity, Rxloc, Stopbits, Txloc};
 use crate::{
     gpio::{Drive, Flex, Pin, Pull},
-    peripherals,
-    usart::{Id, Instance},
+    usart::{ExtraMode, Instance},
 };
 use core::cmp::max;
 use embassy_hal_internal::Peri;
@@ -163,7 +162,7 @@ impl<'d, T: Instance> SpiLowLevel<'d, T> {
         // Enable clock
         crate::pac::CMU
             .hfperclken0()
-            .modify(|w| w.set_usart(instance.peri.id() as usize, true));
+            .modify(|w| w.set_usart(T::INDEX, true));
 
         instance.reset();
 
@@ -343,11 +342,10 @@ impl<'d, T: Instance> SpiLowLevel<'d, T> {
         usart_p.routeloc1().write_value(Default::default());
         usart_p.input().write_value(Default::default());
 
-        match self.peri.id() {
-            // Only USART0 has IrDA
-            Id::Usart0 => usart_p.irctrl().write_value(Default::default()),
-            // Only USART1 has I2S
-            Id::Usart1 => usart_p.i2sctrl().write_value(Default::default()),
+        match T::EXTRA_MODE {
+            ExtraMode::Irda => usart_p.irctrl().write_value(Default::default()),
+            ExtraMode::I2s => usart_p.i2sctrl().write_value(Default::default()),
+            ExtraMode::None => {}
         }
     }
 }
@@ -359,7 +357,7 @@ impl<'d, T: Instance> SpiLowLevel<'d, T> {
 ///   - the TX pin is usable as the SPI MOSI/TX output ([`TxPin`]),
 ///   - the RX pin is usable as the SPI MISO/RX input ([`RxPin`]).
 ///
-/// The USART peripheral is selected by passing its singleton (`p.Usart0` or `p.Usart1`, from [`crate::init`]),
+/// The USART peripheral is selected by passing its singleton (`p.Usart0`, etc., from [`crate::init`]),
 /// which is moved into the [`dma::Spi`] driver by [`dma::Spi::new`], so the same peripheral cannot be used to build a second
 /// `Spi`. `Parts::new` erases the pins into [`Flex`] drivers (reading the routing locations first), so `Parts`
 /// is not generic over the pins.
@@ -381,7 +379,7 @@ pub struct Parts<'d, T: Instance> {
 impl<'d, T: Instance> Parts<'d, T> {
     /// Collect the USART peripheral and its CLK/TX/RX pins for an [`dma::Spi`] driver.
     ///
-    /// The USART peripheral is selected by passing its singleton (`p.Usart0` or `p.Usart1`). The trait bounds
+    /// The USART peripheral is selected by passing its singleton (`p.Usart0`, etc.). The trait bounds
     /// guarantee that only pins which can be routed as the SPI CLK/TX/RX of the USART are accepted. CLK and TX are
     /// configured as push-pull outputs, and RX as an input. SPI operating parameters (mode, baudrate, ...) are
     /// supplied separately via [`Config`] to [`dma::Spi::new`].
@@ -642,8 +640,7 @@ impl<'d, T: Instance> SpiBus<u8> for SpiBlocking<'d, T> {
 
 /// Pins which can be used as the SPI clock output of the USART `T`
 ///
-/// See the alternate functions `US0_CLK` and `US1_CLK` in the
-/// [Data Sheet](../../../../../doc/efm32pg1-datasheet.pdf#page=86).
+/// See the alternate functions `US0_CLK`, etc. in the datasheet.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be used as the CLK pin of `{T}`",
     label = "this pin can't be routed to the CLK signal of the USART"
@@ -653,58 +650,9 @@ pub trait ClkPin<T: Instance>: Pin {
     fn loc(&self) -> u8;
 }
 
-/// Implement [`ClkPin`] for a pin, at a location of a USART, or of both USARTs, which use the same pins
-macro_rules! impl_clock_loc {
-    ($loc:literal, $pin:ident) => {
-        impl_clock_loc!(Usart0, $loc, $pin);
-        impl_clock_loc!(Usart1, $loc, $pin);
-    };
-    ($usart:ident, $loc:literal, $pin:ident) => {
-        impl ClkPin<peripherals::$usart> for peripherals::$pin {
-            fn loc(&self) -> u8 {
-                $loc
-            }
-        }
-    };
-}
-
-impl_clock_loc!(0, PA2);
-impl_clock_loc!(1, PA3);
-impl_clock_loc!(2, PA4);
-impl_clock_loc!(3, PA5);
-impl_clock_loc!(4, PB11);
-impl_clock_loc!(5, PB12);
-impl_clock_loc!(6, PB13);
-impl_clock_loc!(7, PB14);
-impl_clock_loc!(8, PB15);
-impl_clock_loc!(9, PC6);
-impl_clock_loc!(10, PC7);
-impl_clock_loc!(11, PC8);
-impl_clock_loc!(12, PC9);
-impl_clock_loc!(13, PC10);
-impl_clock_loc!(14, PC11);
-impl_clock_loc!(15, PD9);
-impl_clock_loc!(16, PD10);
-impl_clock_loc!(17, PD11);
-impl_clock_loc!(18, PD12);
-impl_clock_loc!(19, PD13);
-impl_clock_loc!(20, PD14);
-impl_clock_loc!(21, PD15);
-impl_clock_loc!(22, PF0);
-impl_clock_loc!(23, PF1);
-impl_clock_loc!(24, PF2);
-impl_clock_loc!(25, PF3);
-impl_clock_loc!(26, PF4);
-impl_clock_loc!(27, PF5);
-impl_clock_loc!(28, PF6);
-impl_clock_loc!(29, PF7);
-impl_clock_loc!(30, PA0);
-impl_clock_loc!(31, PA1);
-
 /// Pins which can be used as the SPI data output (MOSI) of the USART `T`
 ///
-/// See the alternate functions `US0_TX` and `US1_TX` in the
-/// [Data Sheet](../../../../../doc/efm32pg1-datasheet.pdf#page=86).
+/// See the alternate functions `US0_TX`, etc. in the datasheet.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be used as the TX pin of `{T}`",
     label = "this pin can't be routed to the TX signal of the USART"
@@ -714,58 +662,9 @@ pub trait TxPin<T: Instance>: Pin {
     fn loc(&self) -> u8;
 }
 
-/// Implement [`TxPin`] for a pin, at a location of a USART, or of both USARTs, which use the same pins
-macro_rules! impl_tx_loc {
-    ($loc:literal, $pin:ident) => {
-        impl_tx_loc!(Usart0, $loc, $pin);
-        impl_tx_loc!(Usart1, $loc, $pin);
-    };
-    ($usart:ident, $loc:literal, $pin:ident) => {
-        impl TxPin<peripherals::$usart> for peripherals::$pin {
-            fn loc(&self) -> u8 {
-                $loc
-            }
-        }
-    };
-}
-
-impl_tx_loc!(0, PA0);
-impl_tx_loc!(1, PA1);
-impl_tx_loc!(2, PA2);
-impl_tx_loc!(3, PA3);
-impl_tx_loc!(4, PA4);
-impl_tx_loc!(5, PA5);
-impl_tx_loc!(6, PB11);
-impl_tx_loc!(7, PB12);
-impl_tx_loc!(8, PB13);
-impl_tx_loc!(9, PB14);
-impl_tx_loc!(10, PB15);
-impl_tx_loc!(11, PC6);
-impl_tx_loc!(12, PC7);
-impl_tx_loc!(13, PC8);
-impl_tx_loc!(14, PC9);
-impl_tx_loc!(15, PC10);
-impl_tx_loc!(16, PC11);
-impl_tx_loc!(17, PD9);
-impl_tx_loc!(18, PD10);
-impl_tx_loc!(19, PD11);
-impl_tx_loc!(20, PD12);
-impl_tx_loc!(21, PD13);
-impl_tx_loc!(22, PD14);
-impl_tx_loc!(23, PD15);
-impl_tx_loc!(24, PF0);
-impl_tx_loc!(25, PF1);
-impl_tx_loc!(26, PF2);
-impl_tx_loc!(27, PF3);
-impl_tx_loc!(28, PF4);
-impl_tx_loc!(29, PF5);
-impl_tx_loc!(30, PF6);
-impl_tx_loc!(31, PF7);
-
 /// Pins which can be used as the SPI data input (MISO) of the USART `T`
 ///
-/// See the alternate functions `US0_RX` and `US1_RX` in the
-/// [Data Sheet](../../../../../doc/efm32pg1-datasheet.pdf#page=86).
+/// See the alternate functions `US0_RX`, etc. in the datasheet.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be used as the RX pin of `{T}`",
     label = "this pin can't be routed to the RX signal of the USART"
@@ -775,60 +674,11 @@ pub trait RxPin<T: Instance>: Pin {
     fn loc(&self) -> u8;
 }
 
-/// Implement [`RxPin`] for a pin, at a location of a USART, or of both USARTs, which use the same pins
-macro_rules! impl_rx_loc {
-    ($loc:literal, $pin:ident) => {
-        impl_rx_loc!(Usart0, $loc, $pin);
-        impl_rx_loc!(Usart1, $loc, $pin);
-    };
-    ($usart:ident, $loc:literal, $pin:ident) => {
-        impl RxPin<peripherals::$usart> for peripherals::$pin {
-            fn loc(&self) -> u8 {
-                $loc
-            }
-        }
-    };
-}
-
-impl_rx_loc!(0, PA1);
-impl_rx_loc!(1, PA2);
-impl_rx_loc!(2, PA3);
-impl_rx_loc!(3, PA4);
-impl_rx_loc!(4, PA5);
-impl_rx_loc!(5, PB11);
-impl_rx_loc!(6, PB12);
-impl_rx_loc!(7, PB13);
-impl_rx_loc!(8, PB14);
-impl_rx_loc!(9, PB15);
-impl_rx_loc!(10, PC6);
-impl_rx_loc!(11, PC7);
-impl_rx_loc!(12, PC8);
-impl_rx_loc!(13, PC9);
-impl_rx_loc!(14, PC10);
-impl_rx_loc!(15, PC11);
-impl_rx_loc!(16, PD9);
-impl_rx_loc!(17, PD10);
-impl_rx_loc!(18, PD11);
-impl_rx_loc!(19, PD12);
-impl_rx_loc!(20, PD13);
-impl_rx_loc!(21, PD14);
-impl_rx_loc!(22, PD15);
-impl_rx_loc!(23, PF0);
-impl_rx_loc!(24, PF1);
-impl_rx_loc!(25, PF2);
-impl_rx_loc!(26, PF3);
-impl_rx_loc!(27, PF4);
-impl_rx_loc!(28, PF5);
-impl_rx_loc!(29, PF6);
-impl_rx_loc!(30, PF7);
-impl_rx_loc!(31, PA0);
-
 /// Pins which can be used as the SPI chip select output of the USART `T`
 ///
 /// TODO: this is not actually used when instantiating an SPI. Should it?
 ///
-/// See the alternate functions `US0_CS` and `US1_CS` in the
-/// [Data Sheet](../../../../../doc/efm32pg1-datasheet.pdf#page=86).
+/// See the alternate functions `US0_CS`, etc. in the datasheet.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't be used as the CS pin of `{T}`",
     label = "this pin can't be routed to the CS signal of the USART"
@@ -837,51 +687,3 @@ pub trait CsPin<T: Instance>: Pin {
     /// `USARTn_ROUTELOC0` value which selects this pin
     fn loc(&self) -> u8;
 }
-
-/// Implement [`CsPin`] for a pin, at a location of a USART, or of both USARTs, which use the same pins
-macro_rules! impl_cs_loc {
-    ($loc:literal, $pin:ident) => {
-        impl_cs_loc!(Usart0, $loc, $pin);
-        impl_cs_loc!(Usart1, $loc, $pin);
-    };
-    ($usart:ident, $loc:literal, $pin:ident) => {
-        impl CsPin<peripherals::$usart> for peripherals::$pin {
-            fn loc(&self) -> u8 {
-                $loc
-            }
-        }
-    };
-}
-
-impl_cs_loc!(0, PA3);
-impl_cs_loc!(1, PA4);
-impl_cs_loc!(2, PA5);
-impl_cs_loc!(3, PB11);
-impl_cs_loc!(4, PB12);
-impl_cs_loc!(5, PB13);
-impl_cs_loc!(6, PB14);
-impl_cs_loc!(7, PB15);
-impl_cs_loc!(8, PC6);
-impl_cs_loc!(9, PC7);
-impl_cs_loc!(10, PC8);
-impl_cs_loc!(11, PC9);
-impl_cs_loc!(12, PC10);
-impl_cs_loc!(13, PC11);
-impl_cs_loc!(14, PD9);
-impl_cs_loc!(15, PD10);
-impl_cs_loc!(16, PD11);
-impl_cs_loc!(17, PD12);
-impl_cs_loc!(18, PD13);
-impl_cs_loc!(19, PD14);
-impl_cs_loc!(20, PD15);
-impl_cs_loc!(21, PF0);
-impl_cs_loc!(22, PF1);
-impl_cs_loc!(23, PF2);
-impl_cs_loc!(24, PF3);
-impl_cs_loc!(25, PF4);
-impl_cs_loc!(26, PF5);
-impl_cs_loc!(27, PF6);
-impl_cs_loc!(28, PF7);
-impl_cs_loc!(29, PA0);
-impl_cs_loc!(30, PA1);
-impl_cs_loc!(31, PA2);

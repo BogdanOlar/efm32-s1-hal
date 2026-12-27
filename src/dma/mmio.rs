@@ -5,18 +5,24 @@ use crate::dma::descriptor::Descriptor;
 use crate::dma::{CHANNEL_COUNT, ChReqSel, ChannelId, Error};
 use crate::pac::ldma::{Ldma, regs::Ifs};
 
+/// The synchronization trigger with the same number as the channel, as a bit. It's 0 for the channels above 7, since
+/// there are only 8 triggers, for all the channels together.
+fn sync_trigger(id: ChannelId) -> u32 {
+    (1 << id as u8) & 0xFF
+}
+
 /// Disable "Synchronization PRS Set Enable"
 pub(crate) fn ctrl_syncprsseten_clear(id: ChannelId) {
-    dma().ctrl().sc_clear(1 << id as u8);
+    dma().ctrl().sc_clear(sync_trigger(id));
 }
 
 /// Disable "Synchronization PRS Clear Enable"
 pub(crate) fn ctrl_syncprsclren_clear(id: ChannelId) {
-    dma().ctrl().sc_clear((1 << id as u8) << CHANNEL_COUNT);
+    dma().ctrl().sc_clear(sync_trigger(id) << 8);
 }
 
 pub(crate) fn sync_clear(id: ChannelId) {
-    dma().sync().sc_clear(1 << id as u8);
+    dma().sync().sc_clear(sync_trigger(id));
 }
 
 /// Get channel enabled

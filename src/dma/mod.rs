@@ -28,34 +28,66 @@ use crate::{
 };
 use embassy_hal_internal::Peri;
 
-/// Number of DMA channels
-const CHANNEL_COUNT: usize = 1 << 3;
+/// Define the DMA channels of the chip: field of [`Dma`], variant of [`ChannelId`], and number
+macro_rules! define_channels {
+    ($($field:ident: $id:ident = $number:literal,)+) => {
+        /// Number of DMA channels
+        const CHANNEL_COUNT: usize = [$($number),+].len();
 
-/// DMA driver
-///
-/// Exposes the eight DMA channels. Each [`Channel`] holds a copy of the LDMA peripheral
-/// singleton (a zero-sized type created via `steal()`), ensuring the peripheral ownership is
-/// tied to the channel's lifetime.
-#[derive(Debug)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Dma {
-    /// DMA channel 0
-    pub ch0: Channel,
-    /// DMA channel 1
-    pub ch1: Channel,
-    /// DMA channel 2
-    pub ch2: Channel,
-    /// DMA channel 3
-    pub ch3: Channel,
-    /// DMA channel 4
-    pub ch4: Channel,
-    /// DMA channel 5
-    pub ch5: Channel,
-    /// DMA channel 6
-    pub ch6: Channel,
-    /// DMA channel 7
-    pub ch7: Channel,
+        /// DMA driver
+        ///
+        /// Exposes the DMA channels. Each [`Channel`] holds a copy of the LDMA peripheral
+        /// singleton (a zero-sized type created via `steal()`), ensuring the peripheral ownership is
+        /// tied to the channel's lifetime.
+        #[derive(Debug)]
+        #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+        pub struct Dma {
+            $(
+                #[doc = concat!("DMA channel ", $number)]
+                pub $field: Channel,
+            )+
+        }
+
+        impl Dma {
+            /// All the channels
+            ///
+            /// # Safety
+            ///
+            /// The caller must have the LDMA peripheral singleton
+            unsafe fn steal() -> Self {
+                // SAFETY: each channel operates on a distinct LDMA channel register set; the
+                // stolen singletons are disjoint by channel number.
+                Self {
+                    $($field: Channel::new(ChannelId::$id, unsafe { *peripherals::Ldma::steal() }),)+
+                }
+            }
+        }
+
+        /// DMA channel identifier
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        #[repr(u8)]
+        #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+        pub enum ChannelId {
+            $(
+                #[doc = concat!("Channel ", $number)]
+                $id = $number,
+            )+
+        }
+
+        impl ChannelId {
+            /// Get a `ChannelId` from a u8
+            ///
+            /// The caller must make sure the given `val` is valid.
+            pub(crate) fn from_u8_unchecked(val: u8) -> Self {
+                match val {
+                    $($number => Self::$id,)+
+                    _ => unreachable!(),
+                }
+            }
+        }
+    };
 }
+crate::chip::dma_channels!(define_channels);
 
 impl Dma {
     /// Initialize DMA, consuming the LDMA peripheral singleton.
@@ -87,18 +119,8 @@ impl Dma {
         // SAFETY: the `LDMA` interrupt is bound to `InterruptHandler`
         unsafe { interrupt::typelevel::LDMA::enable() };
 
-        // SAFETY: each channel operates on a distinct LDMA channel register set; the
-        // stolen singletons are disjoint by channel number.
-        Self {
-            ch0: Channel::new(ChannelId::Ch0, unsafe { *peripherals::Ldma::steal() }),
-            ch1: Channel::new(ChannelId::Ch1, unsafe { *peripherals::Ldma::steal() }),
-            ch2: Channel::new(ChannelId::Ch2, unsafe { *peripherals::Ldma::steal() }),
-            ch3: Channel::new(ChannelId::Ch3, unsafe { *peripherals::Ldma::steal() }),
-            ch4: Channel::new(ChannelId::Ch4, unsafe { *peripherals::Ldma::steal() }),
-            ch5: Channel::new(ChannelId::Ch5, unsafe { *peripherals::Ldma::steal() }),
-            ch6: Channel::new(ChannelId::Ch6, unsafe { *peripherals::Ldma::steal() }),
-            ch7: Channel::new(ChannelId::Ch7, unsafe { *peripherals::Ldma::steal() }),
-        }
+        // SAFETY: the singleton is consumed here
+        unsafe { Self::steal() }
     }
 }
 
@@ -505,202 +527,37 @@ impl Channel {
     }
 }
 
-/// DMA channel identifier
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[repr(u8)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum ChannelId {
-    /// Channel 0
-    Ch0,
-    /// Channel 1
-    Ch1,
-    /// Channel 2
-    Ch2,
-    /// Channel 3
-    Ch3,
-    /// Channel 4
-    Ch4,
-    /// Channel 5
-    Ch5,
-    /// Channel 6
-    Ch6,
-    /// Channel 7
-    Ch7,
-}
+/// Define the peripheral requests of the chip: variant of [`ChReqSel`], peripheral and signal, and their numbers
+macro_rules! define_requests {
+    ($($name:ident $doc:literal = $source:literal, $signal:literal;)+) => {
+        /// Channel Peripheral Request Select
+        #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+        #[repr(u16)]
+        #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+        pub enum ChReqSel {
+            /// No source selected
+            #[default]
+            None = 0,
+            $(
+                #[doc = $doc]
+                $name = ($source << 4) | $signal,
+            )+
+        }
 
-impl ChannelId {
-    /// Bitmask for the maximum value of a `ChannelId`
-    const MASK_VALUE: u8 = {
-        ::core::assert!(
-            CHANNEL_COUNT.count_ones() == 1,
-            "CHANNEL_COUNT must be a power of `2` otherwise the subtraction below won't work"
-        );
+        impl TryFrom<u16> for ChReqSel {
+            type Error = Error;
 
-        CHANNEL_COUNT as u8 - 1
+            fn try_from(value: u16) -> Result<Self, Self::Error> {
+                match value {
+                    0 => Ok(Self::None),
+                    $(value if value == Self::$name as u16 => Ok(Self::$name),)+
+                    _ => Err(Error::InvalidMMIO),
+                }
+            }
+        }
     };
-
-    /// Get a `ChannelId` from a u8
-    ///
-    /// The caller must make sure the given `val` is valid.
-    pub(crate) fn from_u8_unchecked(val: u8) -> Self {
-        match val & Self::MASK_VALUE {
-            0 => Self::Ch0,
-            1 => Self::Ch1,
-            2 => Self::Ch2,
-            3 => Self::Ch3,
-            4 => Self::Ch4,
-            5 => Self::Ch5,
-            6 => Self::Ch6,
-            7 => Self::Ch7,
-            _ => unreachable!(),
-        }
-    }
 }
-
-/// Channel Peripheral Request Select
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-#[repr(u16)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum ChReqSel {
-    /// No source selected
-    #[default]
-    None = 0,
-    /// Peripheral Reflex System, PRSREQ0
-    PrsReq0 = 0x10,
-    /// Peripheral Reflex System, PRSREQ1
-    PrsReq1 = 0x11,
-    /// Analog to Digital Converter 0, ADC0SINGLE REQ/SREQ
-    Adc0Single = 0x80,
-    /// Analog to Digital Converter 0, ADC0SCAN REQ/SREQ
-    Adc0Scan = 0x81,
-    /// Universal Synchronous/Asynchronous Receiver/Transmitter 0
-    /// USART0RXDATAV REQ/SREQ
-    Usart0RxDataAvl = 0xC0,
-    /// Universal Synchronous/Asynchronous Receiver/Transmitter 0
-    /// USART0TXBL REQ/SREQ
-    Usart0TxBl = 0xC1,
-    /// Universal Synchronous/Asynchronous Receiver/Transmitter 0
-    /// USART0TXEMPTY
-    Usart0TxEmpty = 0xC2,
-    /// Universal Synchronous/Asynchronous Receiver/Transmitter 1
-    /// USART1RXDATAV REQ/SREQ
-    Usart1RxDataAvl = 0xD0,
-    /// Universal Synchronous/Asynchronous Receiver/Transmitter 1
-    /// USART1TXBL REQ/SREQ
-    Usart1TxBl = 0xD1,
-    /// Universal Synchronous/Asynchronous Receiver/Transmitter 1
-    /// USART1TXEMPTY
-    Usart1TxEmpty = 0xD2,
-    /// Universal Synchronous/Asynchronous Receiver/Transmitter 1
-    /// USART1RXDATAVRIGHT REQ/SREQ
-    Usart1RxDataAvlRight = 0xD3,
-    /// Universal Synchronous/Asynchronous Receiver/Transmitter 1
-    /// USART1TXBLRIGHT REQ/SREQ
-    Usart1TxBlRight = 0xD4,
-    /// Low Energy UART 0
-    /// LEUART0RXDATAV
-    LeUart0RxDataAvl = 0x100,
-    /// Low Energy UART 0
-    /// LEUART0TXBL
-    LeUart0TxBl = 0x101,
-    /// Low Energy UART 0
-    /// LEUART0TXEMPTY
-    LeUart0TxEmpty = 0x102,
-    /// I2C 0
-    /// I2C0RXDATAV REQ/SREQ
-    I2C0RxDataAvl = 0x140,
-    /// I2C 0
-    /// I2C0TXBL REQ/SREQ
-    I2C0TxBl = 0x141,
-    /// Timer 0
-    /// TIMER0UFOF
-    Timer0UfOf = 0x180,
-    /// Timer 0
-    /// TIMER0CC0
-    Timer0Cc0 = 0x181,
-    /// Timer 0
-    /// TIMER0CC1
-    Timer0Cc1 = 0x182,
-    /// Timer 0
-    /// TIMER0CC2
-    Timer0Cc2 = 0x183,
-    /// Timer 1
-    /// TIMER1UFOF
-    Timer1UfOf = 0x190,
-    /// Timer 1
-    /// TIMER1CC0
-    Timer1Cc0 = 0x191,
-    /// Timer 1
-    /// TIMER1CC1
-    Timer1Cc1 = 0x192,
-    /// Timer 1
-    /// TIMER1CC2
-    Timer1Cc2 = 0x193,
-    /// Timer 1
-    /// TIMER1CC3
-    Timer1Cc3 = 0x194,
-    /// Memory System Controller
-    /// MSCWDATA
-    MscWData = 0x300,
-    /// Advanced Encryption Standard Accelerator
-    /// CRYPTODATA0WR
-    CryptoData0Wr = 0x310,
-    /// Advanced Encryption Standard Accelerator
-    /// CRYPTODATA0XWR
-    CryptoData0XWr = 0x311,
-    /// Advanced Encryption Standard Accelerator
-    /// CRYPTODATA0RD
-    CryptoData0Rd = 0x312,
-    /// Advanced Encryption Standard Accelerator
-    /// CRYPTODATA1WR
-    CryptoData1Wr = 0x313,
-    /// Advanced Encryption Standard Accelerator
-    /// CRYPTODATA1RD
-    CryptoData1Rd = 0x314,
-}
-
-impl TryFrom<u16> for ChReqSel {
-    type Error = Error;
-
-    fn try_from(value: u16) -> Result<Self, Self::Error> {
-        match value {
-            0 => Ok(Self::None),
-            0x10 => Ok(Self::PrsReq0),
-            0x11 => Ok(Self::PrsReq1),
-            0x80 => Ok(Self::Adc0Single),
-            0x81 => Ok(Self::Adc0Scan),
-            0xC0 => Ok(Self::Usart0RxDataAvl),
-            0xC1 => Ok(Self::Usart0TxBl),
-            0xC2 => Ok(Self::Usart0TxEmpty),
-            0xD0 => Ok(Self::Usart1RxDataAvl),
-            0xD1 => Ok(Self::Usart1TxBl),
-            0xD2 => Ok(Self::Usart1TxEmpty),
-            0xD3 => Ok(Self::Usart1RxDataAvlRight),
-            0xD4 => Ok(Self::Usart1TxBlRight),
-            0x100 => Ok(Self::LeUart0RxDataAvl),
-            0x101 => Ok(Self::LeUart0TxBl),
-            0x102 => Ok(Self::LeUart0TxEmpty),
-            0x140 => Ok(Self::I2C0RxDataAvl),
-            0x141 => Ok(Self::I2C0TxBl),
-            0x180 => Ok(Self::Timer0UfOf),
-            0x181 => Ok(Self::Timer0Cc0),
-            0x182 => Ok(Self::Timer0Cc1),
-            0x183 => Ok(Self::Timer0Cc2),
-            0x190 => Ok(Self::Timer1UfOf),
-            0x191 => Ok(Self::Timer1Cc0),
-            0x192 => Ok(Self::Timer1Cc1),
-            0x193 => Ok(Self::Timer1Cc2),
-            0x194 => Ok(Self::Timer1Cc3),
-            0x300 => Ok(Self::MscWData),
-            0x310 => Ok(Self::CryptoData0Wr),
-            0x311 => Ok(Self::CryptoData0XWr),
-            0x312 => Ok(Self::CryptoData0Rd),
-            0x313 => Ok(Self::CryptoData1Wr),
-            0x314 => Ok(Self::CryptoData1Rd),
-            _ => Err(Error::InvalidMMIO),
-        }
-    }
-}
+crate::chip::dma_requests!(define_requests);
 
 /// DMA Error
 #[derive(Debug, Clone, Copy)]

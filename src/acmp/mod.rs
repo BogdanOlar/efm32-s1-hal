@@ -10,56 +10,59 @@ use crate::{
         regs::Ifs,
         vals::{Csressel, HysteresisHyst, Vasel},
     },
-    peripherals,
 };
 use core::marker::PhantomData;
 use embassy_hal_internal::Peri;
 
-/// Acmp peripheral ID
-#[derive(Clone, Copy)]
-#[repr(u8)]
-enum Id {
-    /// Acmp0 peripheral
-    Acmp0,
-}
-
-impl Id {
-    /// Acmp peripheral count
-    #[cfg(feature = "_efemb")]
-    const COUNT: usize = 1;
-}
-
-trait SealedInstance: embassy_hal_internal::PeripheralType + 'static {
+pub(crate) trait SealedInstance: embassy_hal_internal::PeripheralType + 'static {
     /// PAC register block of this Acmp instance
     const REGS: crate::pac::acmp::Acmp;
-    /// Acmp peripheral ID
-    const ID: Id;
+    /// Number of this Acmp
+    const INDEX: usize;
 
     fn regs(&self) -> crate::pac::acmp::Acmp {
         Self::REGS
-    }
-
-    fn id(&self) -> Id {
-        Self::ID
     }
 }
 
 /// An analog comparator peripheral instance usable by the HAL Acmp driver.
 #[allow(private_bounds)]
 pub trait Instance: SealedInstance {
-    /// Interrupt of this Acmp instance
+    /// Interrupt of this Acmp instance, which it shares with another one
     type Interrupt: interrupt::typelevel::Interrupt;
 }
 
-impl SealedInstance for peripherals::Acmp0 {
-    const REGS: crate::pac::acmp::Acmp = crate::pac::ACMP0;
-    const ID: Id = Id::Acmp0;
-}
-impl Instance for peripherals::Acmp0 {
-    type Interrupt = interrupt::typelevel::ACMP0;
-}
+/// Implement [`Instance`] for the comparators of the chip: singleton, registers, number, and interrupt
+macro_rules! impl_instances {
+    ($($acmp:ident: $regs:ident, $index:literal, $interrupt:ident;)+) => {
+        $(
+            impl $crate::acmp::SealedInstance for $crate::peripherals::$acmp {
+                const REGS: $crate::pac::acmp::Acmp = $crate::pac::$regs;
+                const INDEX: usize = $index;
+            }
+            impl $crate::acmp::Instance for $crate::peripherals::$acmp {
+                type Interrupt = $crate::interrupt::typelevel::$interrupt;
+            }
+        )+
 
-/// Acmp interrupt handler, to be bound to the comparator's interrupt (`ACMP0`) with [`crate::bind_interrupts!`]
+        /// Number of comparators
+        #[cfg(feature = "_efemb")]
+        pub(crate) const ACMP_COUNT: usize = [$($index),+].len();
+    };
+}
+pub(crate) use impl_instances;
+
+/// Acmp interrupt handler, to be bound to the comparator's interrupt with [`crate::bind_interrupts!`]
+///
+/// ACMP0 and ACMP1 share the interrupt `ACMP0`. If both are used, bind both handlers to it:
+///
+/// ```rust,ignore
+/// bind_interrupts!(struct Irqs {
+///     ACMP0 => acmp::InterruptHandler<peripherals::Acmp0>, acmp::InterruptHandler<peripherals::Acmp1>;
+/// });
+/// ```
+///
+/// In the same way, ACMP2 and ACMP3 share the interrupt `ACMP2`.
 ///
 /// It clears the raised flags of the enabled interrupts, and passes them to the task awaiting `Acmp::interrupts`
 /// (with one of the `efemb-timdrv-*` features).
@@ -70,6 +73,12 @@ pub struct InterruptHandler<T: Instance> {
 
 impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandler<T> {
     unsafe fn on_interrupt() {
+        // The interrupt can also come from the other comparator, while this one isn't used. Without a clock, its
+        // registers read as something else.
+        if !crate::pac::CMU.hfperclken0().read().acmp(T::INDEX) {
+            return;
+        }
+
         let regs = T::REGS;
         let flags = Interrupts::new_unchecked(regs.if_().read().0 & regs.ien().read().0);
 
@@ -77,7 +86,7 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
         regs.ifc().write_value(Ifs(flags.into()));
 
         #[cfg(feature = "_efemb")]
-        efemb::on_interrupt(T::ID, flags);
+        efemb::on_interrupt(T::INDEX, flags);
         #[cfg(not(feature = "_efemb"))]
         let _ = flags;
     }
@@ -108,7 +117,7 @@ impl<'d, T: Instance> Acmp<'d, T> {
         // enable clock
         crate::pac::CMU
             .hfperclken0()
-            .modify(|w| w.set_acmp(instance.peri.id() as usize, true));
+            .modify(|w| w.set_acmp(T::INDEX, true));
         instance.disable_interrupts(Interrupts::ALL);
         instance.clear_interrupts(Interrupts::ALL);
 
@@ -281,7 +290,7 @@ impl<'d, T: Instance> Acmp<'d, T> {
     /// Async await for any enabled interrupt(s)
     #[cfg(feature = "_efemb")]
     pub async fn interrupts(&self) -> Interrupts {
-        efemb::InterruptsFuture::new(unsafe { self.peri.clone_unchecked() }).await
+        efemb::InterruptsFuture::<T>::new().await
     }
 }
 

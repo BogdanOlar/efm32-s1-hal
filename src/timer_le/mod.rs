@@ -14,38 +14,19 @@ use crate::{
         CMU,
         letimer::{regs::Ifs, vals},
     },
-    peripherals,
 };
 use core::marker::PhantomData;
 use cortex_m::asm::nop;
 use embassy_hal_internal::Peri;
 
-/// LeTimer peripheral ID
-#[derive(Clone, Copy)]
-#[repr(u8)]
-enum Id {
-    /// Low Energy Timer 0
-    LeTimer0,
-}
-
-impl Id {
-    /// Number of LeTimer peripherals
-    #[cfg(feature = "_efemb")]
-    const COUNT: usize = 1;
-}
-
-trait SealedInstance: embassy_hal_internal::PeripheralType + 'static {
+pub(crate) trait SealedInstance: embassy_hal_internal::PeripheralType + 'static {
     /// PAC register block of this timer instance
     const REGS: crate::pac::letimer::LeTimer;
-    /// Timer peripheral ID
-    const ID: Id;
+    /// Number of this timer
+    const INDEX: usize;
 
     fn regs(&self) -> crate::pac::letimer::LeTimer {
         Self::REGS
-    }
-
-    fn id(&self) -> Id {
-        Self::ID
     }
 }
 
@@ -56,15 +37,28 @@ pub trait Instance: SealedInstance + Send + Sync {
     type Interrupt: interrupt::typelevel::Interrupt;
 }
 
-impl SealedInstance for peripherals::LeTimer0 {
-    const REGS: crate::pac::letimer::LeTimer = crate::pac::LETIMER0;
-    const ID: Id = Id::LeTimer0;
-}
-impl Instance for peripherals::LeTimer0 {
-    type Interrupt = interrupt::typelevel::LETIMER0;
-}
+/// Implement [`Instance`] for the LE timers of the chip: singleton, registers and interrupt, and number
+macro_rules! impl_instances {
+    ($($timer:ident: $regs:ident, $index:literal;)+) => {
+        $(
+            impl $crate::timer_le::SealedInstance for $crate::peripherals::$timer {
+                const REGS: $crate::pac::letimer::LeTimer = $crate::pac::$regs;
+                const INDEX: usize = $index;
+            }
+            impl $crate::timer_le::Instance for $crate::peripherals::$timer {
+                type Interrupt = $crate::interrupt::typelevel::$regs;
+            }
+        )+
 
-/// LeTimer interrupt handler, to be bound to the timer's interrupt (`LETIMER0`) with [`crate::bind_interrupts!`]
+        /// Number of LE timers
+        #[cfg(feature = "_efemb")]
+        pub(crate) const LETIMER_COUNT: usize = [$($index),+].len();
+    };
+}
+pub(crate) use impl_instances;
+
+/// LeTimer interrupt handler, to be bound to the timer's interrupt (`LETIMER0`, etc.) with
+/// [`crate::bind_interrupts!`]
 ///
 /// It clears the raised flags of the enabled interrupts, and passes them to the task awaiting `LeTimer::interrupt`
 /// (with one of the `efemb-timdrv-*` features).
@@ -85,7 +79,7 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
         regs.ifc().write_value(Ifs(flags.into()));
 
         #[cfg(feature = "_efemb")]
-        efemb::on_interrupt(T::ID, flags);
+        efemb::on_interrupt(T::INDEX, flags);
         #[cfg(not(feature = "_efemb"))]
         let _ = flags;
     }
@@ -154,8 +148,7 @@ impl<'d, T: Instance> LeTimer<'d, T> {
     /// Enable the clock of the timer, and stop it, with all the interrupts disabled, and the pins unrouted
     fn reset(&mut self) {
         // Enable LE Timer
-        CMU.lfaclken0()
-            .modify(|w| w.set_letimer(self.peri.id() as usize, true));
+        CMU.lfaclken0().modify(|w| w.set_letimer(T::INDEX, true));
 
         // Sync
         while CMU.syncbusy().read().lfaclken0() {
@@ -311,7 +304,7 @@ impl<'d, T: Instance> LeTimer<'d, T> {
     /// Only interrupts enabled with [`LeTimer::enable_interrupts`] (or [`Config::interrupts`]) will be returned.
     #[cfg(feature = "_efemb")]
     pub async fn interrupt(&self) -> Interrupts {
-        efemb::InterruptsFuture::new(unsafe { self.peri.clone_unchecked() }).await
+        efemb::InterruptsFuture::<T>::new().await
     }
 
     /// Write `CMD` register,
@@ -484,80 +477,3 @@ pub trait OutPin<T: Instance, const CN: u8>: Pin {
     /// Value to be written to LETIMERn_ROUTELOC0 register for the Pin implementing this trait
     fn loc(&self) -> u8;
 }
-
-/// Implement [`OutPin`] for a pin, at a location of an output of LETIMER0
-macro_rules! impl_le_timer_channel_loc {
-    ($channel:literal, $loc:literal, $pin:ident) => {
-        impl OutPin<peripherals::LeTimer0, $channel> for peripherals::$pin {
-            fn loc(&self) -> u8 {
-                $loc
-            }
-        }
-    };
-}
-
-impl_le_timer_channel_loc!(0, 0, PA0);
-impl_le_timer_channel_loc!(0, 1, PA1);
-impl_le_timer_channel_loc!(0, 2, PA2);
-impl_le_timer_channel_loc!(0, 3, PA3);
-impl_le_timer_channel_loc!(0, 4, PA4);
-impl_le_timer_channel_loc!(0, 5, PA5);
-impl_le_timer_channel_loc!(0, 6, PB11);
-impl_le_timer_channel_loc!(0, 7, PB12);
-impl_le_timer_channel_loc!(0, 8, PB13);
-impl_le_timer_channel_loc!(0, 9, PB14);
-impl_le_timer_channel_loc!(0, 10, PB15);
-impl_le_timer_channel_loc!(0, 11, PC6);
-impl_le_timer_channel_loc!(0, 12, PC7);
-impl_le_timer_channel_loc!(0, 13, PC8);
-impl_le_timer_channel_loc!(0, 14, PC9);
-impl_le_timer_channel_loc!(0, 15, PC10);
-impl_le_timer_channel_loc!(0, 16, PC11);
-impl_le_timer_channel_loc!(0, 17, PD9);
-impl_le_timer_channel_loc!(0, 18, PD10);
-impl_le_timer_channel_loc!(0, 19, PD11);
-impl_le_timer_channel_loc!(0, 20, PD12);
-impl_le_timer_channel_loc!(0, 21, PD13);
-impl_le_timer_channel_loc!(0, 22, PD14);
-impl_le_timer_channel_loc!(0, 23, PD15);
-impl_le_timer_channel_loc!(0, 24, PF0);
-impl_le_timer_channel_loc!(0, 25, PF1);
-impl_le_timer_channel_loc!(0, 26, PF2);
-impl_le_timer_channel_loc!(0, 27, PF3);
-impl_le_timer_channel_loc!(0, 28, PF4);
-impl_le_timer_channel_loc!(0, 29, PF5);
-impl_le_timer_channel_loc!(0, 30, PF6);
-impl_le_timer_channel_loc!(0, 31, PF7);
-
-impl_le_timer_channel_loc!(1, 0, PA1);
-impl_le_timer_channel_loc!(1, 1, PA2);
-impl_le_timer_channel_loc!(1, 2, PA3);
-impl_le_timer_channel_loc!(1, 3, PA4);
-impl_le_timer_channel_loc!(1, 4, PA5);
-impl_le_timer_channel_loc!(1, 5, PB11);
-impl_le_timer_channel_loc!(1, 6, PB12);
-impl_le_timer_channel_loc!(1, 7, PB13);
-impl_le_timer_channel_loc!(1, 8, PB14);
-impl_le_timer_channel_loc!(1, 9, PB15);
-impl_le_timer_channel_loc!(1, 10, PC6);
-impl_le_timer_channel_loc!(1, 11, PC7);
-impl_le_timer_channel_loc!(1, 12, PC8);
-impl_le_timer_channel_loc!(1, 13, PC9);
-impl_le_timer_channel_loc!(1, 14, PC10);
-impl_le_timer_channel_loc!(1, 15, PC11);
-impl_le_timer_channel_loc!(1, 16, PD9);
-impl_le_timer_channel_loc!(1, 17, PD10);
-impl_le_timer_channel_loc!(1, 18, PD11);
-impl_le_timer_channel_loc!(1, 19, PD12);
-impl_le_timer_channel_loc!(1, 20, PD13);
-impl_le_timer_channel_loc!(1, 21, PD14);
-impl_le_timer_channel_loc!(1, 22, PD15);
-impl_le_timer_channel_loc!(1, 23, PF0);
-impl_le_timer_channel_loc!(1, 24, PF1);
-impl_le_timer_channel_loc!(1, 25, PF2);
-impl_le_timer_channel_loc!(1, 26, PF3);
-impl_le_timer_channel_loc!(1, 27, PF4);
-impl_le_timer_channel_loc!(1, 28, PF5);
-impl_le_timer_channel_loc!(1, 29, PF6);
-impl_le_timer_channel_loc!(1, 30, PF7);
-impl_le_timer_channel_loc!(1, 31, PA0);

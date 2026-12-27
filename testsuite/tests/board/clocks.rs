@@ -20,11 +20,15 @@ mod tests {
             ClockConfig, Clocks, Cmu, HfClockPrescaler, HfClockSource, HfPerClockPrescaler,
             LfBClockSource, LfClockSource,
         },
+        pac,
         rtcc::{self, RtTimer},
         timer::{Config, Prescaler, Timer},
         Peripherals,
     };
-    use testsuite::board::{HFXO, LFXO};
+    use testsuite::{
+        board::{HFXO, HFXO_WAIT_STATES, LFXO},
+        chip::HFRCO_WAIT_STATES,
+    };
 
     /// Tolerance of the frequencies derived from a crystal, in parts per million (includes the measurement error)
     const XO_PPM: u32 = 2_000;
@@ -92,29 +96,33 @@ mod tests {
         assert_eq!(clocks.hf_core_clk(), HFXO);
         check_hf("after init", &mut p, &clocks, XO_PPM);
 
-        for (name, src, presc, ppm) in [
+        for (name, src, presc, wait_states, ppm) in [
             (
                 "HFXO / 2",
                 HfClockSource::HfXO(HFXO),
                 HfClockPrescaler::Div2,
+                HFXO_WAIT_STATES,
                 XO_PPM,
             ),
             (
                 "HFRCO",
                 HfClockSource::HfRco,
                 HfClockPrescaler::Div1,
+                HFRCO_WAIT_STATES,
                 HFRCO_PPM,
             ),
             (
                 "HFRCO / 5",
                 HfClockSource::HfRco,
                 HfClockPrescaler::Div5,
+                HFRCO_WAIT_STATES,
                 HFRCO_PPM,
             ),
             (
                 "HFXO",
                 HfClockSource::HfXO(HFXO),
                 HfClockPrescaler::Div1,
+                HFXO_WAIT_STATES,
                 XO_PPM,
             ),
         ] {
@@ -122,6 +130,7 @@ mod tests {
                 .with_hf_clk(src, presc)
                 .freeze();
             check_hf(name, &mut p, &clocks, ppm);
+            assert!(pac::MSC.readctrl().read().mode() == wait_states);
             // The snapshot of a new driver is the same
             let again = Cmu::new(unsafe { p.Cmu.clone_unchecked() }).freeze();
             assert_eq!(again.hf_core_clk(), clocks.hf_core_clk());

@@ -1,42 +1,46 @@
 //! Async timer
 
-use crate::timer::{Id, Instance, Interrupts};
-use core::sync::atomic::AtomicU32;
-use embassy_hal_internal::Peri;
+use crate::{
+    chip::TIMER_COUNT,
+    timer::{Instance, Interrupts},
+};
+use core::{marker::PhantomData, sync::atomic::AtomicU32};
 
-static TIMER_WAKERS: [embassy_sync::waitqueue::AtomicWaker; Id::COUNT] =
+static TIMER_WAKERS: [embassy_sync::waitqueue::AtomicWaker; TIMER_COUNT] =
     [const { embassy_sync::waitqueue::AtomicWaker::new() }; _];
-static TIMER_RAW_FLAGS: [AtomicU32; Id::COUNT] = [const { AtomicU32::new(0) }; _];
+static TIMER_RAW_FLAGS: [AtomicU32; TIMER_COUNT] = [const { AtomicU32::new(0) }; _];
 
 /// Called by the timer interrupt handler with the (cleared) flags of the enabled interrupts
-pub(super) fn on_interrupt(id: Id, flags: Interrupts) {
+pub(super) fn on_interrupt(index: usize, flags: Interrupts) {
     // Accumulate flags until the future consumes them, so none are lost if several IRQs fire before it is polled
-    TIMER_RAW_FLAGS[id as usize].fetch_or(flags.into(), core::sync::atomic::Ordering::SeqCst);
+    TIMER_RAW_FLAGS[index].fetch_or(flags.into(), core::sync::atomic::Ordering::SeqCst);
 
-    TIMER_WAKERS[id as usize].wake();
+    TIMER_WAKERS[index].wake();
 }
 
-pub(super) struct InterruptsFuture<'d, T: Instance> {
-    peri: Peri<'d, T>,
+/// Resolves to the flags of the interrupts which were raised since the last time. The driver of `T` must be borrowed.
+pub(super) struct InterruptsFuture<T: Instance> {
+    _phantom: PhantomData<T>,
 }
 
-impl<'d, T: Instance> InterruptsFuture<'d, T> {
-    pub(super) fn new(peri: Peri<'d, T>) -> Self {
-        Self { peri }
+impl<T: Instance> InterruptsFuture<T> {
+    pub(super) fn new() -> Self {
+        Self {
+            _phantom: PhantomData,
+        }
     }
 }
 
-impl<'d, T: Instance> core::future::Future for InterruptsFuture<'d, T> {
+impl<T: Instance> core::future::Future for InterruptsFuture<T> {
     type Output = Interrupts;
 
     fn poll(
         self: core::pin::Pin<&mut Self>,
         cx: &mut core::task::Context<'_>,
     ) -> core::task::Poll<Self::Output> {
-        TIMER_WAKERS[self.peri.id() as usize].register(cx.waker());
+        TIMER_WAKERS[T::INDEX].register(cx.waker());
 
-        let raw_flags =
-            TIMER_RAW_FLAGS[self.peri.id() as usize].swap(0, core::sync::atomic::Ordering::SeqCst);
+        let raw_flags = TIMER_RAW_FLAGS[T::INDEX].swap(0, core::sync::atomic::Ordering::SeqCst);
 
         if raw_flags != 0 {
             core::task::Poll::Ready(Interrupts::new_unchecked(raw_flags))

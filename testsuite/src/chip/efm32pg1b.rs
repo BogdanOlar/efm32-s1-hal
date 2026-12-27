@@ -3,7 +3,10 @@
 //! `PD10` and `PD11` must be left unconnected. The other pins below are only used by the SPI tests, which drive the CLK
 //! and TX pins.
 
-use efm32_s1_hal::{pac, peripherals};
+use efm32_s1_hal::{
+    pac::{self, msc::vals::Mode},
+    peripherals,
+};
 
 /// A peripheral or a pin, by its name in the tests: `peri!(p, SPI0_CLK)` is `p.PC8`
 #[rustfmt::skip]
@@ -50,6 +53,8 @@ pub const TIMER_3CH_REGS: pac::timer::Timer = pac::TIMER0;
 
 /// Frequency of the internal high frequency oscillator after reset
 pub const HFRCO: u32 = 19_000_000;
+/// Wait states of the flash at this frequency
+pub const HFRCO_WAIT_STATES: Mode = Mode::Ws0;
 
 /// An address without memory: an access from the DMA is a bus error
 pub const UNMAPPED: usize = 0x7000_0000;
