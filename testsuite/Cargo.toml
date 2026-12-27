@@ -81,3 +81,8 @@ harness = false
 [[test]]
 name = "clocks"
 harness = false
+
+[[test]]
+name = "time_driver"
+harness = false
+required-features = ["efemb"]

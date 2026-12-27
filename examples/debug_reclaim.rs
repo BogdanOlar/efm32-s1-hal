@@ -41,7 +41,7 @@ static COUNTER: AtomicU32 = AtomicU32::new(0);
 
 #[entry]
 fn main() -> ! {
-    let p = efm32_hal::init();
+    let p = efm32_hal::init(Default::default());
     STAGE.store(STAGE_START, Ordering::SeqCst);
 
     let mut led0 = Output::new(p.PF4, Level::Low, Drive::Primary);

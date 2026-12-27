@@ -64,7 +64,7 @@ fn on_button(exti: ExtiId) {
 fn main() -> ! {
     let _core_p = cortex_m::Peripherals::take().unwrap();
     // Also starts the embassy time driver (for defmt timestamps)
-    let p = efm32_hal::init();
+    let p = efm32_hal::init(Default::default());
 
     let mut gpio = Gpio::new(p.Gpio);
 

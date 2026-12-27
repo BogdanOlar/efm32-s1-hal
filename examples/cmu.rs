@@ -19,7 +19,7 @@ use defmt_rtt as _;
 fn main() -> ! {
     let _core_p = cortex_m::Peripherals::take().unwrap();
 
-    let p = efm32_hal::init();
+    let p = efm32_hal::init(Default::default());
 
     let selected_hf_clk = pac::CMU.hfclkstatus().read().selected();
     defmt::println!("{}", selected_hf_clk);

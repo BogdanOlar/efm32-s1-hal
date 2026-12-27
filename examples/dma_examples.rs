@@ -26,7 +26,7 @@ efm32_hal::bind_interrupts!(struct Irqs {
 #[entry]
 fn main() -> ! {
     // Also starts the embassy time driver (for defmt timestamps)
-    let p = efm32_hal::init();
+    let p = efm32_hal::init(Default::default());
 
     let dma = Dma::init(p.Ldma, Irqs);
 

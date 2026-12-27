@@ -98,7 +98,9 @@ mod tests {
 
     #[init]
     fn init() -> Peripherals {
-        efm32_hal::init()
+        efm32_hal::init(efm32_hal::Config {
+            clocks: efm32_hal::cmu::ClockConfig::hfxo(40_000_000),
+        })
     }
 
     #[test]
@@ -170,10 +172,15 @@ mod tests {
                 (ExtiEdge::Rising, 0, 1),
                 (ExtiEdge::Both, 1, 1),
             ] {
-                exti.set_edge(edge);
-                exti.clear();
-                exti.enable();
                 let start = count(id);
+                // Selecting the edge must not raise the flag, whether the interrupt is enabled or not
+                exti.set_edge(edge);
+                settle();
+                assert!(!exti.is_pending());
+                exti.enable();
+                exti.set_edge(edge);
+                settle();
+                assert_eq!(count(id), start);
 
                 pull_pin(pin, Level::Low);
                 assert!(exti.is_low());
@@ -199,7 +206,6 @@ mod tests {
         let mut exti = ExtiInput::new(p.PD10, p.Exti10, Pull::Up, Irqs);
         settle();
         exti.set_edge(ExtiEdge::Falling);
-        exti.clear();
         assert!(!exti.is_pending());
 
         pull_pin(10, Level::Low);

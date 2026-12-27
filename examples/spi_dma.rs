@@ -27,7 +27,7 @@ efm32_hal::bind_interrupts!(struct Irqs {
 #[entry]
 fn main() -> ! {
     // transfer_u8_dma_long_symmetric(efm32_init());
-    transfer_u8_dma_short_asymmetric_rx_longer(efm32_hal::init());
+    transfer_u8_dma_short_asymmetric_rx_longer(efm32_hal::init(Default::default()));
     loop {}
 }
 

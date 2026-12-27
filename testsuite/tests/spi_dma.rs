@@ -50,7 +50,9 @@ mod tests {
 
     #[init]
     fn init() -> (Spi<'static, Usart0>, Spi<'static, Usart1>, Crc<u32>) {
-        let p = efm32_hal::init();
+        let p = efm32_hal::init(efm32_hal::Config {
+            clocks: efm32_hal::cmu::ClockConfig::hfxo(40_000_000),
+        });
         let crc = CrcDriver::new(p.Gpcrc).into_algo_32(&CRC_32_CKSUM);
         let dma = Dma::init(p.Ldma, crate::Irqs);
         let spi0 = efm32_hal::usart::spi::dma::Spi::new(

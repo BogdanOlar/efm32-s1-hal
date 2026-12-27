@@ -11,7 +11,9 @@ mod tests {
 
     #[init]
     fn init() -> CrcDriver {
-        let p = efm32_hal::init();
+        let p = efm32_hal::init(efm32_hal::Config {
+            clocks: efm32_hal::cmu::ClockConfig::hfxo(40_000_000),
+        });
         CrcDriver::new(p.Gpcrc)
     }
 

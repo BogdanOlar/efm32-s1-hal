@@ -530,7 +530,9 @@ mod tests {
 
     #[init]
     fn init() -> (Crc<u32>, Dma) {
-        let p = efm32_hal::init();
+        let p = efm32_hal::init(efm32_hal::Config {
+            clocks: efm32_hal::cmu::ClockConfig::hfxo(40_000_000),
+        });
         let crc = CrcDriver::new(p.Gpcrc).into_algo_32(&CRC_32_CKSUM);
         let dma = Dma::init(p.Ldma, crate::Irqs);
         (crc, dma)

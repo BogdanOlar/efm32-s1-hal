@@ -257,45 +257,81 @@ macro_rules! bind_interrupts {
     }
 }
 
-/// Initialize the HAL and return the (HAL) peripheral singletons.
+/// HAL configuration, see [`init`]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Config {
+    /// Clock tree configuration
+    pub clocks: cmu::ClockConfig,
+}
+
+/// Initialize the HAL with the given configuration, and return the (HAL) peripheral singletons.
 ///
-/// If embassy support feature is enabled, the embassy time driver will also be initialized.
+/// ```rust,ignore
+/// // Default clocks: 19 MHz from the internal HFRCO
+/// let p = efm32_hal::init(Default::default());
 ///
-/// This may be called only once; a second call panics.
-pub fn init() -> Peripherals {
+/// // 40 MHz crystal
+/// let p = efm32_hal::init(efm32_hal::Config {
+///     clocks: ClockConfig::hfxo(40_000_000),
+/// });
+/// ```
+///
+/// If embassy support feature is enabled, the embassy time driver will also be initialized. Its low frequency clock
+/// (`lfa` for the `efemb-timdrv-letim0-*` features, `lfe` for the `efemb-timdrv-rtcc-*` features) doesn't have to be
+/// configured: it defaults to the internal oscillator which matches the tick rate. A 32.768 kHz crystal can be selected
+/// for a more accurate time.
+///
+/// # Panics
+///
+/// This may be called only once; a second call panics. It also panics if the frequency of the clock configured for the
+/// embassy time driver is not equal to the tick rate.
+pub fn init(config: Config) -> Peripherals {
     // Return the HAL peripherals
     let peripherals = Peripherals::take();
 
     gpio::init();
 
-    // FIXME: configure the clocks according to the caller's given config
-    let cmu = crate::cmu::Cmu::new(unsafe { peripherals.Cmu.clone_unchecked() }).with_hf_clk(
-        crate::cmu::HfClockSource::HfXO(40_000_000),
-        crate::cmu::HfClockPrescaler::Div1,
-    );
+    #[cfg_attr(not(feature = "_timdrv"), allow(unused_mut))]
+    let mut clocks = config.clocks;
+    #[cfg(feature = "_timdrv-letim0")]
+    {
+        clocks.lfa = Some(time_driver_clock(clocks.lfa));
+    }
+    #[cfg(feature = "_timdrv-rtcc")]
+    {
+        clocks.lfe = Some(time_driver_clock(clocks.lfe));
+    }
+
+    cmu::Cmu::new(unsafe { peripherals.Cmu.clone_unchecked() })
+        .with_config(&clocks)
+        .freeze();
 
     // If embassy feature is enabled, initialize the timer driver for it
-
-    // LeTimer0
-    #[cfg(feature = "efemb-timdrv-letim0-hz-32_768")]
-    let cmu = cmu.with_lfa_clk(crate::cmu::LfClockSource::LfRco);
-    #[cfg(feature = "efemb-timdrv-letim0-hz-1_000")]
-    let cmu = cmu.with_lfa_clk(crate::cmu::LfClockSource::UlfRco);
     #[cfg(feature = "_timdrv-letim0")]
     timer_le::efemb::time_driver::Ticker::<peripherals::LeTimer0>::init();
-
-    // Rtcc
-    #[cfg(feature = "efemb-timdrv-rtcc-hz-32_768")]
-    let cmu = cmu.with_lfe_clk(crate::cmu::LfClockSource::LfRco);
-    #[cfg(feature = "efemb-timdrv-rtcc-hz-1_000")]
-    let cmu = cmu.with_lfe_clk(crate::cmu::LfClockSource::UlfRco);
     #[cfg(feature = "_timdrv-rtcc")]
     rtcc::efemb::time_driver::Ticker::init();
 
-    // Pacify clippy
-    let _ = cmu.freeze();
-
     peripherals
+}
+
+/// Clock source of the embassy time driver: the `configured` one, or else the internal oscillator matching the tick rate
+#[cfg(feature = "_timdrv")]
+fn time_driver_clock(configured: Option<cmu::LfClockSource>) -> cmu::LfClockSource {
+    use cmu::LfClockSource;
+    use embassy_time_driver::TICK_HZ;
+
+    let source = configured.unwrap_or(if TICK_HZ == LfClockSource::UlfRco.frequency() as u64 {
+        LfClockSource::UlfRco
+    } else {
+        LfClockSource::LfRco
+    });
+    assert!(
+        source.frequency() as u64 == TICK_HZ,
+        "The clock of the embassy time driver doesn't match its tick rate"
+    );
+    source
 }
 
 // Compile-time error unless exactly one embassy time driver is selected
@@ -313,7 +349,7 @@ const _: () = {
 /// Convenience module which exports the most used types for each module
 pub mod prelude {
     pub use crate::{
-        cmu::{Cmu, HfClockPrescaler, HfClockSource, LfClockSource},
+        cmu::{ClockConfig, Cmu, HfClockPrescaler, HfClockSource, LfClockSource},
         gpio::{
             DataInCtrl, Drive, DriveStrength, Flex, Gpio, GpioError, Input, Level, Output,
             OutputOpenDrain, Pull,

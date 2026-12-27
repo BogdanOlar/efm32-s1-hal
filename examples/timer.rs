@@ -30,7 +30,7 @@ fn main() -> ! {
     let _core_p = cortex_m::Peripherals::take().unwrap();
     // `efm32_init` returns the peripheral singletons once; each `p.XXX` is moved into its driver,
     // so a second driver on the same instance would not compile.
-    let p = efm32_hal::init();
+    let p = efm32_hal::init(Default::default());
     let clocks = Cmu::new(p.Cmu).freeze();
     let mut pin_delay = Output::new(p.PD14, Level::Low, Drive::Primary);
     let mut timer = Timer::new(

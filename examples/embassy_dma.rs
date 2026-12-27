@@ -15,7 +15,7 @@ efm32_hal::bind_interrupts!(struct Irqs {
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
-    let p = efm32_hal::init();
+    let p = efm32_hal::init(Default::default());
 
     // Initialize GPIO
     let dma = Dma::init(p.Ldma, Irqs);

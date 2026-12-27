@@ -86,7 +86,9 @@ mod tests {
     fn init() -> (Spi<'static, Usart0>, Crc<u32>) {
         // Also configures the LFA clock (LFRCO, matching the `efemb-timdrv-letim0-hz-32_768` feature) and starts the
         // embassy time driver
-        let p = efm32_hal::init();
+        let p = efm32_hal::init(efm32_hal::Config {
+            clocks: efm32_hal::cmu::ClockConfig::hfxo(40_000_000),
+        });
 
         let crc = CrcDriver::new(p.Gpcrc).into_algo_32(&CRC_32_CKSUM);
         let dma = Dma::init(p.Ldma, crate::Irqs);

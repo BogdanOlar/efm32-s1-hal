@@ -18,7 +18,7 @@ use defmt_rtt as _;
 fn main() -> ! {
     let _core_p = cortex_m::Peripherals::take().unwrap();
 
-    let p = efm32_hal::init();
+    let p = efm32_hal::init(Default::default());
 
     // CLK: PC8, TX: PC6, RX: PC7
     let mut spi = SpiBlocking::new(

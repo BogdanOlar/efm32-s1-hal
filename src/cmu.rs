@@ -29,6 +29,65 @@ static HFXO_FREQUENCY: AtomicU32 = AtomicU32::new(40_000_000);
 /// Frequency of the LFXO in Hz, as declared when it was last selected as a clock source
 static LFXO_FREQUENCY: AtomicU32 = AtomicU32::new(32_768);
 
+/// Clock tree configuration, applied by [`crate::init`] (see [`crate::Config`]) or [`Cmu::with_config`]
+///
+/// The default is the clock tree after reset: the HFRCO at 19 MHz, without prescalers. It needs no crystals, so it works
+/// on every board.
+///
+/// ```rust,ignore
+/// // 40 MHz crystal, and a 32.768 kHz crystal for the low energy timer
+/// let clocks = ClockConfig {
+///     lfa: Some(LfClockSource::LfXO(32_768)),
+///     ..ClockConfig::hfxo(40_000_000)
+/// };
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct ClockConfig {
+    /// High frequency clock source
+    ///
+    /// Selecting a crystal oscillator which isn't fitted on the board hangs, waiting for the oscillator to start.
+    pub hf: HfClockSource,
+    /// Prescaler of the high frequency clock (`HFCLK`)
+    pub hf_prescaler: HfClockPrescaler,
+    /// Prescaler of the high frequency peripheral clock (`HFPERCLK`)
+    pub hf_per_prescaler: HfPerClockPrescaler,
+    /// Low frequency A clock source (LETIMER), or `None` to leave it as it is (disabled after reset)
+    pub lfa: Option<LfClockSource>,
+    /// Low frequency B clock source (LEUART), or `None` to leave it as it is (disabled after reset)
+    pub lfb: Option<LfBClockSource>,
+    /// Low frequency E clock source (RTCC), or `None` to leave it as it is (disabled after reset)
+    pub lfe: Option<LfClockSource>,
+}
+
+impl ClockConfig {
+    /// Run from the HFRCO at 19 MHz, as after reset
+    pub const fn hfrco() -> Self {
+        Self {
+            hf: HfClockSource::HfRco,
+            hf_prescaler: HfClockPrescaler::Div1,
+            hf_per_prescaler: HfPerClockPrescaler::MIN,
+            lfa: None,
+            lfb: None,
+            lfe: None,
+        }
+    }
+
+    /// Run from the board's high frequency crystal, of the given frequency in Hz
+    pub const fn hfxo(freq: u32) -> Self {
+        Self {
+            hf: HfClockSource::HfXO(freq),
+            ..Self::hfrco()
+        }
+    }
+}
+
+impl Default for ClockConfig {
+    fn default() -> Self {
+        Self::hfrco()
+    }
+}
+
 /// CMU driver
 ///
 /// Created from the CMU peripheral singleton obtained from [`crate::init`]. The builder
@@ -69,6 +128,23 @@ impl Cmu {
             cryo_clk: self.clocks.cryo_clk,
             ..Clocks::from_registers()
         };
+    }
+
+    /// Configure the clock tree
+    pub fn with_config(self, config: &ClockConfig) -> Self {
+        let mut cmu = self
+            .with_hf_clk(config.hf, config.hf_prescaler)
+            .with_hf_per_clk(config.hf_per_prescaler);
+        if let Some(lfa) = config.lfa {
+            cmu = cmu.with_lfa_clk(lfa);
+        }
+        if let Some(lfb) = config.lfb {
+            cmu = cmu.with_lfb_clk(lfb);
+        }
+        if let Some(lfe) = config.lfe {
+            cmu = cmu.with_lfe_clk(lfe);
+        }
+        cmu
     }
 
     /// Configure the High Frequency clock source and prescaler.
@@ -624,6 +700,17 @@ pub enum LfClockSource {
 
     /// Ultra Low Frequency Rco
     UlfRco,
+}
+
+impl LfClockSource {
+    /// Frequency of the clock source, in Hz
+    pub const fn frequency(&self) -> u32 {
+        match self {
+            Self::LfXO(freq) => *freq,
+            Self::LfRco => DEFAULT_LF_RCO_FREQUENCY,
+            Self::UlfRco => DEFAULT_ULF_RCO_FREQUENCY,
+        }
+    }
 }
 
 /// High and Low Frequency clock sources for LFBCLK only

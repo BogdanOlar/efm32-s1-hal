@@ -11,7 +11,7 @@ use panic_probe as _;
 #[entry]
 fn main() -> ! {
     let _core_p = cortex_m::Peripherals::take().unwrap();
-    let p = efm32_hal::init();
+    let p = efm32_hal::init(Default::default());
 
     let mut gpio = Gpio::new(p.Gpio);
 

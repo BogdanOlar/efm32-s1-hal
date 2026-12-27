@@ -11,7 +11,7 @@ const TASK_COUNT: usize = 10;
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     // Also configures the LF clock, and starts the embassy time driver
-    let p = efm32_hal::init();
+    let p = efm32_hal::init(Default::default());
     let _clocks = Cmu::new(p.Cmu)
         // Prescaling the HF clock to the lowest frequency possible, to stress test the scheduler algorithm
         // .with_hf_clk(HfClockSource::HfRco, HfClockPrescaler::Div32)

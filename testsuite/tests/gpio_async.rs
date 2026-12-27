@@ -63,7 +63,9 @@ mod tests {
 
     #[init]
     fn init() -> Peripherals {
-        efm32_hal::init()
+        efm32_hal::init(efm32_hal::Config {
+            clocks: efm32_hal::cmu::ClockConfig::hfxo(40_000_000),
+        })
     }
 
     /// Press and release sequence, as with an active low button

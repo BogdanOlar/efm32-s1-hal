@@ -47,7 +47,9 @@ mod tests {
 
     #[init]
     fn init() -> (SpiBlocking<'static, Usart0>, Crc<u32>, Dma) {
-        let p = efm32_hal::init();
+        let p = efm32_hal::init(efm32_hal::Config {
+            clocks: efm32_hal::cmu::ClockConfig::hfxo(40_000_000),
+        });
         let crc = CrcDriver::new(p.Gpcrc).into_algo_32(&CRC_32_CKSUM);
         let spi = SpiBlocking::new(
             SpiParts::new(
@@ -111,7 +113,7 @@ mod tests {
         assert!(test_res.is_ok());
 
         // Reconfigure at runtime: change the SPI mode and baudrate divider, keep loopback enabled.
-        // Divider N=8 -> fHFPERCLK/(2*9) = 1.0555 MHz with the default 19 MHz HFRCO.
+        // Divider N=8 -> fHFPERCLK/(2*9) = 2.222 MHz with the 40 MHz HFXO.
         let new_cfg = Config::new(MODE_0, 8).with_loopback(true);
         spi.set_config(&new_cfg);
 

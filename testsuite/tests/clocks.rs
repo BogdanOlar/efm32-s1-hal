@@ -21,8 +21,8 @@ mod tests {
     use defmt_rtt as _;
     use efm32_hal::{
         cmu::{
-            Clocks, Cmu, DbgClockSource, HfClockPrescaler, HfClockSource, HfPerClockPrescaler,
-            LfBClockSource, LfClockSource,
+            ClockConfig, Clocks, Cmu, DbgClockSource, HfClockPrescaler, HfClockSource,
+            HfPerClockPrescaler, LfBClockSource, LfClockSource,
         },
         pac::timer::vals::CtrlMode,
         rtcc::{self, RtTimer},
@@ -31,6 +31,7 @@ mod tests {
     };
     use embedded_hal::delay::DelayNs;
 
+    /// Frequency selected by `init()` in the test setup
     const HFXO: u32 = 40_000_000;
     const LFXO: u32 = 32_768;
     /// Tolerance of the frequencies derived from a crystal, in parts per million (includes the measurement error)
@@ -45,7 +46,9 @@ mod tests {
         let mut core = unsafe { cortex_m::Peripherals::steal() };
         core.DCB.enable_trace();
         core.DWT.enable_cycle_counter();
-        efm32_hal::init()
+        efm32_hal::init(efm32_hal::Config {
+            clocks: efm32_hal::cmu::ClockConfig::hfxo(40_000_000),
+        })
     }
 
     fn assert_near(name: &str, measured: u32, expected: u32, ppm: u32) {
@@ -94,7 +97,7 @@ mod tests {
     #[test]
     #[timeout(10)]
     fn hf_clocks(mut p: Peripherals) {
-        // `init()` selects the HFXO, which a new `Cmu` must pick up
+        // `init()` is configured to select the HFXO, which a new `Cmu` must pick up
         let clocks = Cmu::new(unsafe { p.Cmu.clone_unchecked() })
             .with_lfe_clk(LfClockSource::LfXO(LFXO))
             .freeze();
@@ -142,6 +145,32 @@ mod tests {
             .freeze();
         assert_eq!(clocks.hf_per_clk(), HFXO / 4);
         check_hf("HFPERCLK / 4", &mut p, &clocks, XO_PPM);
+    }
+
+    /// The default configuration is the state after reset, and replaces the clocks selected by `init()`
+    #[test]
+    #[timeout(5)]
+    fn config(p: Peripherals) {
+        let cmu = || Cmu::new(unsafe { p.Cmu.clone_unchecked() });
+
+        let clocks = cmu().with_config(&ClockConfig::default()).freeze();
+        assert_eq!(clocks.hf_core_clk(), 19_000_000);
+        assert_eq!(clocks.hf_per_clk(), 19_000_000);
+        assert_eq!(clocks.lfb_clk(), None);
+
+        let clocks = cmu()
+            .with_config(&ClockConfig {
+                hf_prescaler: HfClockPrescaler::Div2,
+                hf_per_prescaler: unwrap!(HfPerClockPrescaler::try_from_divider(5).ok()),
+                lfb: Some(LfBClockSource::HfClkLe(true)),
+                lfe: Some(LfClockSource::LfXO(LFXO)),
+                ..ClockConfig::hfxo(HFXO)
+            })
+            .freeze();
+        assert_eq!(clocks.hf_core_clk(), HFXO / 2);
+        assert_eq!(clocks.hf_per_clk(), HFXO / 10);
+        assert_eq!(clocks.lfb_clk(), Some(HFXO / 8));
+        assert_eq!(clocks.lfe_clk(), Some(LFXO));
     }
 
     /// Selecting the debug clock doesn't change the other clocks

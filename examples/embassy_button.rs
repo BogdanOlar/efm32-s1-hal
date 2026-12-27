@@ -21,7 +21,7 @@ bind_interrupts!(struct Irqs {
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
     // Also initializes the embassy time driver, which provides the logging timestamps
-    let p = efm32_hal::init();
+    let p = efm32_hal::init(Default::default());
 
     // ---- Button 0 ----
     let led0 = Output::new(p.PF4, Level::Low, Drive::Primary);

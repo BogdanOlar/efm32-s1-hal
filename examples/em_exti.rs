@@ -39,7 +39,7 @@ bind_interrupts!(struct Irqs {
 #[entry]
 fn main() -> ! {
     let mut core_p = cortex_m::Peripherals::take().unwrap();
-    let p = efm32_hal::init();
+    let p = efm32_hal::init(Default::default());
 
     let mut gpio = Gpio::new(p.Gpio);
 
