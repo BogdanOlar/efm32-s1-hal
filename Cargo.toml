@@ -23,8 +23,8 @@ members = ["testsuite"]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("rt"))'] }
 
 [dependencies]
-# efm32-pac = { version = "0.4.4", features = ["critical-section", "rt", "atomics", "defmt"] }
-efm32-pac = { path = "../efm32-pac/", default-features = false, features = ["critical-section", "rt", "atomics", "defmt"] }
+# A fixed commit, until the PAC is published. See `CLAUDE.md` for how to build with a local copy.
+efm32-pac = { git = "https://github.com/BogdanOlar/efm32-pac", rev = "e16f2bf5a7607d1d0a790c759240f716e6774682", default-features = false, features = ["critical-section", "rt", "atomics", "defmt"] }
 embassy-hal-internal = { version = "0.5", features = ["cortex-m", "prio-bits-3"] }
 embedded-hal = { version = "1.0" }
 embedded-hal-async = { version="1.0", optional = true }

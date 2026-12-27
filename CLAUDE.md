@@ -14,12 +14,11 @@ which are always up to date, as examples.
 
 ### Setup
 
-The crate depends on [`efm32-pac`](https://github.com/BogdanOlar/efm32-pac) by path, so clone both repositories next to
-each other and use a path dependency:
+Use a git dependency. The register access crate, [`efm32-pac`](https://github.com/BogdanOlar/efm32-pac), comes with it:
 
 ```toml
 [dependencies]
-efm32-hal = { path = "../efm32-hal", features = ["defmt", "efm32pg1b", "qfn48"] }
+efm32-hal = { git = "https://github.com/BogdanOlar/efm32-hal", features = ["defmt", "efm32pg1b", "qfn48"] }
 cortex-m-rt = "0.7"
 defmt = "1.2"
 defmt-rtt = "1.3"
@@ -192,6 +191,17 @@ to a test, also run the chip tests alone, since they use other clocks.
 
 Before finishing a change, also run clippy for the feature sets which it can affect, each with `efm32pg1b`: none,
 `defmt,qfn48`, `log,qfn48`, each time driver, and `qfn48,use_debug_pins_as_gpio`.
+
+### Changing the PAC
+
+`Cargo.toml` pins `efm32-pac` to a commit on GitHub, so that changes to the PAC don't break the HAL. To build with a local
+copy of the PAC instead, add this to any cargo command:
+
+```sh
+--config 'patch."https://github.com/BogdanOlar/efm32-pac".efm32-pac.path="../efm32-pac"'
+```
+
+To use a new version of the PAC, push it first, then change `rev` together with the code which needs it.
 
 ### Layout
 
