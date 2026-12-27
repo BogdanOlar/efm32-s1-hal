@@ -5,8 +5,14 @@
 
 #[embedded_test::tests]
 mod tests {
-    use defmt::unwrap;
-    use efm32_hal::usart::spi::{BitOrder, Config, SpiBlocking, SpiParts};
+    use cortex_m::peripheral::DWT;
+    use defmt::{assert, unwrap};
+    use efm32_hal::{
+        cmu::{Cmu, HfPerClockPrescaler},
+        peripherals,
+        usart::spi::{BitOrder, Config, SpiBlocking, SpiParts},
+        Peri,
+    };
     use embedded_hal::spi::{SpiBus, MODE_0, MODE_1, MODE_2, MODE_3};
     use testsuite::{
         buf::Buf,
@@ -15,10 +21,11 @@ mod tests {
         spi::{self, PATTERN},
     };
 
-    type Spi = SpiBlocking<'static, Spi0>;
+    type SpiAndCmu = (SpiBlocking<'static, Spi0>, Peri<'static, peripherals::Cmu>);
 
     #[init]
-    fn init() -> Spi {
+    fn init() -> SpiAndCmu {
+        testsuite::enable_cycle_counter();
         let p = testsuite::init();
         let parts = SpiParts::new(
             peri!(p, SPI0),
@@ -26,27 +33,24 @@ mod tests {
             peri!(p, SPI0_TX),
             peri!(p, SPI0_RX),
         );
-        SpiBlocking::new(parts, &spi::config())
+        (SpiBlocking::new(parts, &spi::config()), p.Cmu)
     }
 
     #[test]
     #[timeout(10)]
-    fn transfer(mut spi: Spi) {
+    fn transfer((mut spi, _): SpiAndCmu) {
         spi::check_transfer([&mut spi]);
     }
 
-    /// FIXME: `SpiBlocking` has two bugs which make this test fail: `flush` returns an error if nothing was sent yet, and
-    /// the bytes received during a `write` are returned by the next transfer
     #[test]
-    #[ignore]
     #[timeout(5)]
-    fn write_read(mut spi: Spi) {
+    fn write_read((mut spi, _): SpiAndCmu) {
         spi::check_write_read(&mut spi);
     }
 
     #[test]
     #[timeout(5)]
-    fn transfer_in_place(mut spi: Spi) {
+    fn transfer_in_place((mut spi, _): SpiAndCmu) {
         spi::check_transfer_in_place(&mut spi, chip::SPI0_REGS);
     }
 
@@ -54,7 +58,7 @@ mod tests {
     /// apart, since the transmitter and the receiver use the same ones.
     #[test]
     #[timeout(5)]
-    fn set_config(mut spi: Spi) {
+    fn set_config((mut spi, _): SpiAndCmu) {
         const LEN: usize = 16;
         let mut buf = Buf::<LEN>::new();
 
@@ -67,6 +71,47 @@ mod tests {
                     spi.set_config(&config);
                     unwrap!(spi.transfer(buf.clear(), &PATTERN[..LEN]));
                     buf.check(("divider", divider), 0..LEN, |i| PATTERN[i]);
+                }
+            }
+        }
+    }
+
+    /// `flush` returns once all the bytes are sent, and `write` before that
+    #[test]
+    #[timeout(5)]
+    fn flush_waits((mut spi, _): SpiAndCmu) {
+        const DIVIDER: u32 = 200;
+        /// Duration of 3 bytes. The peripheral clock isn't divided.
+        const CYCLES: u32 = 3 * 8 * 2 * (DIVIDER + 1);
+
+        spi.set_config(&spi::config().with_divider(DIVIDER));
+        let start = DWT::cycle_count();
+        unwrap!(spi.write(&PATTERN[..3]));
+        let written = DWT::cycle_count().wrapping_sub(start);
+        unwrap!(spi.flush());
+        let flushed = DWT::cycle_count().wrapping_sub(start);
+        assert!(written < CYCLES, "{} of {} cycles", written, CYCLES);
+        assert!(flushed >= CYCLES, "{} of {} cycles", flushed, CYCLES);
+    }
+
+    /// The sample delay moves the last sample behind the end of the transmission. The slow peripheral clock makes this
+    /// long enough for the CPU to notice.
+    #[test]
+    #[timeout(5)]
+    fn sms_delay((mut spi, cmu): SpiAndCmu) {
+        const LEN: usize = 16;
+        let mut buf = Buf::<LEN>::new();
+        let prescaler = unwrap!(HfPerClockPrescaler::try_from_divider(64).ok());
+        Cmu::new(cmu).with_hf_per_clk(prescaler).freeze();
+
+        // Alone, then right after a `write`
+        for written in [0, 3] {
+            for mode in [MODE_0, MODE_1, MODE_2, MODE_3] {
+                for delay in [false, true] {
+                    spi.set_config(&spi::config().with_mode(mode).with_sms_delay(delay));
+                    unwrap!(spi.write(&PATTERN[..written]));
+                    unwrap!(spi.transfer(buf.clear(), &PATTERN[..LEN]));
+                    buf.check(("written, delay", written, delay), 0..LEN, |i| PATTERN[i]);
                 }
             }
         }

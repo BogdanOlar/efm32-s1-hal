@@ -46,14 +46,21 @@ pub fn check_transfer<const K: usize>(mut spis: [&mut dyn SpiBus<Error = SpiErro
     }
 }
 
-/// `write`, then `read`, which must not receive anything from the `write`
+/// `write`, then `read`, which must not receive anything from the `write`. Once with a `flush` in between, and once
+/// without, after two `write`s.
 pub fn check_write_read(spi: &mut dyn SpiBus<Error = SpiError>) {
     let mut buf = Buf::<MAX_LENGTH>::new();
-    for len in LENGTHS {
-        unwrap!(spi.write(&PATTERN[..len]));
-        unwrap!(spi.flush());
-        unwrap!(spi.read(&mut buf.clear()[..len]));
-        buf.check(("length", len), 0..len, received(0));
+    for flush in [true, false] {
+        for len in LENGTHS {
+            unwrap!(spi.write(&PATTERN[..len]));
+            if flush {
+                unwrap!(spi.flush());
+            } else {
+                unwrap!(spi.write(&PATTERN[..len]));
+            }
+            unwrap!(spi.read(&mut buf.clear()[..len]));
+            buf.check(("flush, length", flush, len), 0..len, received(0));
+        }
     }
 }
 
@@ -95,7 +102,7 @@ pub async fn check_transfer_async(
     }
 }
 
-/// Async version of [`check_write_read`]
+/// Async version of [`check_write_read`], only with a `flush`
 pub async fn check_write_read_async(
     spi: &mut impl embedded_hal_async::spi::SpiBus<Error = SpiError>,
     buf: &mut Buf<MAX_LENGTH>,

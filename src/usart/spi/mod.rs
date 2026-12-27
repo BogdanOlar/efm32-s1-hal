@@ -19,9 +19,16 @@ use embedded_hal::spi::{Error, ErrorKind, ErrorType, Mode, Phase, Polarity, SpiB
 /// Used when the SPI only needs to receive, in which case it will clock out this byte on MOSI
 pub const TX_FILLER_BYTE: u8 = 0xFF;
 
+/// Number of bytes which fit in the RX buffer and its shift register (RM 16.3.2.9). The TX side has the same size
+/// (RM 16.3.2.6).
+const FIFO_SIZE: u8 = 3;
+
 /// Blocking Spi master
 pub struct SpiBlocking<'d, T: UsartInstance> {
     low_level: SpiLowLevel<'d, T>,
+    /// Number of bytes which were sent, but whose received byte wasn't read yet. At most [`FIFO_SIZE`], so that neither
+    /// the TX nor the RX buffer overflows.
+    in_flight: u8,
 }
 
 impl<'d, T: UsartInstance> SpiBlocking<'d, T> {
@@ -29,6 +36,7 @@ impl<'d, T: UsartInstance> SpiBlocking<'d, T> {
     pub fn new(parts: SpiParts<'d, T>, config: &Config) -> Self {
         Self {
             low_level: SpiLowLevel::new(parts, config),
+            in_flight: 0,
         }
     }
 
@@ -37,21 +45,83 @@ impl<'d, T: UsartInstance> SpiBlocking<'d, T> {
         self.low_level.set_config(config);
     }
 
-    fn wait_tx_complete(&self) -> Result<(), SpiError> {
-        // TODO: maybe calculate a counter based on minimum possible baudrate.
-        const MAX_COUNT: u32 = 1_000_000;
-        let mut bail_countdown = MAX_COUNT;
+    /// Send one byte. The TX buffer must have space for it.
+    fn send(&mut self, byte: u8) {
+        self.low_level
+            .peri
+            .regs()
+            .txdata()
+            .write(|w| w.set_txdata(byte));
+        self.in_flight += 1;
+    }
+
+    /// Send two bytes, without a pause in between. The TX buffer must have space for them.
+    fn send_double(&mut self, b0: u8, b1: u8) {
+        self.low_level.peri.regs().txdouble().write(|w| {
+            w.set_txdata0(b0);
+            w.set_txdata1(b1)
+        });
+        self.in_flight += 2;
+    }
+
+    /// Wait for the byte received during the oldest byte in flight
+    ///
+    /// The end of the transmission (`TXC`) doesn't mean that the byte is there: it can come later with
+    /// [`Config::with_sms_delay`], which delays the last sample.
+    fn receive(&mut self) -> Result<u8, SpiError> {
         let usart_p = self.low_level.peri.regs();
+        wait_until(|| usart_p.status().read().rxdatav(), SpiError::RxUnderflow)?;
+        self.in_flight -= 1;
+        Ok(usart_p.rxdata().read().rxdata())
+    }
 
-        while !usart_p.status().read().txc() {
-            bail_countdown -= 1;
+    /// Same as two calls to [`Self::receive`], but faster. There must be at least two bytes in flight.
+    #[inline(always)]
+    fn receive_double(&mut self) -> Result<[u8; 2], SpiError> {
+        let usart_p = self.low_level.peri.regs();
+        wait_until(|| usart_p.status().read().rxfull(), SpiError::RxUnderflow)?;
+        self.in_flight -= 2;
+        // A read takes both bytes out of the buffer
+        let received = usart_p.rxdouble().read();
+        Ok([received.rxdata0(), received.rxdata1()])
+    }
 
-            if bail_countdown == 0 {
-                return Err(SpiError::TxUnderflow);
-            }
+    /// Wait until there is space for two bytes, by discarding received bytes
+    #[inline(always)]
+    fn make_space(&mut self) -> Result<(), SpiError> {
+        if self.in_flight == FIFO_SIZE {
+            self.receive_double()?;
+        } else if self.in_flight == FIFO_SIZE - 1 {
+            self.receive()?;
         }
         Ok(())
     }
+
+    /// Discard the bytes received during the bytes in flight, which come from a `write`
+    fn discard_received(&mut self) -> Result<(), SpiError> {
+        while self.in_flight > 0 {
+            self.receive()?;
+        }
+        Ok(())
+    }
+}
+
+/// Wait for a `condition` which depends on the SPI clock, or return `error` if it takes too long
+fn wait_until(condition: impl Fn() -> bool, error: SpiError) -> Result<(), SpiError> {
+    // TODO: maybe calculate a counter based on minimum possible baudrate.
+    // The current value was determined empirically with a requested 1Hz baudrate in *Release* build (actually it's
+    // ~316 Hz, with a Peripheral clock @ 19 Mhz).
+    const MAX_COUNT: u32 = 1_000_000;
+    let mut bail_countdown = MAX_COUNT;
+
+    while !condition() {
+        bail_countdown -= 1;
+
+        if bail_countdown == 0 {
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 /// SPI master
@@ -492,107 +562,69 @@ impl<'d, T: UsartInstance> SpiBus<u8> for SpiBlocking<'d, T> {
     }
 
     fn write(&mut self, words: &[u8]) -> Result<(), Self::Error> {
-        let mut words_iter = words.iter();
-        let usart_p = self.low_level.peri.regs();
-
-        // This closure  waits until there are at least 2 (out of 3) bytes available in the TX buffer
-        // The first position in the TX Buffer is the Shift Register, which is not accessible through registers
-        // See [Reference Manual](../../../../../doc/efm32pg1-rm.pdf#page=466)
-        let wait_for_buffer_space = || {
-            // TODO: maybe calculate a bailout counter based on minimum possible baudrate.
-            // The current counter value was determined empirically with a requested 1Hz baudrate in *Release* build
-            // (actually it's ~316 Hz, with a Peripheral clock @ 19 Mhz).
-            const MAX_COUNT: u32 = 1_000_000;
-            let mut bail_countdown = MAX_COUNT;
-
-            // Wait until there are at least 2 available bytes (out of 3) in the TX buffer.
-            while usart_p.status().read().txbufcnt() > 1 {
-                bail_countdown -= 1;
-
-                if bail_countdown == 0 {
-                    return Err(SpiError::TxUnderflow);
-                }
-            }
-            Ok(())
-        };
-
-        while let Some(b0) = words_iter.next() {
-            wait_for_buffer_space()?;
-
-            if let Some(b1) = words_iter.next() {
-                // We have 2 bytes to send, use the `txdouble` register
-                usart_p.txdouble().write(|w| {
-                    w.set_txdata0(*b0);
-                    w.set_txdata1(*b1)
-                });
-            } else {
-                // We have only 1 byte left to send, use the `txdata` register
-                usart_p.txdata().write(|w| w.set_txdata(*b0));
-            }
+        let (pairs, last) = words.as_chunks();
+        for &[b0, b1] in pairs {
+            self.make_space()?;
+            self.send_double(b0, b1);
+        }
+        if let &[b0] = last {
+            self.make_space()?;
+            self.send(b0);
         }
 
         Ok(())
     }
 
     fn transfer(&mut self, read: &mut [u8], write: &[u8]) -> Result<(), Self::Error> {
-        let max_byte_count = max(read.len(), write.len());
-        let mut tx_iter = write.iter();
-        let mut rx_iter = read.iter_mut();
-        let mut rx_discard = 0;
-        let usart_p = self.low_level.peri.regs();
+        self.discard_received()?;
 
-        for (txo, rxo) in (0..max_byte_count).map(|_| (tx_iter.next(), rx_iter.next())) {
-            let tx_byte = match txo {
-                Some(txr) => *txr,
-                None => TX_FILLER_BYTE,
-            };
+        let len = max(read.len(), write.len());
+        let to_send = |i| write.get(i).copied().unwrap_or(TX_FILLER_BYTE);
+        let mut store = |i, received| {
+            if let Some(byte) = read.get_mut(i) {
+                *byte = received;
+            }
+        };
 
-            let rx_byte = match rxo {
-                Some(rx) => rx,
-                None => &mut rx_discard,
-            };
-
-            usart_p.txdata().write(|w| w.set_txdata(tx_byte));
-
-            self.wait_tx_complete()?;
-
-            *rx_byte = usart_p.rxdata().read().rxdata();
+        for i in (1..len).step_by(2) {
+            self.send_double(to_send(i - 1), to_send(i));
+            let [b0, b1] = self.receive_double()?;
+            store(i - 1, b0);
+            store(i, b1);
+        }
+        if len % 2 == 1 {
+            self.send(to_send(len - 1));
+            store(len - 1, self.receive()?);
         }
 
         Ok(())
     }
 
     fn transfer_in_place(&mut self, words: &mut [u8]) -> Result<(), Self::Error> {
-        let mut words_iter = words.iter_mut();
-        let usart_p = self.low_level.peri.regs();
+        self.discard_received()?;
 
-        while let Some(b0) = words_iter.next() {
-            if let Some(b1) = words_iter.next() {
-                // We have 2 bytes to send, use the `txdouble` register
-                usart_p.txdouble().write(|w| {
-                    w.set_txdata0(*b0);
-                    w.set_txdata1(*b1)
-                });
-
-                self.wait_tx_complete()?;
-
-                *b0 = usart_p.rxdouble().read().rxdata0();
-                *b1 = usart_p.rxdouble().read().rxdata1();
-            } else {
-                // We have only 1 byte left to send, use the `txdata` register
-                usart_p.txdata().write(|w| w.set_txdata(*b0));
-
-                self.wait_tx_complete()?;
-
-                *b0 = usart_p.rxdata().read().rxdata();
-            }
+        let (pairs, last) = words.as_chunks_mut();
+        for pair in pairs {
+            let [b0, b1] = *pair;
+            self.send_double(b0, b1);
+            *pair = self.receive_double()?;
+        }
+        if let [b0] = last {
+            self.send(*b0);
+            *b0 = self.receive()?;
         }
 
         Ok(())
     }
 
     fn flush(&mut self) -> Result<(), Self::Error> {
-        self.wait_tx_complete()
+        self.discard_received()?;
+
+        // The transmitter ends half a clock cycle after the last sample. `TXC` can't be used here, since it's only set
+        // once something was sent. `TXIDLE` is still set right after a write to the TX buffer, but the transmitter has
+        // started if all the bytes were received.
+        let usart_p = self.low_level.peri.regs();
+        wait_until(|| usart_p.status().read().txidle(), SpiError::TxUnderflow)
     }
 }
 
