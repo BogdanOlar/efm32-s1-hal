@@ -1,8 +1,9 @@
 //! DMA interrupt handling
 
 use crate::{
-    dma::{CHANNEL_COUNT, ChannelId, Error, mmio},
+    dma::{CHANNEL_COUNT, ChannelId, Error},
     interrupt,
+    pac::LDMA,
 };
 use core::{
     cell::RefCell,
@@ -29,17 +30,17 @@ pub(crate) fn irq_ch_set(cs: CriticalSection, id: ChannelId, new: Option<Transfe
 
 /// Report the results of the given channel's transfer (from the interrupt handler)
 pub(crate) fn arm(id: ChannelId) {
-    ARMED.fetch_or(1 << id as u8, Ordering::AcqRel);
+    ARMED.fetch_or(id.mask(), Ordering::AcqRel);
 }
 
 /// Stop reporting the results of the given channel's transfer
 pub(crate) fn disarm(id: ChannelId) {
-    ARMED.fetch_and(!(1 << id as u8), Ordering::AcqRel);
+    ARMED.fetch_and(!id.mask(), Ordering::AcqRel);
 }
 
 /// Report the result of a channel's transfer, if it's armed
 fn complete(id: ChannelId, result: TransferResult) {
-    if ARMED.load(Ordering::Acquire) & (1 << id as u8) == 0 {
+    if ARMED.load(Ordering::Acquire) & id.mask() == 0 {
         return;
     }
 
@@ -64,16 +65,22 @@ pub struct InterruptHandler {
 impl interrupt::typelevel::Handler<interrupt::typelevel::LDMA> for InterruptHandler {
     unsafe fn on_interrupt() {
         // process any channel error
-        if let Some(id) = mmio::ch_error() {
-            mmio::if_error_clear();
-            mmio::ifc_set(id);
+        if LDMA.if_().read().error() {
+            let id = ChannelId::from_u8_unchecked(LDMA.status().read().cherror());
+            LDMA.ifc().write(|w| {
+                w.0 = id.mask();
+                w.set_error(true)
+            });
             complete(id, Err(Error::Transfer));
         }
 
         // process channel done flags
-        for id in mmio::if_raised() {
-            mmio::ifc_set(id);
-            complete(id, Ok(()));
+        let flags = LDMA.if_().read().0;
+        for id in (0..CHANNEL_COUNT as u8).map(ChannelId::from_u8_unchecked) {
+            if flags & id.mask() != 0 {
+                LDMA.ifc().write(|w| w.0 = id.mask());
+                complete(id, Ok(()));
+            }
         }
     }
 }

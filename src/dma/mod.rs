@@ -13,17 +13,18 @@ mod irq;
 
 pub use irq::InterruptHandler;
 pub mod list;
-pub(crate) mod mmio;
 pub mod transfer;
 
 #[cfg(feature = "_efemb")]
 pub mod efemb;
 use crate::{
+    SingleCycleRMW,
     dma::{
         descriptor::{Addr, Descriptor, TransferDescriptor, UnitSize},
         transfer::{ChannelTransfer, MemoryTransferParams, TransferParams},
     },
     interrupt::{self, typelevel::Interrupt as _},
+    pac::{self, LDMA},
     peripherals,
 };
 use embassy_hal_internal::Peri;
@@ -89,6 +90,20 @@ macro_rules! define_channels {
 }
 crate::chip::dma_channels!(define_channels);
 
+impl ChannelId {
+    /// Bit of the channel in the registers which the channels share
+    ///
+    /// It's for the value of the whole register, since the size of the fields depends on the number of channels.
+    const fn mask(self) -> u32 {
+        1 << self as u8
+    }
+
+    /// Registers of the channel
+    const fn regs(self) -> pac::ldma::Channel {
+        LDMA.ch(self as usize)
+    }
+}
+
 impl Dma {
     /// Initialize DMA, consuming the LDMA peripheral singleton.
     ///
@@ -106,14 +121,14 @@ impl Dma {
         let _ = peri;
 
         // Enable DMA clock
-        crate::pac::CMU.hfbusclken0().modify(|w| w.set_ldma(true));
+        pac::CMU.hfbusclken0().modify(|w| w.set_ldma(true));
 
         // Enable the LDMA error interrupt so transfer errors are detected
         // immediately. Without this, a DMA bus error sets the ERROR flag in
         // LDMA_IF but no interrupt fires (the channel DONE flag is NOT set on
         // error), and the transfer hangs indefinitely.
         // See LDMA reference manual §7.3.5 "Managing Transfer Errors".
-        mmio::ien_error_enable();
+        LDMA.ien().modify(|w| w.set_error(true));
 
         interrupt::typelevel::LDMA::unpend();
         // SAFETY: the `LDMA` interrupt is bound to `InterruptHandler`
@@ -147,13 +162,16 @@ impl Channel {
     pub fn reset(&mut self) {
         self.cancel();
 
-        mmio::ctrl_syncprsseten_clear(self.id);
-        mmio::ctrl_syncprsclren_clear(self.id);
-        mmio::sync_clear(self.id);
-        mmio::dbghalt_clear(self.id);
-        mmio::reqdis_clear(self.id);
-        mmio::reqclear_set(self.id);
-        mmio::set_reqsel(self.id, ChReqSel::None);
+        // The synchronization trigger with the same number. The channels above 7 have none, since there are only 8
+        // triggers, for all the channels together.
+        let sync_trigger = self.id.mask() & 0xFF;
+        // SYNCPRSSETEN and SYNCPRSCLREN
+        LDMA.ctrl().sc_clear(sync_trigger | (sync_trigger << 8));
+        LDMA.sync().sc_clear(sync_trigger);
+        LDMA.dbghalt().sc_clear(self.id.mask());
+        LDMA.reqdis().sc_clear(self.id.mask());
+        self.clear_requests();
+        self.set_peripheral_req(ChReqSel::None);
 
         // TODO: LDMA_CHx_CFG, LDMA_CHx_LOOP
     }
@@ -165,34 +183,34 @@ impl Channel {
 
     /// Get channel enabled
     pub fn enabled(&self) -> bool {
-        mmio::chen(self.id)
+        LDMA.chen().read().0 & self.id.mask() != 0
     }
 
     /// Enable/Disable DMA channel
     pub fn set_enabled(&self, is_enabled: bool) {
         if is_enabled {
-            mmio::chen_set(self.id());
+            LDMA.chen().sc_set(self.id.mask());
         } else {
-            mmio::chen_clear(self.id());
+            LDMA.chen().sc_clear(self.id.mask());
         }
     }
 
     /// Get channel busy
     pub fn busy(&self) -> bool {
-        mmio::ch_busy(self.id)
+        LDMA.chbusy().read().0 & self.id.mask() != 0
     }
 
     /// Get channel done
     pub fn done(&self) -> bool {
-        mmio::ch_done(self.id)
+        LDMA.chdone().read().0 & self.id.mask() != 0
     }
 
     /// Set channel done
     pub fn set_done(&self, is_done: bool) {
         if is_done {
-            mmio::ch_done_set(self.id)
+            LDMA.chdone().sc_set(self.id.mask());
         } else {
-            mmio::ch_done_clear(self.id)
+            LDMA.chdone().sc_clear(self.id.mask());
         }
     }
 
@@ -203,46 +221,54 @@ impl Channel {
         // The `LDMA_CHx_REQSEL` can only be written with a safe function from this crate.
         // If the retrieved value is invalid (cannot be converted to `ChReqSel`), then it is reasonable to assume it
         // will have no effect on the peripheral so returning `ChReqSel::None` (the default for `ChReqSel`) makes sense
-        mmio::reqsel(self.id).unwrap_or_default()
+        let reqsel = self.id.regs().reqsel().read();
+        let raw = ((reqsel.sigsel() as u16) << 6) | reqsel.sourcesel().to_bits() as u16;
+        raw.try_into().unwrap_or_default()
     }
 
     /// Set the channel Peripheral Request selection
     pub fn set_peripheral_req(&self, source: ChReqSel) {
-        mmio::set_reqsel(self.id, source);
+        let raw = source as u16;
+        self.id.regs().reqsel().write(|w| {
+            w.set_sigsel((raw & 0xF) as u8);
+            w.set_sourcesel(pac::ldma::vals::ChReqselSourcesel::from_bits(
+                (raw >> 4) as u8,
+            ));
+        });
     }
 
     /// Get channel interrupt enabled
     pub fn ien(&self) -> bool {
-        mmio::ien(self.id)
+        LDMA.ien().read().0 & self.id.mask() != 0
     }
 
     /// Set channel interrupt enabled
     pub fn set_ien(&self, is_enabled: bool) {
         if is_enabled {
-            mmio::ien_set(self.id);
+            LDMA.ien().sc_set(self.id.mask());
         } else {
-            mmio::ien_clear(self.id);
+            LDMA.ien().sc_clear(self.id.mask());
         }
     }
 
     /// Clear the interrupt flag for this channel
     pub fn clear_interrupt_flags(&self) {
-        mmio::ifc_set(self.id);
+        LDMA.ifc().write(|w| w.0 = self.id.mask());
     }
 
     /// Enable channel halt during debugger breakpoint
     pub fn set_dbg_halt(&self) {
-        mmio::dbghalt_set(self.id);
+        LDMA.dbghalt().sc_set(self.id.mask());
     }
 
     /// Get channel loop count value
     pub fn ch_loop(&self) -> u8 {
-        mmio::ch_loop(self.id)
+        self.id.regs().loop_().read().loopcnt()
     }
 
     /// Set channel loop count value
     pub fn set_ch_loop(&self, loop_count: u8) {
-        mmio::ch_loop_set(self.id, loop_count);
+        self.id.regs().loop_().write(|w| w.set_loopcnt(loop_count));
     }
 
     /// Set/clear the ignore single requests flag.
@@ -250,13 +276,10 @@ impl Channel {
     /// The channel arbiter will ignore single requests (SREQ) and only respond to multiple requests (REQ) when this bit
     /// is set.
     pub fn set_ignore_single_req(&self, is_ignored: bool) {
-        mmio::ch(self.id).ctrl().modify(|w| {
-            if is_ignored {
-                w.set_ignoresreq(true)
-            } else {
-                w.set_ignoresreq(false)
-            }
-        });
+        self.id
+            .regs()
+            .ctrl()
+            .modify(|w| w.set_ignoresreq(is_ignored));
     }
 
     /// Start the DMA transfer by executing the Transfer LINK Descriptor written to the DMA Channel
@@ -270,7 +293,7 @@ impl Channel {
     /// to accessible memory, transfer size does not exceed buffer bounds, link (if it exists) points to a valid
     /// descriptor list, etc).
     pub unsafe fn link_load(&self) {
-        mmio::ch_link_load(self.id)
+        LDMA.linkload().write(|w| w.0 = self.id.mask());
     }
 
     /// Write a descriptor to the channel DMA descriptor registers.
@@ -283,7 +306,12 @@ impl Channel {
     /// descriptor list, etc).
     ///
     pub unsafe fn set_descriptor(&self, desc: TransferDescriptor) {
-        mmio::ch_write_descriptor(self.id, &desc.into_inner());
+        let raw = desc.into_inner().raw;
+        let regs = self.id.regs();
+        regs.ctrl().write(|w| w.0 = raw[Descriptor::INDEX_CTRL]);
+        regs.src().write_value(raw[Descriptor::INDEX_SRC]);
+        regs.dst().write_value(raw[Descriptor::INDEX_DST]);
+        regs.link().write(|w| w.0 = raw[Descriptor::INDEX_LINK]);
     }
 
     /// Enable a DMA transfer and optionally (software) trigger it.
@@ -514,7 +542,7 @@ impl Channel {
         self.set_ien(true);
         self.set_enabled(true);
         if with_sw_trigger {
-            mmio::swreq(self.id);
+            LDMA.swreq().write(|w| w.0 = self.id.mask());
         }
     }
 
@@ -526,7 +554,12 @@ impl Channel {
         self.set_done(false);
         // A disabled channel keeps a request which it has already registered (RM 7.6.12). The next transfer would start with
         // it, and read a byte which isn't there.
-        mmio::reqclear_set(self.id);
+        self.clear_requests();
+    }
+
+    /// Clear the requests which the channel has registered
+    fn clear_requests(&self) {
+        LDMA.reqclear().write(|w| w.0 = self.id.mask());
     }
 }
 

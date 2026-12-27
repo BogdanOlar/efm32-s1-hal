@@ -45,14 +45,14 @@
 //!
 //! [`InterruptHandler`] clears the flags of all the raised (and enabled) external interrupts. To handle external
 //! interrupts with your own interrupt handler, list it **before** `InterruptHandler`, and read the flags with
-//! [`mmio::exti_flags_even`] / [`mmio::exti_flags_odd`]:
+//! [`raised_even`] / [`raised_odd`]:
 //!
 //! ```rust,ignore
 //! struct OnPress;
 //!
 //! impl interrupt::typelevel::Handler<interrupt::typelevel::GPIO_EVEN> for OnPress {
 //!     unsafe fn on_interrupt() {
-//!         for exti in exti::mmio::exti_flags_even() {
+//!         for exti in exti::raised_even() {
 //!             // ...
 //!         }
 //!     }
@@ -68,8 +68,9 @@
 //! ```
 
 use crate::{
-    gpio::{Error, Input, Level, Pin, Pull},
+    gpio::{Error, Input, Level, Pin, PortId, Pull},
     interrupt::{self, typelevel::Interrupt as _},
+    pac::GPIO,
     peripherals,
 };
 use core::marker::PhantomData;
@@ -78,11 +79,34 @@ use embassy_hal_internal::{Peri, PeripheralType};
 /// Number of External Interrupts
 pub const EXTI_COUNT: usize = 16;
 
+/// Raised flags of the enabled external interrupts with an even number, for a handler of the `GPIO_EVEN` interrupt
+///
+/// The flags of the disabled external interrupts are left out, so that they can be polled with [`ExtiInput::is_pending`].
+pub fn raised_even() -> impl Iterator<Item = Id> {
+    raised(Id::Exti0)
+}
+
+/// Raised flags of the enabled external interrupts with an odd number, for a handler of the `GPIO_ODD` interrupt
+///
+/// The flags of the disabled external interrupts are left out, so that they can be polled with [`ExtiInput::is_pending`].
+pub fn raised_odd() -> impl Iterator<Item = Id> {
+    raised(Id::Exti1)
+}
+
+/// Raised flags of the enabled external interrupts, for every second one from `first` on
+fn raised(first: Id) -> impl Iterator<Item = Id> {
+    let flags = GPIO.if_().read().ext() & GPIO.ien().read().ext();
+    (first as u8..EXTI_COUNT as u8)
+        .step_by(2)
+        .map(Id::from_u8_unchecked)
+        .filter(move |exti| flags & exti.mask() != 0)
+}
+
 /// Handle the raised external interrupts of one of the GPIO interrupts
 fn on_interrupt(flags: impl Iterator<Item = Id>) {
     for exti in flags {
         // Clear the flag _before_ anything else, so that a new edge raises it again
-        mmio::exti_clear(exti);
+        exti.clear();
 
         #[cfg(feature = "_efemb")]
         asynch::on_interrupt(exti);
@@ -99,13 +123,13 @@ pub struct InterruptHandler {
 
 impl interrupt::typelevel::Handler<interrupt::typelevel::GPIO_EVEN> for InterruptHandler {
     unsafe fn on_interrupt() {
-        on_interrupt(mmio::exti_flags_even());
+        on_interrupt(raised_even());
     }
 }
 
 impl interrupt::typelevel::Handler<interrupt::typelevel::GPIO_ODD> for InterruptHandler {
     unsafe fn on_interrupt() {
-        on_interrupt(mmio::exti_flags_odd());
+        on_interrupt(raised_odd());
     }
 }
 
@@ -239,11 +263,11 @@ impl<'d> ExtiInput<'d> {
     fn bind<C: Channel>(pin: Input<'d>, channel: Peri<'d, C>) -> Self {
         let exti = channel.id();
         critical_section::with(|_| {
-            mmio::exti_disable(exti);
-            mmio::exti_clear(exti);
-            mmio::exti_edge_clear(exti, Edge::Both);
+            exti.disable();
+            exti.clear();
+            exti.set_edge(None);
             // The type system checked that the pin and the external interrupt are in the same group
-            mmio::exti_bind_unchecked(exti, pin.pin.pin.port(), pin.pin.pin.pin());
+            exti.bind(pin.pin.pin.port(), pin.pin.pin.pin());
         });
         // SAFETY: the interrupt is bound to `InterruptHandler` (checked by the caller's `Binding`). It's shared by the
         // other even (or odd) external interrupts, so it's never disabled
@@ -281,48 +305,53 @@ impl<'d> ExtiInput<'d> {
     pub fn set_edge(&mut self, edge: Edge) {
         critical_section::with(|_| {
             // Keep the false flag from triggering the interrupt
-            let enabled = mmio::exti_is_enabled(self.exti);
-            mmio::exti_disable(self.exti);
-            mmio::exti_edge_select(self.exti, edge);
-            mmio::exti_clear(self.exti);
+            let enabled = self.exti.is_enabled();
+            self.exti.disable();
+            self.exti.set_edge(Some(edge));
+            self.exti.clear();
             if enabled {
-                mmio::exti_enable(self.exti);
+                self.exti.enable();
             }
         });
     }
 
     /// Get the edge(s) which trigger the external interrupt
     pub fn edge(&self) -> Option<Edge> {
-        mmio::exti_edge_get(self.exti)
+        self.exti.edge()
     }
 
     /// Enable the external interrupt
     pub fn enable(&mut self) {
-        mmio::exti_enable(self.exti);
+        self.exti.enable();
     }
 
     /// Disable the external interrupt
     pub fn disable(&mut self) {
-        mmio::exti_disable(self.exti);
+        self.exti.disable();
+    }
+
+    /// Get whether the external interrupt is enabled
+    pub fn is_enabled(&self) -> bool {
+        self.exti.is_enabled()
     }
 
     /// Get whether the external interrupt flag is raised
     pub fn is_pending(&self) -> bool {
-        mmio::exti_get(self.exti)
+        self.exti.is_raised()
     }
 
     /// Clear the external interrupt flag
     pub fn clear(&mut self) {
-        mmio::exti_clear(self.exti);
+        self.exti.clear();
     }
 }
 
 impl<'d> Drop for ExtiInput<'d> {
     fn drop(&mut self) {
         critical_section::with(|_| {
-            mmio::exti_disable(self.exti);
-            mmio::exti_clear(self.exti);
-            mmio::exti_edge_clear(self.exti, Edge::Both);
+            self.exti.disable();
+            self.exti.clear();
+            self.exti.set_edge(None);
         });
     }
 }
@@ -409,7 +438,7 @@ impl<'d> embedded_hal_async::digital::Wait for ExtiInput<'d> {
 /// disables it and wakes the task.
 #[cfg(feature = "_efemb")]
 mod asynch {
-    use super::{EXTI_COUNT, Edge, Id, mmio};
+    use super::{EXTI_COUNT, Edge, Id};
     use core::{
         future::Future,
         pin::Pin,
@@ -427,7 +456,7 @@ mod asynch {
     pub(super) fn on_interrupt(exti: Id) {
         let bit = 1 << exti as u16;
         if AWAITED.fetch_and(!bit, Ordering::AcqRel) & bit != 0 {
-            mmio::exti_disable(exti);
+            exti.disable();
             WAKERS[exti as usize].wake();
         }
     }
@@ -441,13 +470,13 @@ mod asynch {
         /// Arm the external interrupt for the given edge
         pub(super) fn new(exti: Id, edge: Edge) -> Self {
             critical_section::with(|_| {
-                mmio::exti_disable(exti);
+                exti.disable();
                 // Selecting an edge raises the flag if the pin is already at the level which follows that edge, so the
                 // flag must be cleared _after_ this
-                mmio::exti_edge_select(exti, edge);
-                mmio::exti_clear(exti);
+                exti.set_edge(Some(edge));
+                exti.clear();
                 AWAITED.fetch_or(1 << exti as u16, Ordering::AcqRel);
-                mmio::exti_enable(exti);
+                exti.enable();
             });
             Self { exti }
         }
@@ -474,7 +503,7 @@ mod asynch {
             critical_section::with(|_| {
                 let bit = 1 << self.exti as u16;
                 if AWAITED.fetch_and(!bit, Ordering::AcqRel) & bit != 0 {
-                    mmio::exti_disable(self.exti);
+                    self.exti.disable();
                 }
             });
         }
@@ -542,6 +571,79 @@ impl Id {
             _ => ::core::unreachable!(),
         }
     }
+
+    /// Bit of the external interrupt in its registers
+    const fn mask(self) -> u16 {
+        1 << self as u8
+    }
+
+    fn enable(self) {
+        GPIO.ien().modify(|w| w.set_ext(w.ext() | self.mask()));
+    }
+
+    fn disable(self) {
+        GPIO.ien().modify(|w| w.set_ext(w.ext() & !self.mask()));
+    }
+
+    fn is_enabled(self) -> bool {
+        GPIO.ien().read().ext() & self.mask() != 0
+    }
+
+    fn is_raised(self) -> bool {
+        GPIO.if_().read().ext() & self.mask() != 0
+    }
+
+    fn clear(self) {
+        GPIO.ifc().write(|w| w.set_ext(self.mask()));
+    }
+
+    /// Select the pin which triggers the external interrupt. It must be in the same [`Group`].
+    fn bind(self, port: PortId, pin: u8) {
+        // Each register has 8 fields, 4 bits apart
+        let offset = (self as u8 % 8) * 4;
+        let set = |reg: &mut u32, mask: u32, value: u32| {
+            *reg = (*reg & !(mask << offset)) | (value << offset);
+        };
+        let port = port as u32;
+        let pin_in_group = pin as u32 % 4;
+
+        if (self as u8) < 8 {
+            GPIO.extipsell().modify(|w| set(&mut w.0, 0b1111, port));
+            GPIO.extipinsell()
+                .modify(|w| set(&mut w.0, 0b11, pin_in_group));
+        } else {
+            GPIO.extipselh().modify(|w| set(&mut w.0, 0b1111, port));
+            GPIO.extipinselh()
+                .modify(|w| set(&mut w.0, 0b11, pin_in_group));
+        }
+    }
+
+    /// Select the edge(s) which trigger the external interrupt
+    ///
+    /// This raises the flag if the pin is already at the level which follows that edge.
+    fn set_edge(self, edge: Option<Edge>) {
+        let rising = matches!(edge, Some(Edge::Rising | Edge::Both));
+        let falling = matches!(edge, Some(Edge::Falling | Edge::Both));
+        let select = |edges: u16, selected: bool| match selected {
+            true => edges | self.mask(),
+            false => edges & !self.mask(),
+        };
+        GPIO.extirise()
+            .modify(|w| w.set_extirise(select(w.extirise(), rising)));
+        GPIO.extifall()
+            .modify(|w| w.set_extifall(select(w.extifall(), falling)));
+    }
+
+    fn edge(self) -> Option<Edge> {
+        let rising = GPIO.extirise().read().extirise() & self.mask() != 0;
+        let falling = GPIO.extifall().read().extifall() & self.mask() != 0;
+        match (rising, falling) {
+            (true, true) => Some(Edge::Both),
+            (true, false) => Some(Edge::Rising),
+            (false, true) => Some(Edge::Falling),
+            (false, false) => None,
+        }
+    }
 }
 
 impl TryFrom<u8> for Id {
@@ -581,198 +683,4 @@ pub enum Edge {
     Falling,
     /// Both Rising and Falling edges
     Both,
-}
-
-/// Access functions for external interrupts Memory Mapped IO
-pub mod mmio {
-    use crate::gpio::{
-        exti::{Edge, Id},
-        port::PortId,
-    };
-
-    const SEL_GROUP_SIZE: u8 = 4;
-    /// Selection groups per register (either High or Low versions of `EXTIPSEL` and `EXTIPINSEL` registers)
-    const SEL_GROUPS: u8 = u32::BITS as u8 / SEL_GROUP_SIZE;
-    const SEL_PORT_BIT_MASK: u32 = 0x0F;
-    const SEL_PIN_BIT_MASK: u32 = 0b11;
-
-    pub(crate) fn exti_bind_unchecked(exti: Id, port: PortId, pin: u8) {
-        let gpio = gpio();
-        let offset = (exti as u8 % SEL_GROUPS) * SEL_GROUP_SIZE;
-        let port_reg_val = (port as u32) << offset;
-        let port_mask = SEL_PORT_BIT_MASK << offset;
-        let pin_reg_val = ((pin as u32) % SEL_GROUP_SIZE as u32) << offset;
-        let pin_mask = SEL_PIN_BIT_MASK << offset;
-
-        if exti_is_low_reg(exti) {
-            gpio.extipsell()
-                .modify(|w| w.0 = (w.0 & !port_mask) | port_reg_val);
-            gpio.extipinsell()
-                .modify(|w| w.0 = (w.0 & !pin_mask) | pin_reg_val);
-        } else {
-            gpio.extipselh()
-                .modify(|w| w.0 = (w.0 & !port_mask) | port_reg_val);
-            gpio.extipinselh()
-                .modify(|w| w.0 = (w.0 & !pin_mask) | pin_reg_val);
-        }
-    }
-
-    /// Get the pin binding (port, pin number) of the given external interrupt ID
-    pub fn exti_bind_get(exti: Id) -> (PortId, u8) {
-        let gpio = gpio();
-
-        let pin_base_id = (exti as u8 / SEL_GROUP_SIZE) * SEL_GROUP_SIZE;
-        let offset = (exti as u8 % SEL_GROUPS) * SEL_GROUP_SIZE;
-        let port_mask = SEL_PORT_BIT_MASK << offset;
-        let pin_mask = SEL_PIN_BIT_MASK << offset;
-
-        let (port_reg_val, pin_reg_val) = match exti_is_low_reg(exti) {
-            true => (gpio.extipsell().read().0, gpio.extipinsell().read().0),
-            false => (gpio.extipselh().read().0, gpio.extipinselh().read().0),
-        };
-        let port = ((port_reg_val & port_mask) >> offset) as u8;
-        let pin = ((pin_reg_val & pin_mask) >> offset) as u8 + pin_base_id;
-
-        (PortId::from_u8_unchecked(port), pin)
-    }
-
-    /// Enable given external interrupt
-    pub fn exti_enable(exti: Id) {
-        gpio()
-            .ien()
-            .modify(|w| w.set_ext(w.ext() | (1u16 << exti as u8)));
-    }
-
-    /// Check if external interrupt is enabled
-    pub fn exti_is_enabled(exti: Id) -> bool {
-        gpio().ien().read().ext() & (1u16 << exti as u8) != 0
-    }
-
-    /// Disable given external interrupt
-    pub fn exti_disable(exti: Id) {
-        gpio()
-            .ien()
-            .modify(|w| w.set_ext(w.ext() & !(1u16 << exti as u8)));
-    }
-
-    /// Checl if the interrupt flag is raised for the given external interrupt
-    pub fn exti_get(exti: Id) -> bool {
-        (gpio().if_().read().ext() & (1u16 << exti as u8)) != 0
-    }
-
-    /// Iterator over the raised flags of the enabled EVEN external interrupts
-    ///
-    /// The flags of disabled external interrupts are left out, so that they can be polled with [`exti_get`].
-    pub fn exti_flags_even() -> impl Iterator<Item = Id> {
-        let gpio = gpio();
-        let exti_cached_flags = gpio.if_().read().ext() & gpio.ien().read().ext();
-
-        (Id::Exti0 as u8..=Id::Exti14 as u8)
-            .step_by(2)
-            .filter(move |i| ((1u16 << *i) & exti_cached_flags) != 0)
-            .map(Id::from_u8_unchecked)
-    }
-
-    /// Iterator over the raised flags of the enabled ODD external interrupts
-    ///
-    /// The flags of disabled external interrupts are left out, so that they can be polled with [`exti_get`].
-    pub fn exti_flags_odd() -> impl Iterator<Item = Id> {
-        let gpio = gpio();
-        let exti_cached_flags = gpio.if_().read().ext() & gpio.ien().read().ext();
-
-        (Id::Exti1 as u8..=Id::Exti15 as u8)
-            .step_by(2)
-            .filter(move |i| ((1u16 << *i) & exti_cached_flags) != 0)
-            .map(Id::from_u8_unchecked)
-    }
-
-    /// Clear external interrupt flag
-    pub fn exti_clear(exti: Id) {
-        gpio().ifc().write(|w| w.set_ext(1u16 << exti as u8));
-    }
-
-    /// Select the edge which triggers the external interrupt
-    ///
-    /// This raises the external interrupt flag if the pin is already at the level which follows that edge.
-    pub fn exti_edge_select(exti: Id, edge: Edge) {
-        let gpio = gpio();
-        let exti_mask = 1u16 << exti as u8;
-
-        match edge {
-            Edge::Rising => {
-                gpio.extirise()
-                    .modify(|w| w.set_extirise(w.extirise() | exti_mask));
-                gpio.extifall()
-                    .modify(|w| w.set_extifall(w.extifall() & !exti_mask));
-            }
-            Edge::Falling => {
-                gpio.extirise()
-                    .modify(|w| w.set_extirise(w.extirise() & !exti_mask));
-                gpio.extifall()
-                    .modify(|w| w.set_extifall(w.extifall() | exti_mask));
-            }
-            Edge::Both => {
-                gpio.extirise()
-                    .modify(|w| w.set_extirise(w.extirise() | exti_mask));
-                gpio.extifall()
-                    .modify(|w| w.set_extifall(w.extifall() | exti_mask));
-            }
-        };
-    }
-
-    /// Get the edge(s) which trigger the external interrupt
-    pub fn exti_edge_get(exti: Id) -> Option<Edge> {
-        let gpio = gpio();
-        let exti_mask = 1u16 << exti as u8;
-
-        let rising = (gpio.extirise().read().extirise() & exti_mask) != 0;
-        let falling = (gpio.extifall().read().extifall() & exti_mask) != 0;
-
-        if rising && falling {
-            Some(Edge::Both)
-        } else if rising {
-            Some(Edge::Rising)
-        } else if falling {
-            Some(Edge::Falling)
-        } else {
-            None
-        }
-    }
-
-    /// Clear the edge(s) which trigger the external interrupt
-    pub fn exti_edge_clear(exti: Id, edge: Edge) {
-        let gpio = gpio();
-        let exti_mask = !(1u16 << exti as u8);
-
-        if edge == Edge::Rising || edge == Edge::Both {
-            gpio.extirise()
-                .modify(|w| w.set_extirise(w.extirise() & exti_mask));
-        }
-
-        if edge == Edge::Falling || edge == Edge::Both {
-            gpio.extifall()
-                .modify(|w| w.set_extifall(w.extifall() & exti_mask));
-        }
-    }
-
-    /// Enable energy mode 4 wake up for the given external interrupt
-    pub fn exti_enable_em4wu(exti: Id) {
-        gpio().ien().modify(|w| w.set_em4wu(1u16 << exti as u8));
-    }
-
-    /// Check if the pin with the given number can be bound to given Exti
-    pub const fn exti_is_bind_valid(exti: Id, pin: u8) -> bool {
-        let exti_group = exti as u8 / SEL_GROUP_SIZE;
-        let pin_group = pin / SEL_GROUP_SIZE;
-        exti_group == pin_group
-    }
-
-    const fn exti_is_low_reg(exti: Id) -> bool {
-        (exti as u8) < (Id::Exti8 as u8)
-    }
-
-    #[inline(always)]
-    fn gpio() -> crate::pac::gpio::Gpio {
-        crate::pac::GPIO
-    }
 }

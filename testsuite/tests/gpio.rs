@@ -28,13 +28,13 @@ fn count(flags: impl Iterator<Item = exti::Id>) {
 
 impl Handler<GPIO_EVEN> for CountingHandler {
     unsafe fn on_interrupt() {
-        count(exti::mmio::exti_flags_even());
+        count(exti::raised_even());
     }
 }
 
 impl Handler<GPIO_ODD> for CountingHandler {
     unsafe fn on_interrupt() {
-        count(exti::mmio::exti_flags_odd());
+        count(exti::raised_odd());
     }
 }
 
@@ -50,9 +50,10 @@ mod tests {
     use defmt::{assert, assert_eq};
     use efm32_s1_hal::{
         gpio::{
-            exti::{self, mmio, ExtiInput},
+            exti::{self, ExtiInput},
             Drive, Flex, Input, Level, OutputOpenDrain, Pull,
         },
+        pac::GPIO,
         Peripherals,
     };
     use testsuite::{
@@ -204,10 +205,12 @@ mod tests {
         exti.set_edge(exti::Edge::Both);
         exti.enable();
         let id = exti.id();
-        assert!(mmio::exti_is_enabled(id));
+        assert!(exti.is_enabled());
         drop(exti);
-        assert!(!mmio::exti_is_enabled(id));
-        assert!(mmio::exti_edge_get(id).is_none());
+        let mask = 1 << id as u8;
+        assert!(GPIO.ien().read().ext() & mask == 0);
+        assert!(GPIO.extirise().read().extirise() & mask == 0);
+        assert!(GPIO.extifall().read().extifall() & mask == 0);
         assert_eq!(pin.mode(), 0);
     }
 

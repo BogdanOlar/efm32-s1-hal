@@ -36,7 +36,8 @@
 //! ```
 
 pub mod algos;
-pub mod mmio;
+
+use crate::pac::{CMU, GPCRC};
 
 /// Cyclic Redundancy Check driver
 #[derive(Debug)]
@@ -48,18 +49,15 @@ impl Driver {
     /// Create the CRC driver, consuming the GPCRC peripheral singleton.
     pub fn new(peri: embassy_hal_internal::Peri<'static, crate::peripherals::Gpcrc>) -> Self {
         // Enable CRC clock
-        crate::pac::CMU.hfbusclken0().modify(|w| w.set_gpcrc(true));
+        CMU.hfbusclken0().modify(|w| w.set_gpcrc(true));
 
         Self { _peri: peri }
     }
 
     /// Create a CRC-16 algo
     pub fn into_algo_16(self, algo: &Algorithm<u16>) -> Crc<u16> {
-        mmio::reset();
-        mmio::set_algo_16(algo);
-        mmio::auto_init_set();
-        mmio::enable();
-        mmio::init();
+        let poly = algo.poly.reverse_bits();
+        start(Some(poly), algo.init.reverse_bits() as u32, algo.refin);
         Crc {
             driver: self,
             xorout: algo.xorout,
@@ -69,11 +67,7 @@ impl Driver {
 
     /// Create a CRC-32 algo (with a fixed `0x04C11DB7` polynomial supported by the peripheral)
     pub fn into_algo_32(self, algo: &Algorithm<u32>) -> Crc<u32> {
-        mmio::reset();
-        mmio::set_algo_32(algo);
-        mmio::auto_init_set();
-        mmio::enable();
-        mmio::init();
+        start(None, algo.init.reverse_bits(), algo.refin);
         Crc {
             driver: self,
             xorout: algo.xorout,
@@ -84,10 +78,26 @@ impl Driver {
     /// Destroy the CRC driver and release the GPCRC peripheral singleton
     pub fn release(self) -> embassy_hal_internal::Peri<'static, crate::peripherals::Gpcrc> {
         // Disable CRC clock
-        crate::pac::CMU.hfbusclken0().modify(|w| w.set_gpcrc(false));
+        CMU.hfbusclken0().modify(|w| w.set_gpcrc(false));
 
         self._peri
     }
+}
+
+/// Set up an algorithm, and load its initial value
+///
+/// `poly` is only for CRC-16, since the polynomial of CRC-32 is fixed. It's in reversed bit order, and so is `init`.
+fn start(poly: Option<u16>, init: u32, refin: bool) {
+    GPCRC.poly().write(|w| w.set_poly(poly.unwrap_or(0)));
+    GPCRC.init().write_value(init);
+    GPCRC.ctrl().modify(|w| {
+        w.set_bitreverse(!refin);
+        w.set_polysel(poly.is_some());
+        // Each result which is read starts a new calculation
+        w.set_autoinit(true);
+        w.set_en(true)
+    });
+    GPCRC.cmd().write(|w| w.set_init(true));
 }
 
 /// CRC algorithm
@@ -109,13 +119,21 @@ impl<W> Crc<W> {
         // TODO: use the `GPCRC_INPUTDATA`, `GPCRC_INPUTDATAHWORD` regs when possible, istead of always using the
         //       byte-sized `GPCRC_INPUTDATABYTE`
         for b in data {
-            mmio::input_u8(*b);
+            GPCRC.inputdatabyte().write(|w| w.set_inputdatabyte(*b));
+        }
+    }
+
+    /// Read the result, which also starts a new calculation. CRC-16 only uses the lower half.
+    fn result(&self) -> u32 {
+        match self.refout {
+            true => GPCRC.data().read(),
+            false => GPCRC.datarev().read(),
         }
     }
 
     /// Destroy this Algo and return the CRC driver used to create it
     pub fn release(self) -> Driver {
-        mmio::disable();
+        GPCRC.ctrl().modify(|w| w.set_en(false));
         self.driver
     }
 }
@@ -125,7 +143,7 @@ impl Crc<u16> {
     ///
     /// After calling this method, the Crc can be used again to calculate a new CRC with the same [`Algorithm`]
     pub fn finalize(&self) -> u16 {
-        mmio::data_u16(!self.refout) ^ self.xorout
+        self.result() as u16 ^ self.xorout
     }
 }
 
@@ -134,7 +152,7 @@ impl Crc<u32> {
     ///
     /// After calling this method, the Crc can be used again to calculate a new CRC with the same [`Algorithm`]
     pub fn finalize(&self) -> u32 {
-        mmio::data_u32(!self.refout) ^ self.xorout
+        self.result() ^ self.xorout
     }
 }
 

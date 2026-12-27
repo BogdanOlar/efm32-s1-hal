@@ -170,7 +170,6 @@ the peripherals which only the EFM32GG11B has, such as WTIMER, USB, ETH or QSPI.
 - `Timer`, `Pwm` and `Delay` each take a whole timer, so PWM and delays need two timers.
 - The PWM drivers also take a frequency in Hz (`new_with_frequency`, `set_frequency`), up to half the clock of the timer. It's
   rounded to a whole number of timer ticks, which makes a difference near the upper end.
-- `gpio::exti::mmio::exti_edge_select` can raise the interrupt flag without an edge. `ExtiInput::set_edge` handles that.
 - With an Embassy feature, the binary needs `embassy-time`'s `defmt-timestamp-uptime-us` feature, or its own
   `defmt::timestamp!`, to get timestamps in the logs.
 
@@ -225,7 +224,7 @@ which needs it.
 - `src/lib.rs`: `init()`, `Config`, `bind_interrupts!`, `SingleCycleRMW`
 - `src/chip/<chip>.rs`: everything which differs between the chips: peripherals, interrupts, pins of the packages and of the
   drivers, DMA requests, PRS signals, clock limits. The drivers have no `cfg` for a chip
-- `src/<module>/mod.rs`: driver. `efemb.rs`: its Embassy parts. `mmio.rs`: raw register helpers
+- `src/<module>/mod.rs`: driver. `efemb.rs`: its Embassy parts
 - `testsuite/`: on-device tests (`embedded-test`), a separate workspace member
   - `tests/`: chip tests, one file per driver. `tests/board/`: board tests
   - `src/chip/`, `src/board/`: what differs between the chips and between the boards. The rest of `src/`: shared checks
