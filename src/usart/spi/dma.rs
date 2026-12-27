@@ -2,14 +2,14 @@
 
 use crate::{
     dma::{
-        self, ChReqSel, DmaChannel, DmaResult,
+        self, ChReqSel,
         descriptor::{Descriptor, TransferDescriptor, UnitSize},
         list::{DescList, FinMode, TargetAddr},
         transfer::{ChannelTransfer, NoParams, TransferParams},
     },
     usart::{
-        UsartId, UsartInstance,
-        spi::{Config, SpiError, SpiLowLevel, SpiParts, TX_FILLER_BYTE},
+        Id, Instance,
+        spi::{Config, Error, Parts, SpiLowLevel, TX_FILLER_BYTE},
     },
 };
 // (Peri imported via crate)
@@ -21,15 +21,15 @@ const DESC_COUNT: usize = 6;
 /// Dma-based Spi driver
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Spi<'d, T: UsartInstance> {
+pub struct Spi<'d, T: Instance> {
     low_level: SpiLowLevel<'d, T>,
-    tx: DmaChannel,
-    rx: DmaChannel,
+    tx: dma::Channel,
+    rx: dma::Channel,
     tx_descriptors: [Descriptor; DESC_COUNT],
     rx_descriptors: [Descriptor; DESC_COUNT],
 }
 
-impl<'d, T: UsartInstance> Spi<'d, T> {
+impl<'d, T: Instance> Spi<'d, T> {
     /// Spi Master implementation using Dma channels.
     ///
     /// Implements both [`embedded_hal::spi::SpiBus`], as well as `embedded_hal_async::spi::SpiBus` (if one of the
@@ -43,10 +43,10 @@ impl<'d, T: UsartInstance> Spi<'d, T> {
     ///
     /// For example, use `into_spi_dma(dma.ch1, dma.ch0)` (TX=ch1, RX=ch0) rather than `into_spi_dma(dma.ch0, dma.ch1)`.
     pub fn new(
-        pins: SpiParts<'d, T>,
+        pins: Parts<'d, T>,
         config: &Config,
-        mut tx: DmaChannel,
-        mut rx: DmaChannel,
+        mut tx: dma::Channel,
+        mut rx: dma::Channel,
     ) -> Self {
         let low_level = SpiLowLevel::new(pins, config);
         tx.reset();
@@ -77,7 +77,7 @@ impl<'d, T: UsartInstance> Spi<'d, T> {
         &'stl mut self,
         read: &'stl mut [Word],
         write: &'stl [Word],
-    ) -> Result<SpiTransfer<'stl, TxParam<'stl, Word>, RxParam<'stl, Word>>, SpiError> {
+    ) -> Result<Transfer<'stl, TxParam<'stl, Word>, RxParam<'stl, Word>>, Error> {
         // FIXME: unit is limited to Byte until we convince the Spi to accept other `UnitSize`s
         let unit = UnitSize::Byte;
         let write_addr = write.as_ptr().addr();
@@ -99,11 +99,11 @@ impl<'d, T: UsartInstance> Spi<'d, T> {
             let tx = self
                 .tx
                 .peripheral_transfer(&tx_desc, true, TxParam { _write: write })?;
-            Ok(SpiTransfer::new(tx, rx))
+            Ok(Transfer::new(tx, rx))
         } else {
-            // Create a dummy spi transfer which resolves on the first poll with SpiTransfer::try_resolve()
+            // Create a dummy spi transfer which resolves on the first poll with Transfer::try_resolve()
 
-            Ok(SpiTransfer::new(
+            Ok(Transfer::new(
                 self.tx
                     .dummy_peripheral_transfer(TxParam { _write: write })?,
                 self.rx.dummy_peripheral_transfer(RxParam { _read: read })?,
@@ -116,12 +116,12 @@ impl<'d, T: UsartInstance> Spi<'d, T> {
     /// The contents of `words` are written to the slave, and the received words are stored into the same `words`
     /// buffer, overwriting it.
     ///
-    /// Dropping the returned [`SpiTransfer`] before it's done cancels the transfer. `words` then holds a mix of received
+    /// Dropping the returned [`Transfer`] before it's done cancels the transfer. `words` then holds a mix of received
     /// words and words which were to be written.
     pub fn transfer_in_place_nb<'stl, Word: Copy + 'static>(
         &'stl mut self,
         words: &'stl mut [Word],
-    ) -> Result<SpiTransfer<'stl, NoParams, RxParam<'stl, Word>>, SpiError> {
+    ) -> Result<Transfer<'stl, NoParams, RxParam<'stl, Word>>, Error> {
         // FIXME: unit is limited to Byte until we convince the Spi to accept other `UnitSize`s
         let unit = UnitSize::Byte;
         let addr = words.as_mut_ptr().addr();
@@ -137,10 +137,10 @@ impl<'d, T: UsartInstance> Spi<'d, T> {
 
             let rx = self.rx.peripheral_transfer(&rx_desc, false, rx_params)?;
             let tx = self.tx.peripheral_transfer(&tx_desc, true, tx_params)?;
-            Ok(SpiTransfer::new(tx, rx))
+            Ok(Transfer::new(tx, rx))
         } else {
-            // Create a dummy spi transfer which resolves on the first poll with SpiTransfer::try_resolve()
-            Ok(SpiTransfer::new(
+            // Create a dummy spi transfer which resolves on the first poll with Transfer::try_resolve()
+            Ok(Transfer::new(
                 self.tx.dummy_peripheral_transfer(tx_params)?,
                 self.rx.dummy_peripheral_transfer(rx_params)?,
             ))
@@ -149,8 +149,8 @@ impl<'d, T: UsartInstance> Spi<'d, T> {
 
     /// Wait until all operations have completed and the bus is idle.
     pub fn flush_blocking<'stl, TXP: TransferParams<'stl>, RXP: TransferParams<'stl>>(
-        mut transfer: SpiTransfer<'stl, TXP, RXP>,
-    ) -> Result<(), SpiError> {
+        mut transfer: Transfer<'stl, TXP, RXP>,
+    ) -> Result<(), Error> {
         loop {
             if let Some(t) = transfer.try_resolve() {
                 break t;
@@ -166,7 +166,7 @@ impl<'d, T: UsartInstance> Spi<'d, T> {
         &mut self,
         read: &mut [Word],
         write: &[Word],
-    ) -> Result<(), SpiError> {
+    ) -> Result<(), Error> {
         // FIXME: unit is limited to Byte until we convince the Spi to accept other `UnitSize`s
         let unit = UnitSize::Byte;
         let write_addr = write.as_ptr().addr();
@@ -205,7 +205,7 @@ impl<'d, T: UsartInstance> Spi<'d, T> {
     pub async fn transfer_in_place_async<Word: Copy + 'static>(
         &mut self,
         words: &mut [Word],
-    ) -> Result<(), SpiError> {
+    ) -> Result<(), Error> {
         // FIXME: unit is limited to Byte until we convince the Spi to accept other `UnitSize`s
         let unit = UnitSize::Byte;
         let addr = words.as_ptr().addr();
@@ -242,7 +242,7 @@ impl<'d, T: UsartInstance> Spi<'d, T> {
         tx_units: usize,
         rx_addr: usize,
         rx_units: usize,
-    ) -> Result<(TransferDescriptor, TransferDescriptor), SpiError> {
+    ) -> Result<(TransferDescriptor, TransferDescriptor), Error> {
         let total_units = tx_units.max(rx_units);
         assert_ne!(total_units, 0);
 
@@ -365,20 +365,20 @@ impl<'d, T: UsartInstance> Spi<'d, T> {
     }
 
     /// Helper function to get the appropriate peripheral DMA channel trigger sources based on
-    /// the USART peripheral [`UsartId`]. Returns `(tx_source, rx_source)`.
-    const fn dma_sources(id: UsartId) -> (ChReqSel, ChReqSel) {
+    /// the USART peripheral [`Id`]. Returns `(tx_source, rx_source)`.
+    const fn dma_sources(id: Id) -> (ChReqSel, ChReqSel) {
         match id {
-            UsartId::Usart0 => (ChReqSel::Usart0TxBl, ChReqSel::Usart0RxDataAvl),
-            UsartId::Usart1 => (ChReqSel::Usart1TxBl, ChReqSel::Usart1RxDataAvl),
+            Id::Usart0 => (ChReqSel::Usart0TxBl, ChReqSel::Usart0RxDataAvl),
+            Id::Usart1 => (ChReqSel::Usart1TxBl, ChReqSel::Usart1RxDataAvl),
         }
     }
 }
 
-impl<'d, T: UsartInstance> ErrorType for Spi<'d, T> {
-    type Error = SpiError;
+impl<'d, T: Instance> ErrorType for Spi<'d, T> {
+    type Error = Error;
 }
 
-impl<'d, T: UsartInstance> embedded_hal::spi::SpiBus for Spi<'d, T> {
+impl<'d, T: Instance> embedded_hal::spi::SpiBus for Spi<'d, T> {
     fn read(&mut self, words: &mut [u8]) -> Result<(), Self::Error> {
         self.transfer(words, &[])
     }
@@ -388,7 +388,7 @@ impl<'d, T: UsartInstance> embedded_hal::spi::SpiBus for Spi<'d, T> {
     }
 
     fn transfer(&mut self, read: &mut [u8], write: &[u8]) -> Result<(), Self::Error> {
-        // unfortunatelly the transfer _has_ to be blocking, otherwise we can't guarantee that the DmaChannel, `read`,
+        // unfortunatelly the transfer _has_ to be blocking, otherwise we can't guarantee that the dma::Channel, `read`,
         // and `write` are not used while the transfer is active
         Self::flush_blocking(self.transfer_nb(read, write)?)
     }
@@ -405,7 +405,7 @@ impl<'d, T: UsartInstance> embedded_hal::spi::SpiBus for Spi<'d, T> {
 }
 
 #[cfg(feature = "_efemb")]
-impl<'d, T: UsartInstance> embedded_hal_async::spi::SpiBus for Spi<'d, T> {
+impl<'d, T: Instance> embedded_hal_async::spi::SpiBus for Spi<'d, T> {
     async fn read(&mut self, words: &mut [u8]) -> Result<(), Self::Error> {
         self.transfer_async(words, &[]).await
     }
@@ -429,12 +429,12 @@ impl<'d, T: UsartInstance> embedded_hal_async::spi::SpiBus for Spi<'d, T> {
 }
 
 /// Result of an SPI transfer, from the results of its TX and RX channels
-fn transfer_result(tx: DmaResult, rx: DmaResult) -> Result<(), SpiError> {
+fn transfer_result(tx: Result<(), dma::Error>, rx: Result<(), dma::Error>) -> Result<(), Error> {
     match (tx, rx) {
         (Ok(()), Ok(())) => Ok(()),
-        (Err(_), Ok(())) => Err(SpiError::Tx),
-        (Ok(()), Err(_)) => Err(SpiError::Rx),
-        (Err(_), Err(_)) => Err(SpiError::TxRx),
+        (Err(_), Ok(())) => Err(Error::Tx),
+        (Ok(()), Err(_)) => Err(Error::Rx),
+        (Err(_), Err(_)) => Err(Error::TxRx),
     }
 }
 
@@ -443,14 +443,14 @@ fn transfer_result(tx: DmaResult, rx: DmaResult) -> Result<(), SpiError> {
 /// Ensures that the Spi driver and the transfer buffers cannot be used while the transfer is still active.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct SpiTransfer<'stl, TXP: TransferParams<'stl>, RXP: TransferParams<'stl>> {
+pub struct Transfer<'stl, TXP: TransferParams<'stl>, RXP: TransferParams<'stl>> {
     tx: ChannelTransfer<'stl, TXP>,
-    tx_res: Option<DmaResult>,
+    tx_res: Option<Result<(), dma::Error>>,
     rx: ChannelTransfer<'stl, RXP>,
-    rx_res: Option<DmaResult>,
+    rx_res: Option<Result<(), dma::Error>>,
 }
 
-impl<'stl, TXP: TransferParams<'stl>, RXP: TransferParams<'stl>> SpiTransfer<'stl, TXP, RXP> {
+impl<'stl, TXP: TransferParams<'stl>, RXP: TransferParams<'stl>> Transfer<'stl, TXP, RXP> {
     fn new(tx: ChannelTransfer<'stl, TXP>, rx: ChannelTransfer<'stl, RXP>) -> Self {
         Self {
             tx,
@@ -463,7 +463,7 @@ impl<'stl, TXP: TransferParams<'stl>, RXP: TransferParams<'stl>> SpiTransfer<'st
     /// Poll the Spi transfer.
     ///
     /// Will only return the Result once, when the transfer is complete.
-    pub fn try_resolve(&mut self) -> Option<Result<(), SpiError>> {
+    pub fn try_resolve(&mut self) -> Option<Result<(), Error>> {
         if self.tx_res.is_none() {
             self.tx_res = self.tx.try_resolve();
         }

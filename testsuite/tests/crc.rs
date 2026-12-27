@@ -6,7 +6,7 @@
 #[embedded_test::tests]
 mod tests {
     use defmt::assert_eq;
-    use efm32_s1_hal::crc::{Algorithm, CrcDriver};
+    use efm32_s1_hal::crc::{Algorithm, Driver};
 
     /// Pairs of the same algorithm from the `crc` crate and from the HAL, and its name
     macro_rules! algorithms {
@@ -16,13 +16,13 @@ mod tests {
     }
 
     #[init]
-    fn init() -> CrcDriver {
-        CrcDriver::new(testsuite::init().Gpcrc)
+    fn init() -> Driver {
+        Driver::new(testsuite::init().Gpcrc)
     }
 
     /// The algorithms of the HAL, and the ones converted from the `crc` crate
     #[test]
-    fn crc16(mut driver: CrcDriver) {
+    fn crc16(mut driver: Driver) {
         for (lib_algo, hal_algo, name) in CRC16_ALGOS {
             let expected = crc::Crc::<u16>::new(lib_algo);
             for algo in [hal_algo, &Algorithm::from(*lib_algo)] {
@@ -38,7 +38,7 @@ mod tests {
     }
 
     #[test]
-    fn crc32(mut driver: CrcDriver) {
+    fn crc32(mut driver: Driver) {
         for (lib_algo, hal_algo, name) in CRC32_ALGOS {
             let expected = crc::Crc::<u32>::new(lib_algo);
             let crc = driver.into_algo_32(hal_algo);
@@ -53,7 +53,7 @@ mod tests {
 
     /// Same CRC should be calculated even if this is done in multiple calls to `update()`
     #[test]
-    fn split_blocking(driver: CrcDriver) {
+    fn split_blocking(driver: Driver) {
         let data = "123456789".as_bytes();
 
         // CRC-16
@@ -76,7 +76,7 @@ mod tests {
 
     /// Data width mixing
     #[test]
-    fn data_width_blocking(driver: CrcDriver) {
+    fn data_width_blocking(driver: Driver) {
         let crc_algo = driver.into_algo_16(&efm32_s1_hal::crc::algos::CRC_16_ARC);
 
         // 10 byte u8 array containing ASCII codes: '0' is `0x30`, '1' is `0x31`, '2' is `0x32`, etc.

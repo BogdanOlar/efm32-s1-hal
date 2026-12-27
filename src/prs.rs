@@ -1,8 +1,8 @@
 //! Peripheral Reflex System
 
 use crate::{
-    cmu::CmuClkOutId,
-    gpio::exti::ExtiId,
+    cmu,
+    gpio::exti,
     pac::{
         CMU,
         prs::{
@@ -21,23 +21,23 @@ trait SealedInstance {
 
 /// A PRS peripheral instance usable by the HAL Prs driver.
 #[allow(private_bounds)]
-pub trait PrsInstance: SealedInstance + embassy_hal_internal::PeripheralType + 'static {}
+pub trait Instance: SealedInstance + embassy_hal_internal::PeripheralType + 'static {}
 
 impl SealedInstance for peripherals::Prs {
     fn regs(&self) -> crate::pac::prs::Prs {
         crate::pac::PRS
     }
 }
-impl PrsInstance for peripherals::Prs {}
+impl Instance for peripherals::Prs {}
 
 /// Peripheral Reflex System driver
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Prs<'d, T: PrsInstance> {
+pub struct Prs<'d, T: Instance> {
     peri: Peri<'d, T>,
 }
 
-impl<'d, T: PrsInstance> Prs<'d, T> {
+impl<'d, T: Instance> Prs<'d, T> {
     /// New Peripheral Reflex System driver
     pub fn new(peri: Peri<'d, T>) -> Self {
         let instance = Self { peri };
@@ -371,7 +371,7 @@ pub enum ChSource {
     /// described in 26.3.5.1 Edge Interrupt Generation.
     ///
     /// GPIOPIN0 uses the selection for the EXTI0 interrupt, GPIOPIN1 uses the selection for the EXTI1 interrupt, etc.
-    Gpio(ExtiId),
+    Gpio(exti::Id),
     /// Low Energy Timer 0
     Letimer0(timer_le::ChannelId),
     /// Pulse Counter 0
@@ -379,7 +379,7 @@ pub enum ChSource {
     /// Cryotimer period
     Cryotimer,
     /// Clock Management Unit
-    Cmu(CmuClkOutId),
+    Cmu(cmu::ClkOutId),
     /// Core
     Cm4,
 }

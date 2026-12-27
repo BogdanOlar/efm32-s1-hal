@@ -18,12 +18,12 @@ use embassy_hal_internal::Peri;
 /// Acmp peripheral ID
 #[derive(Clone, Copy)]
 #[repr(u8)]
-enum AcmpId {
+enum Id {
     /// Acmp0 peripheral
     Acmp0,
 }
 
-impl AcmpId {
+impl Id {
     /// Acmp peripheral count
     #[cfg(feature = "_efemb")]
     const COUNT: usize = 1;
@@ -33,29 +33,29 @@ trait SealedInstance: embassy_hal_internal::PeripheralType + 'static {
     /// PAC register block of this Acmp instance
     const REGS: crate::pac::acmp::Acmp;
     /// Acmp peripheral ID
-    const ID: AcmpId;
+    const ID: Id;
 
     fn regs(&self) -> crate::pac::acmp::Acmp {
         Self::REGS
     }
 
-    fn id(&self) -> AcmpId {
+    fn id(&self) -> Id {
         Self::ID
     }
 }
 
 /// An analog comparator peripheral instance usable by the HAL Acmp driver.
 #[allow(private_bounds)]
-pub trait AcmpInstance: SealedInstance {
+pub trait Instance: SealedInstance {
     /// Interrupt of this Acmp instance
     type Interrupt: interrupt::typelevel::Interrupt;
 }
 
 impl SealedInstance for peripherals::Acmp0 {
     const REGS: crate::pac::acmp::Acmp = crate::pac::ACMP0;
-    const ID: AcmpId = AcmpId::Acmp0;
+    const ID: Id = Id::Acmp0;
 }
-impl AcmpInstance for peripherals::Acmp0 {
+impl Instance for peripherals::Acmp0 {
     type Interrupt = interrupt::typelevel::ACMP0;
 }
 
@@ -64,11 +64,11 @@ impl AcmpInstance for peripherals::Acmp0 {
 /// It clears the raised flags of the enabled interrupts, and passes them to the task awaiting `Acmp::interrupts`
 /// (with one of the `efemb-timdrv-*` features).
 /// The flags of the disabled interrupts are left untouched, so that they can be polled.
-pub struct InterruptHandler<T: AcmpInstance> {
+pub struct InterruptHandler<T: Instance> {
     _phantom: PhantomData<T>,
 }
 
-impl<T: AcmpInstance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandler<T> {
+impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandler<T> {
     unsafe fn on_interrupt() {
         let regs = T::REGS;
         let flags = Interrupts::new_unchecked(regs.if_().read().0 & regs.ien().read().0);
@@ -86,11 +86,11 @@ impl<T: AcmpInstance> interrupt::typelevel::Handler<T::Interrupt> for InterruptH
 /// Analog Comparator
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Acmp<'d, T: AcmpInstance> {
+pub struct Acmp<'d, T: Instance> {
     peri: Peri<'d, T>,
 }
 
-impl<'d, T: AcmpInstance> Acmp<'d, T> {
+impl<'d, T: Instance> Acmp<'d, T> {
     /// New Acmp driver
     ///
     /// The comparator's interrupt must be bound to [`InterruptHandler`] with [`crate::bind_interrupts!`], and is
@@ -377,7 +377,7 @@ impl From<Interrupts> for u32 {
 /// Acmp interrupts configuration
 #[derive(Debug, Default, Clone, Copy)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct InteruptsConfig {
+pub struct InterruptsConfig {
     /// Enable edge interrupts
     pub edge: Option<EdgeSelect>,
     /// Enable warmup interrupt
@@ -403,7 +403,7 @@ pub struct Config {
     /// Input connections to the positive and negative inputs of the comparator
     pub input_sel: InputSelection,
     /// Interrupts configuration
-    pub interrupts: InteruptsConfig,
+    pub interrupts: InterruptsConfig,
     /// Acmp enabled
     pub enabled: bool,
 }

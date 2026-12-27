@@ -10,8 +10,8 @@
 //! pwm.counter.set_frequency(2_000)?;
 //! ```
 
+use super::{ChannelPin, Instance, SealedChannels, channels, div_round, scale_duty};
 pub use super::{FrequencyError, Prescaler};
-use super::{SealedChannels, TimerInstance, TimerPin, channels, div_round, scale_duty};
 use crate::{
     cmu::Clocks,
     gpio::{Drive, Flex},
@@ -26,14 +26,14 @@ use embedded_hal::pwm::{ErrorType, SetDutyCycle};
 /// The timer runs while there is at least one [`Output`].
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Pwm<'d, T: TimerInstance> {
+pub struct Pwm<'d, T: Instance> {
     /// Sets the frequency
     pub counter: Counter<'d, T>,
     /// The channels, which can be converted to outputs
     pub channels: T::PwmChannels<'d>,
 }
 
-impl<'d, T: TimerInstance> Pwm<'d, T> {
+impl<'d, T: Instance> Pwm<'d, T> {
     /// New PWM driver, with a prescaler and a period in timer ticks
     ///
     /// See [`Counter::set_period`]. The timer is clocked by the `HFPERCLK`, whose frequency must not change afterwards.
@@ -73,13 +73,13 @@ impl<'d, T: TimerInstance> Pwm<'d, T> {
 /// Counter of a [`Pwm`], which sets the frequency of all its outputs
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Counter<'d, T: TimerInstance> {
+pub struct Counter<'d, T: Instance> {
     peri: Peri<'d, T>,
     /// Frequency of the timer clock before the timer's prescaler, in Hz
     clock: u32,
 }
 
-impl<'d, T: TimerInstance> Counter<'d, T> {
+impl<'d, T: Instance> Counter<'d, T> {
     /// Actual frequency in Hz, rounded
     ///
     /// It can differ from the requested one, see [`Counter::set_frequency`]. It's 0 for less than 0.5 Hz, which only
@@ -195,11 +195,11 @@ fn max_duty(regs: crate::pac::timer::Timer) -> u16 {
 /// PWM channel, which isn't connected to a pin yet
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Channel<'d, T: TimerInstance, const CN: u8> {
+pub struct Channel<'d, T: Instance, const CN: u8> {
     peri: Peri<'d, T>,
 }
 
-impl<'d, T: TimerInstance, const CN: u8> Channel<'d, T, CN> {
+impl<'d, T: Instance, const CN: u8> Channel<'d, T, CN> {
     /// The channel is turned off. The clock of the timer must be enabled.
     pub(super) fn new(peri: &Peri<'d, T>) -> Self {
         // SAFETY: each channel only changes its own registers, and the shared ones in a critical section
@@ -214,7 +214,7 @@ impl<'d, T: TimerInstance, const CN: u8> Channel<'d, T, CN> {
     /// Output the PWM on `pin`, with a duty cycle of 0
     ///
     /// The pin is configured as a push-pull output. Dropping the [`Output`] disconnects it.
-    pub fn into_output(self, pin: Peri<'d, impl TimerPin<T, CN>>) -> Output<'d, T> {
+    pub fn into_output(self, pin: Peri<'d, impl ChannelPin<T, CN>>) -> Output<'d, T> {
         let p = self.peri.regs();
         let channel = CN as usize;
         let loc = CcLoc::from_bits(pin.loc());
@@ -252,13 +252,13 @@ channels!(Channels4, Channel, 4: ch0 0, ch1 1, ch2 2, ch3 3);
 /// pin, and dropping the last one also stops the timer.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Output<'d, T: TimerInstance> {
+pub struct Output<'d, T: Instance> {
     peri: Peri<'d, T>,
     pin: Flex<'d>,
     channel: u8,
 }
 
-impl<'d, T: TimerInstance> SetDutyCycle for Output<'d, T> {
+impl<'d, T: Instance> SetDutyCycle for Output<'d, T> {
     fn max_duty_cycle(&self) -> u16 {
         max_duty(self.peri.regs())
     }
@@ -275,11 +275,11 @@ impl<'d, T: TimerInstance> SetDutyCycle for Output<'d, T> {
     }
 }
 
-impl<'d, T: TimerInstance> ErrorType for Output<'d, T> {
+impl<'d, T: Instance> ErrorType for Output<'d, T> {
     type Error = Infallible;
 }
 
-impl<'d, T: TimerInstance> Drop for Output<'d, T> {
+impl<'d, T: Instance> Drop for Output<'d, T> {
     fn drop(&mut self) {
         // Disconnect the pin first, so that it doesn't glitch to its GPIO output level when it isn't routed any more
         self.pin.set_as_disconnected();

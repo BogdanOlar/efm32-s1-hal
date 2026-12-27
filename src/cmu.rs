@@ -662,12 +662,12 @@ impl HfPerClockPrescaler {
     /// New Hf Peripheral Clock prescaler from a clock `divider` value
     ///
     /// `0 < divider <= 512`
-    pub const fn try_from_divider(divider: u16) -> Result<Self, CmuError> {
+    pub const fn try_from_divider(divider: u16) -> Result<Self, Error> {
         match divider {
             1..=512 => Ok(Self {
                 prescaler: divider - 1,
             }),
-            _ => Err(CmuError::InvalidHfPerDivider(divider)),
+            _ => Err(Error::InvalidHfPerDivider(divider)),
         }
     }
 
@@ -734,7 +734,7 @@ pub enum LfBClockSource {
 /// CMU Error
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CmuError {
+pub enum Error {
     /// Invalid value for the Hf Peripheral Clock divider
     InvalidHfPerDivider(u16),
 }
@@ -743,7 +743,7 @@ pub enum CmuError {
 #[derive(Debug, Default, Clone, Copy)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(u8)]
-pub enum CmuClkOutId {
+pub enum ClkOutId {
     /// CMU Clock Output 0
     #[default]
     Output0,
@@ -753,14 +753,14 @@ pub enum CmuClkOutId {
 
 /// Location for CMU pin 0
 /// Pins which can be used as CMU output implement this trait
-pub trait CmuPin0: Pin {
+pub trait ClkOut0Pin: Pin {
     /// Location value
     fn loc(&self) -> u8;
 }
 
 macro_rules! impl_clock_0_loc {
     ($loc:literal, $pin:ident) => {
-        impl CmuPin0 for crate::peripherals::$pin {
+        impl ClkOut0Pin for crate::peripherals::$pin {
             fn loc(&self) -> u8 {
                 $loc
             }
@@ -779,14 +779,14 @@ impl_clock_0_loc!(7, PF7);
 
 /// Location for CMU pin 1
 /// Pins which can be used as CMU output implement this trait
-pub trait CmuPin1: Pin {
+pub trait ClkOut1Pin: Pin {
     /// Location value
     fn loc(&self) -> u8;
 }
 
 macro_rules! impl_clock_1_loc {
     ($loc:literal, $pin:ident) => {
-        impl CmuPin1 for crate::peripherals::$pin {
+        impl ClkOut1Pin for crate::peripherals::$pin {
             fn loc(&self) -> u8 {
                 $loc
             }

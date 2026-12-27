@@ -8,7 +8,7 @@
 
 use core::sync::atomic::{AtomicU32, Ordering};
 use efm32_s1_hal::{
-    gpio::exti::{self, ExtiId},
+    gpio::exti,
     interrupt::typelevel::{Handler, GPIO_EVEN, GPIO_ODD},
 };
 
@@ -20,7 +20,7 @@ static COUNTS: [AtomicU32; 16] = [const { AtomicU32::new(0) }; 16];
 /// It's listed before `exti::InterruptHandler`, which clears the external interrupt flags.
 struct CountingHandler;
 
-fn count(flags: impl Iterator<Item = ExtiId>) {
+fn count(flags: impl Iterator<Item = exti::Id>) {
     for exti in flags {
         COUNTS[exti as usize].fetch_add(1, Ordering::SeqCst);
     }
@@ -50,7 +50,7 @@ mod tests {
     use defmt::{assert, assert_eq};
     use efm32_s1_hal::{
         gpio::{
-            exti::{mmio, ExtiEdge, ExtiId, ExtiInput},
+            exti::{self, mmio, ExtiInput},
             Drive, Flex, Input, Level, OutputOpenDrain, Pull,
         },
         Peripherals,
@@ -67,7 +67,7 @@ mod tests {
     };
 
     /// Number of interrupts raised by an external interrupt
-    fn count(exti: ExtiId) -> u32 {
+    fn count(exti: exti::Id) -> u32 {
         COUNTS[exti as usize].load(Ordering::SeqCst)
     }
 
@@ -144,9 +144,9 @@ mod tests {
         for (exti, pin) in [(&mut even, even_pin), (&mut odd, odd_pin)] {
             let id = exti.id();
             for (edge, on_fall, on_rise) in [
-                (ExtiEdge::Falling, 1, 0),
-                (ExtiEdge::Rising, 0, 1),
-                (ExtiEdge::Both, 1, 1),
+                (exti::Edge::Falling, 1, 0),
+                (exti::Edge::Rising, 0, 1),
+                (exti::Edge::Both, 1, 1),
             ] {
                 let start = count(id);
                 // Selecting the edge must not raise the flag, whether the interrupt is enabled or not
@@ -184,7 +184,7 @@ mod tests {
         let pin = PinId::of(&peri!(p, PIN_EVEN));
         let mut exti = ExtiInput::new(peri!(p, PIN_EVEN), peri!(p, EXTI_EVEN), Pull::Up, Irqs);
         settle();
-        exti.set_edge(ExtiEdge::Falling);
+        exti.set_edge(exti::Edge::Falling);
         assert!(!exti.is_pending());
 
         pin.pull(Level::Low);
@@ -201,7 +201,7 @@ mod tests {
         let pin = PinId::of(&peri!(p, PIN_EVEN));
         let mut exti = ExtiInput::new(peri!(p, PIN_EVEN), peri!(p, EXTI_EVEN), Pull::Up, Irqs);
         settle();
-        exti.set_edge(ExtiEdge::Both);
+        exti.set_edge(exti::Edge::Both);
         exti.enable();
         let id = exti.id();
         assert!(mmio::exti_is_enabled(id));

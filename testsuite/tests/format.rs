@@ -27,7 +27,7 @@ mod tests {
         prs::Prs,
         rtcc::{self, RtTimer},
         timer::{self, delay::Delay, pwm::Pwm, Timer},
-        usart::spi::{dma::Spi, Config, SpiParts},
+        usart::spi::{dma::Spi, Config, Parts},
         Peripherals,
     };
     use testsuite::peri;
@@ -94,7 +94,7 @@ mod tests {
         info!("{}", Prs::new(p.Prs));
 
         let dma = Dma::init(p.Ldma, Irqs);
-        let parts = SpiParts::new(
+        let parts = Parts::new(
             peri!(p, SPI0),
             peri!(p, SPI0_CLK),
             peri!(p, SPI0_TX),

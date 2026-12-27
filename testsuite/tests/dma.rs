@@ -12,9 +12,10 @@ mod tests {
     use crate::Irqs;
     use defmt::{assert, unwrap};
     use efm32_s1_hal::dma::{
+        self,
         descriptor::Descriptor,
         transfer::{ChannelTransfer, TransferParams},
-        Dma, DmaChannel, DmaError, DmaResult,
+        Dma,
     };
     use testsuite::{
         buf::{Buf, Pattern},
@@ -107,7 +108,9 @@ mod tests {
             .filter(|len| *len <= MAX_LENGTH)
     }
 
-    fn wait<'t>(mut transfer: ChannelTransfer<'t, impl TransferParams<'t>>) -> DmaResult {
+    fn wait<'t>(
+        mut transfer: ChannelTransfer<'t, impl TransferParams<'t>>,
+    ) -> Result<(), dma::Error> {
         loop {
             if let Some(result) = transfer.try_resolve() {
                 break result;
@@ -121,7 +124,7 @@ mod tests {
     }
 
     /// Copy [`PATTERN`] with all the [`LENGTHS`], as elements of type `W`
-    fn check<W: Word>(ch: &mut DmaChannel, buf: &mut Buf<MAX_LENGTH>) {
+    fn check<W: Word>(ch: &mut dma::Channel, buf: &mut Buf<MAX_LENGTH>) {
         for len in lengths::<W>() {
             let src = as_words::<W>(&PATTERN[..len]);
             let dst = as_words_mut::<W>(&mut buf.clear()[..len]);
@@ -200,7 +203,11 @@ mod tests {
         // SAFETY: only the DMA accesses the slice, which is what the test is for
         let src = unsafe { core::slice::from_raw_parts(chip::UNMAPPED as *const u8, dst.len()) };
         let result = wait(unwrap!(dma.ch0.memory_transfer(src, &mut dst)));
-        assert!(matches!(result, Err(DmaError::Transfer)), "got {}", result);
+        assert!(
+            matches!(result, Err(dma::Error::Transfer)),
+            "got {}",
+            result
+        );
     }
 
     #[cfg(feature = "efemb")]

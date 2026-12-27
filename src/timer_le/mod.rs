@@ -23,12 +23,12 @@ use embassy_hal_internal::Peri;
 /// LeTimer peripheral ID
 #[derive(Clone, Copy)]
 #[repr(u8)]
-enum LeTimerId {
+enum Id {
     /// Low Energy Timer 0
     LeTimer0,
 }
 
-impl LeTimerId {
+impl Id {
     /// Number of LeTimer peripherals
     #[cfg(feature = "_efemb")]
     const COUNT: usize = 1;
@@ -38,29 +38,29 @@ trait SealedInstance: embassy_hal_internal::PeripheralType + 'static {
     /// PAC register block of this timer instance
     const REGS: crate::pac::letimer::LeTimer;
     /// Timer peripheral ID
-    const ID: LeTimerId;
+    const ID: Id;
 
     fn regs(&self) -> crate::pac::letimer::LeTimer {
         Self::REGS
     }
 
-    fn id(&self) -> LeTimerId {
+    fn id(&self) -> Id {
         Self::ID
     }
 }
 
 /// A low-energy timer peripheral instance usable by the HAL timer driver.
 #[allow(private_bounds)]
-pub trait LeTimerInstance: SealedInstance + Send + Sync {
+pub trait Instance: SealedInstance + Send + Sync {
     /// Interrupt of this timer instance
     type Interrupt: interrupt::typelevel::Interrupt;
 }
 
 impl SealedInstance for peripherals::LeTimer0 {
     const REGS: crate::pac::letimer::LeTimer = crate::pac::LETIMER0;
-    const ID: LeTimerId = LeTimerId::LeTimer0;
+    const ID: Id = Id::LeTimer0;
 }
-impl LeTimerInstance for peripherals::LeTimer0 {
+impl Instance for peripherals::LeTimer0 {
     type Interrupt = interrupt::typelevel::LETIMER0;
 }
 
@@ -72,11 +72,11 @@ impl LeTimerInstance for peripherals::LeTimer0 {
 ///
 /// When `LETIMER0` is the embassy time driver (`efemb-timdrv-letim0-*` features), the time driver handles its
 /// interrupt itself, and the `LeTimer0` singleton isn't available.
-pub struct InterruptHandler<T: LeTimerInstance> {
+pub struct InterruptHandler<T: Instance> {
     _phantom: PhantomData<T>,
 }
 
-impl<T: LeTimerInstance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandler<T> {
+impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandler<T> {
     unsafe fn on_interrupt() {
         let regs = T::REGS;
         let flags = Interrupts::new_unchecked(regs.if_().read().0 & regs.ien().read().0);
@@ -95,11 +95,11 @@ impl<T: LeTimerInstance> interrupt::typelevel::Handler<T::Interrupt> for Interru
 /// Timer
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct LeTimer<'d, T: LeTimerInstance> {
+pub struct LeTimer<'d, T: Instance> {
     peri: Peri<'d, T>,
 }
 
-impl<'d, T: LeTimerInstance> LeTimer<'d, T> {
+impl<'d, T: Instance> LeTimer<'d, T> {
     /// Instantiate a LeTimer driver
     ///
     /// The timer's interrupt must be bound to [`InterruptHandler`] with [`crate::bind_interrupts!`], and is enabled in
@@ -480,15 +480,15 @@ impl From<Interrupts> for u32 {
     message = "`{Self}` can't be used as the pin of output {CN} of `{T}`",
     label = "this pin can't be routed to the LE timer output"
 )]
-pub trait LeTimerPin<T: LeTimerInstance, const CN: u8>: Pin {
+pub trait OutPin<T: Instance, const CN: u8>: Pin {
     /// Value to be written to LETIMERn_ROUTELOC0 register for the Pin implementing this trait
     fn loc(&self) -> u8;
 }
 
-/// Implement [`LeTimerPin`] for a pin, at a location of an output of LETIMER0
+/// Implement [`OutPin`] for a pin, at a location of an output of LETIMER0
 macro_rules! impl_le_timer_channel_loc {
     ($channel:literal, $loc:literal, $pin:ident) => {
-        impl LeTimerPin<peripherals::LeTimer0, $channel> for peripherals::$pin {
+        impl OutPin<peripherals::LeTimer0, $channel> for peripherals::$pin {
             fn loc(&self) -> u8 {
                 $loc
             }

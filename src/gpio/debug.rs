@@ -8,7 +8,7 @@
 //! to the debug function with [`reclaim`], or until the next reset (see the `use_debug_pins_as_gpio` feature).
 //!
 //! To give the pins back to the debug function later, lend them to the GPIO drivers with [`Peri::reborrow`] instead
-//! of moving them, so that the [`DebugGpioPins`] stay whole. [`reclaim`] can only be called once the drivers using
+//! of moving them, so that the [`Pins`] stay whole. [`reclaim`] can only be called once the drivers using
 //! the pins are dropped:
 //!
 //! ```rust,no_run
@@ -51,7 +51,7 @@ use embassy_hal_internal::Peri;
 #[allow(non_snake_case)]
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct DebugGpioPins {
+pub struct Pins {
     /// SWD clock / JTAG TCK pin (`DBG_SWCLKTCK`)
     pub PF0: Peri<'static, peripherals::PF0>,
     /// SWD data / JTAG TMS pin (`DBG_SWDIOTMS`)
@@ -68,7 +68,7 @@ pub struct DebugGpioPins {
 /// singleton is returned as the error, so that the release can be tried again later.
 pub fn release(
     pins: Peri<'static, peripherals::DebugPins>,
-) -> Result<DebugGpioPins, Peri<'static, peripherals::DebugPins>> {
+) -> Result<Pins, Peri<'static, peripherals::DebugPins>> {
     let gpio = crate::pac::GPIO;
 
     // Make sure Data In Disable is clear for port `F`, so that the released pins can be read
@@ -92,7 +92,7 @@ pub fn release(
 
     // SAFETY: the `DebugPins` singleton, consumed here, stands for these four pins
     unsafe {
-        Ok(DebugGpioPins {
+        Ok(Pins {
             PF0: peripherals::PF0::steal(),
             PF1: peripherals::PF1::steal(),
             PF2: peripherals::PF2::steal(),
@@ -106,7 +106,7 @@ pub fn release(
 /// This undoes [`release`]: the pins are returned to their reset configuration (disabled, `DOUT` cleared,
 /// over-voltage tolerance enabled), then their debug connections are re-enabled in `GPIO_ROUTEPEN`. A debugger can
 /// then attach again (without a reset).
-pub fn reclaim(pins: DebugGpioPins) -> Peri<'static, peripherals::DebugPins> {
+pub fn reclaim(pins: Pins) -> Peri<'static, peripherals::DebugPins> {
     const MASK: u32 = 0b1111;
     let port = crate::pac::GPIO.port(PortId::F as usize);
 
@@ -132,7 +132,7 @@ pub fn reclaim(pins: DebugGpioPins) -> Peri<'static, peripherals::DebugPins> {
         });
     });
 
-    // SAFETY: the `DebugGpioPins`, consumed above, stood for the `DebugPins` singleton
+    // SAFETY: the `Pins`, consumed above, stood for the `DebugPins` singleton
     unsafe { peripherals::DebugPins::steal() }
 }
 

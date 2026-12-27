@@ -1,32 +1,32 @@
 //! Async timer
 
-use crate::acmp::{AcmpId, AcmpInstance, Interrupts};
+use crate::acmp::{Id, Instance, Interrupts};
 use core::sync::atomic::AtomicU32;
 use embassy_hal_internal::Peri;
 
-static ACMP_WAKERS: [embassy_sync::waitqueue::AtomicWaker; AcmpId::COUNT] =
+static ACMP_WAKERS: [embassy_sync::waitqueue::AtomicWaker; Id::COUNT] =
     [const { embassy_sync::waitqueue::AtomicWaker::new() }; _];
-static ACMP_RAW_FLAGS: [AtomicU32; AcmpId::COUNT] = [const { AtomicU32::new(0) }; _];
+static ACMP_RAW_FLAGS: [AtomicU32; Id::COUNT] = [const { AtomicU32::new(0) }; _];
 
 /// Called by the Acmp interrupt handler with the (cleared) flags of the enabled interrupts
-pub(super) fn on_interrupt(id: AcmpId, flags: Interrupts) {
+pub(super) fn on_interrupt(id: Id, flags: Interrupts) {
     // Accumulate flags until the future consumes them, so none are lost if several IRQs fire before it is polled
     ACMP_RAW_FLAGS[id as usize].fetch_or(flags.into(), core::sync::atomic::Ordering::SeqCst);
 
     ACMP_WAKERS[id as usize].wake();
 }
 
-pub(super) struct InterruptsFuture<'d, T: AcmpInstance> {
+pub(super) struct InterruptsFuture<'d, T: Instance> {
     peri: Peri<'d, T>,
 }
 
-impl<'d, T: AcmpInstance> InterruptsFuture<'d, T> {
+impl<'d, T: Instance> InterruptsFuture<'d, T> {
     pub(super) fn new(peri: Peri<'d, T>) -> Self {
         Self { peri }
     }
 }
 
-impl<'d, T: AcmpInstance> core::future::Future for InterruptsFuture<'d, T> {
+impl<'d, T: Instance> core::future::Future for InterruptsFuture<'d, T> {
     type Output = Interrupts;
 
     fn poll(

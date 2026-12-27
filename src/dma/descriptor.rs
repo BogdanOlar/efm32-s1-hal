@@ -1,14 +1,14 @@
 //! DMA Descriptors
 //!
 
-use crate::dma::DmaError;
+use crate::dma::Error;
 
 /// XFER Descriptor
 ///
 /// This descriptor defines a typical data transfer which may be a Normal or Link transfer.
 ///
 /// This is the only descriptor which can be written directly to a LDMA Channel's registers
-/// [`crate::dma::DmaChannel::set_descriptor()`]
+/// [`crate::dma::Channel::set_descriptor()`]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[derive(Default, Clone, Copy, Debug)]
 pub struct TransferDescriptor {
@@ -762,7 +762,7 @@ impl TransferCount {
 }
 
 impl TryFrom<usize> for TransferCount {
-    type Error = DmaError;
+    type Error = Error;
 
     fn try_from(value: usize) -> Result<Self, Self::Error> {
         if (value > 0) && (value <= Descriptor::MAX_TRANSFER_UNITS) {
@@ -770,7 +770,7 @@ impl TryFrom<usize> for TransferCount {
                 count: value as u16,
             })
         } else {
-            Err(DmaError::InvalidTransferSize)
+            Err(Error::InvalidTransferSize)
         }
     }
 }

@@ -1,19 +1,19 @@
 //! DMA Channel transfer
 //!
 
-use crate::dma::{ChannelId, DmaChannel, DmaResult, irq};
+use crate::dma::{Channel, ChannelId, Error, irq};
 
 /// DMA channel transfer
 #[derive(Debug)]
 pub struct ChannelTransfer<'tl, P: TransferParams<'tl>> {
     /// DMA channel
-    pub(crate) ch: &'tl mut DmaChannel,
+    pub(crate) ch: &'tl mut Channel,
     /// DMA Channel transfer parameters.
     _params: P,
 }
 
 impl<'tl, P: TransferParams<'tl>> ChannelTransfer<'tl, P> {
-    pub(crate) fn new(ch: &'tl mut DmaChannel, _params: P) -> Self {
+    pub(crate) fn new(ch: &'tl mut Channel, _params: P) -> Self {
         Self { ch, _params }
     }
 
@@ -27,7 +27,7 @@ impl<'tl, P: TransferParams<'tl>> ChannelTransfer<'tl, P> {
     /// If the transfer has completed then the transfer is disabled and the transfer result is returned.
     /// Will only return `Some` **ONCE**, when the transfer is complete.
     ///
-    pub fn try_resolve(&mut self) -> Option<DmaResult> {
+    pub fn try_resolve(&mut self) -> Option<Result<(), Error>> {
         if let Some(transfer_result) =
             critical_section::with(|cs| irq::irq_ch_take(cs, self.ch.id()))
         {

@@ -7,9 +7,9 @@ use defmt::unwrap;
 use efm32_s1_hal::{
     dma::descriptor::Descriptor,
     pac::usart::Usart,
-    usart::spi::{Config, SpiError, TX_FILLER_BYTE},
+    usart::spi::{Config, Error, MODE_2, TX_FILLER_BYTE},
 };
-use embedded_hal::spi::{SpiBus, MODE_2};
+use embedded_hal::spi::SpiBus;
 
 /// Largest number of bytes moved by one DMA descriptor
 pub const BLOCK: usize = Descriptor::MAX_TRANSFER_UNITS;
@@ -34,7 +34,7 @@ fn received(tx: usize) -> impl Fn(usize) -> u8 {
 }
 
 /// `transfer` with all the combinations of TX and RX lengths, alternating between the SPIs
-pub fn check_transfer<const K: usize>(mut spis: [&mut dyn SpiBus<Error = SpiError>; K]) {
+pub fn check_transfer<const K: usize>(mut spis: [&mut dyn SpiBus<Error = Error>; K]) {
     let mut buf = Buf::<MAX_LENGTH>::new();
     for tx in LENGTHS {
         for rx in LENGTHS {
@@ -48,7 +48,7 @@ pub fn check_transfer<const K: usize>(mut spis: [&mut dyn SpiBus<Error = SpiErro
 
 /// `write`, then `read`, which must not receive anything from the `write`. Once with a `flush` in between, and once
 /// without, after two `write`s.
-pub fn check_write_read(spi: &mut dyn SpiBus<Error = SpiError>) {
+pub fn check_write_read(spi: &mut dyn SpiBus<Error = Error>) {
     let mut buf = Buf::<MAX_LENGTH>::new();
     for flush in [true, false] {
         for len in LENGTHS {
@@ -80,7 +80,7 @@ pub fn fill(buf: &mut Buf<MAX_LENGTH>, len: usize) -> &mut [u8] {
 }
 
 /// `transfer_in_place` with all the lengths. Leaves the SPI with an inverted receiver input.
-pub fn check_transfer_in_place(spi: &mut dyn SpiBus<Error = SpiError>, regs: Usart) {
+pub fn check_transfer_in_place(spi: &mut dyn SpiBus<Error = Error>, regs: Usart) {
     let mut buf = Buf::<MAX_LENGTH>::new();
     invert_rx(regs);
     for len in LENGTHS {
@@ -91,7 +91,7 @@ pub fn check_transfer_in_place(spi: &mut dyn SpiBus<Error = SpiError>, regs: Usa
 
 /// Async version of [`check_transfer`]. The buffer is borrowed, to keep it out of the future.
 pub async fn check_transfer_async(
-    spi: &mut impl embedded_hal_async::spi::SpiBus<Error = SpiError>,
+    spi: &mut impl embedded_hal_async::spi::SpiBus<Error = Error>,
     buf: &mut Buf<MAX_LENGTH>,
 ) {
     for tx in LENGTHS {
@@ -104,7 +104,7 @@ pub async fn check_transfer_async(
 
 /// Async version of [`check_write_read`], only with a `flush`
 pub async fn check_write_read_async(
-    spi: &mut impl embedded_hal_async::spi::SpiBus<Error = SpiError>,
+    spi: &mut impl embedded_hal_async::spi::SpiBus<Error = Error>,
     buf: &mut Buf<MAX_LENGTH>,
 ) {
     for len in LENGTHS {
@@ -117,7 +117,7 @@ pub async fn check_write_read_async(
 
 /// Async version of [`check_transfer_in_place`]
 pub async fn check_transfer_in_place_async(
-    spi: &mut impl embedded_hal_async::spi::SpiBus<Error = SpiError>,
+    spi: &mut impl embedded_hal_async::spi::SpiBus<Error = Error>,
     regs: Usart,
     buf: &mut Buf<MAX_LENGTH>,
 ) {

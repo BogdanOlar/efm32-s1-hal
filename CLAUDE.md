@@ -149,10 +149,10 @@ be bound. Features which start with `_` are private.
 | `rtcc` | `RtTimer::new(p.Rtcc, Irqs, &config)` | |
 | `acmp` | `Acmp::new(p.Acmp0, Irqs, &config)` | |
 | `dma` | `Dma::init(p.Ldma, Irqs)`, then `ch0`..`ch7` | |
-| `usart::spi` | `SpiBlocking::new(SpiParts::new(p.Usart0, clk, tx, rx), &config)` | `SpiBus` |
+| `usart::spi` | `SpiBlocking::new(Parts::new(p.Usart0, clk, tx, rx), &config)` | `SpiBus` |
 | `usart::spi::dma` | `Spi::new(parts, &config, tx_channel, rx_channel)` | `SpiBus`, async `SpiBus` |
 | `prs` | `Prs::new(p.Prs).split()` | |
-| `crc` | `CrcDriver::new(p.Gpcrc).into_algo_16(&algo)` or `.into_algo_32(&algo)` | |
+| `crc` | `Driver::new(p.Gpcrc).into_algo_16(&algo)` or `.into_algo_32(&algo)` | |
 | `cmu` | `Cmu::new(p.Cmu)` | |
 
 There are no drivers yet for I2C, UART, LEUART, ADC, IDAC, PCNT, WDOG, CRYOTIMER, CRYPTO and EMU (sleep modes). Their
@@ -226,12 +226,13 @@ which needs it.
 - `new` is the constructor which can't fail, unless every way to create the driver can. The others are named after what they
   take: `Pwm::new_with_frequency`. Rather than returning an error for a wrong value, take a type which can't hold one, and
   which the user creates: `pwm::Ticks`. Don't panic.
-- Users never need the PAC for what the HAL covers: the public API takes and returns types of the HAL, and each module exports
-  all the types which its functions need, also the ones from another module.
+- Users never need the PAC for what the HAL covers: the public API takes and returns types of the HAL. A module also exports the
+  types which its functions need from its parent module or from another crate: `timer::pwm::Prescaler`, `usart::spi::Mode`.
 - Users write the module name, so a type name doesn't repeat it: `timer::Config`, not `TimerConfig`. There is no prelude.
-- The older modules don't follow these rules everywhere yet. New code has to.
-- A driver stores its `Peri<'d, T>`, and is generic over a sealed `XInstance` trait if there can be more than one instance.
-- A pin trait takes the instance too (`UsartTxPin<T>`, `TimerPin<T, CN>`), since each instance can have its own pins.
+  The drivers themselves are the exception: `timer::Timer`, `gpio::exti::ExtiInput`.
+- A driver stores its `Peri<'d, T>`, and is generic over the `Instance` trait of its module if there can be more than one
+  instance. The registers and the number of an instance are in the private trait `SealedInstance`.
+- A pin trait takes the instance too (`spi::TxPin<T>`, `timer::ChannelPin<T, CN>`), since each instance can have its own pins.
 - Check register behaviour in the reference manual **and** the errata, and cite the section in a comment when it isn't
   obvious.
 - Use `sc_set` / `sc_clear` for atomic bit changes, but never on the EMU, RMU and CRYOTIMER, which don't support them, nor on

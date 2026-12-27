@@ -24,7 +24,7 @@ mod tests {
         timer::{
             pwm::{Prescaler, Pwm, Ticks},
             CaptureEdge, CaptureEvent, ChannelConfig, ChannelMode, Config, FrequencyError,
-            Interrupt, Timer, TimerInstance,
+            Instance, Interrupt, Timer,
         },
         Peripherals,
     };
@@ -319,7 +319,7 @@ mod tests {
     const TOP: u16 = 999;
 
     /// Run the timer for a few periods, and return which channels had a compare match
-    fn compare_matches<T: TimerInstance>(mut timer: Timer<'_, T>) -> [bool; 4] {
+    fn compare_matches<T: Instance>(mut timer: Timer<'_, T>) -> [bool; 4] {
         timer.start();
         asm::delay(4 * u32::from(TOP));
         [

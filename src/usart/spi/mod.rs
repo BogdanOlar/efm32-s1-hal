@@ -6,14 +6,14 @@ pub mod dma;
 
 use crate::pac::usart::vals::{Clkloc, Cshold, Cssetup, Databits, Parity, Rxloc, Stopbits, Txloc};
 use crate::{
-    dma::DmaError,
     gpio::{Drive, Flex, Pin, Pull},
     peripherals,
-    usart::{UsartId, UsartInstance},
+    usart::{Id, Instance},
 };
 use core::cmp::max;
 use embassy_hal_internal::Peri;
-use embedded_hal::spi::{Error, ErrorKind, ErrorType, Mode, Phase, Polarity, SpiBus};
+use embedded_hal::spi::{ErrorKind, ErrorType, SpiBus};
+pub use embedded_hal::spi::{MODE_0, MODE_1, MODE_2, MODE_3, Mode, Phase, Polarity};
 
 /// SPI filler byte
 ///
@@ -25,16 +25,16 @@ pub const TX_FILLER_BYTE: u8 = 0xFF;
 const FIFO_SIZE: u8 = 3;
 
 /// Blocking Spi master
-pub struct SpiBlocking<'d, T: UsartInstance> {
+pub struct SpiBlocking<'d, T: Instance> {
     low_level: SpiLowLevel<'d, T>,
     /// Number of bytes which were sent, but whose received byte wasn't read yet. At most [`FIFO_SIZE`], so that neither
     /// the TX nor the RX buffer overflows.
     in_flight: u8,
 }
 
-impl<'d, T: UsartInstance> SpiBlocking<'d, T> {
+impl<'d, T: Instance> SpiBlocking<'d, T> {
     /// New blocking SPI master
-    pub fn new(parts: SpiParts<'d, T>, config: &Config) -> Self {
+    pub fn new(parts: Parts<'d, T>, config: &Config) -> Self {
         Self {
             low_level: SpiLowLevel::new(parts, config),
             in_flight: 0,
@@ -69,18 +69,18 @@ impl<'d, T: UsartInstance> SpiBlocking<'d, T> {
     ///
     /// The end of the transmission (`TXC`) doesn't mean that the byte is there: it can come later with
     /// [`Config::with_sms_delay`], which delays the last sample.
-    fn receive(&mut self) -> Result<u8, SpiError> {
+    fn receive(&mut self) -> Result<u8, Error> {
         let usart_p = self.low_level.peri.regs();
-        wait_until(|| usart_p.status().read().rxdatav(), SpiError::RxUnderflow)?;
+        wait_until(|| usart_p.status().read().rxdatav(), Error::RxUnderflow)?;
         self.in_flight -= 1;
         Ok(usart_p.rxdata().read().rxdata())
     }
 
     /// Same as two calls to [`Self::receive`], but faster. There must be at least two bytes in flight.
     #[inline(always)]
-    fn receive_double(&mut self) -> Result<[u8; 2], SpiError> {
+    fn receive_double(&mut self) -> Result<[u8; 2], Error> {
         let usart_p = self.low_level.peri.regs();
-        wait_until(|| usart_p.status().read().rxfull(), SpiError::RxUnderflow)?;
+        wait_until(|| usart_p.status().read().rxfull(), Error::RxUnderflow)?;
         self.in_flight -= 2;
         // A read takes both bytes out of the buffer
         let received = usart_p.rxdouble().read();
@@ -89,7 +89,7 @@ impl<'d, T: UsartInstance> SpiBlocking<'d, T> {
 
     /// Wait until there is space for two bytes, by discarding received bytes
     #[inline(always)]
-    fn make_space(&mut self) -> Result<(), SpiError> {
+    fn make_space(&mut self) -> Result<(), Error> {
         if self.in_flight == FIFO_SIZE {
             self.receive_double()?;
         } else if self.in_flight == FIFO_SIZE - 1 {
@@ -99,7 +99,7 @@ impl<'d, T: UsartInstance> SpiBlocking<'d, T> {
     }
 
     /// Discard the bytes received during the bytes in flight, which come from a `write`
-    fn discard_received(&mut self) -> Result<(), SpiError> {
+    fn discard_received(&mut self) -> Result<(), Error> {
         while self.in_flight > 0 {
             self.receive()?;
         }
@@ -108,7 +108,7 @@ impl<'d, T: UsartInstance> SpiBlocking<'d, T> {
 }
 
 /// Wait for a `condition` which depends on the SPI clock, or return `error` if it takes too long
-fn wait_until(condition: impl Fn() -> bool, error: SpiError) -> Result<(), SpiError> {
+fn wait_until(condition: impl Fn() -> bool, error: Error) -> Result<(), Error> {
     // TODO: maybe calculate a counter based on minimum possible baudrate.
     // The current value was determined empirically with a requested 1Hz baudrate in *Release* build (actually it's
     // ~316 Hz, with a Peripheral clock @ 19 Mhz).
@@ -127,19 +127,19 @@ fn wait_until(condition: impl Fn() -> bool, error: SpiError) -> Result<(), SpiEr
 
 /// SPI master
 ///
-/// Which pins may serve as CLK/TX/RX is enforced at compile time by [`SpiParts::new`].
+/// Which pins may serve as CLK/TX/RX is enforced at compile time by [`Parts::new`].
 ///
 /// The SPI operating parameters are supplied via [`Config`].
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-struct SpiLowLevel<'d, T: UsartInstance> {
+struct SpiLowLevel<'d, T: Instance> {
     peri: Peri<'d, T>,
     pin_clk: Flex<'d>,
     pin_tx: Flex<'d>,
     pin_rx: Flex<'d>,
 }
 
-impl<'d, T: UsartInstance> Drop for SpiLowLevel<'d, T> {
+impl<'d, T: Instance> Drop for SpiLowLevel<'d, T> {
     fn drop(&mut self) {
         // Disconnect the pins first, so that they don't glitch to their GPIO output level when they aren't routed any
         // more, which could be a clock edge
@@ -150,8 +150,8 @@ impl<'d, T: UsartInstance> Drop for SpiLowLevel<'d, T> {
     }
 }
 
-impl<'d, T: UsartInstance> SpiLowLevel<'d, T> {
-    pub(crate) fn new(pins: SpiParts<'d, T>, config: &Config) -> Self {
+impl<'d, T: Instance> SpiLowLevel<'d, T> {
+    pub(crate) fn new(pins: Parts<'d, T>, config: &Config) -> Self {
         let mut instance = Self {
             peri: pins.peri,
             pin_clk: pins.pin_clk,
@@ -345,30 +345,30 @@ impl<'d, T: UsartInstance> SpiLowLevel<'d, T> {
 
         match self.peri.id() {
             // Only USART0 has IrDA
-            UsartId::Usart0 => usart_p.irctrl().write_value(Default::default()),
+            Id::Usart0 => usart_p.irctrl().write_value(Default::default()),
             // Only USART1 has I2S
-            UsartId::Usart1 => usart_p.i2sctrl().write_value(Default::default()),
+            Id::Usart1 => usart_p.i2sctrl().write_value(Default::default()),
         }
     }
 }
 
 /// The USART peripheral and CLK/TX/RX pins an [`dma::Spi`] driver is built from.
 ///
-/// `SpiParts` is constructed via [`SpiParts::new`], which enforces at compile time that:
-///   - the CLK pin is usable as the SPI clock output ([`UsartClkPin`]),
-///   - the TX pin is usable as the SPI MOSI/TX output ([`UsartTxPin`]),
-///   - the RX pin is usable as the SPI MISO/RX input ([`UsartRxPin`]).
+/// `Parts` is constructed via [`Parts::new`], which enforces at compile time that:
+///   - the CLK pin is usable as the SPI clock output ([`ClkPin`]),
+///   - the TX pin is usable as the SPI MOSI/TX output ([`TxPin`]),
+///   - the RX pin is usable as the SPI MISO/RX input ([`RxPin`]).
 ///
 /// The USART peripheral is selected by passing its singleton (`p.Usart0` or `p.Usart1`, from [`crate::init`]),
 /// which is moved into the [`dma::Spi`] driver by [`dma::Spi::new`], so the same peripheral cannot be used to build a second
-/// `Spi`. `SpiParts::new` erases the pins into [`Flex`] drivers (reading the routing locations first), so `SpiParts`
+/// `Spi`. `Parts::new` erases the pins into [`Flex`] drivers (reading the routing locations first), so `Parts`
 /// is not generic over the pins.
 ///
-/// `SpiParts` only carries the peripheral and pin routing; the SPI operating mode, baudrate, bit
+/// `Parts` only carries the peripheral and pin routing; the SPI operating mode, baudrate, bit
 /// order, loopback and sample delay are all configured via the [`Config`] passed to [`dma::Spi::new`].
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct SpiParts<'d, T: UsartInstance> {
+pub struct Parts<'d, T: Instance> {
     peri: Peri<'d, T>,
     pin_clk: Flex<'d>,
     pin_tx: Flex<'d>,
@@ -378,7 +378,7 @@ pub struct SpiParts<'d, T: UsartInstance> {
     rx_loc: u8,
 }
 
-impl<'d, T: UsartInstance> SpiParts<'d, T> {
+impl<'d, T: Instance> Parts<'d, T> {
     /// Collect the USART peripheral and its CLK/TX/RX pins for an [`dma::Spi`] driver.
     ///
     /// The USART peripheral is selected by passing its singleton (`p.Usart0` or `p.Usart1`). The trait bounds
@@ -390,9 +390,9 @@ impl<'d, T: UsartInstance> SpiParts<'d, T> {
     /// first. Pass `p.PC6.reborrow()` (etc.) instead of `p.PC6` to use the pins again after the driver is dropped.
     pub fn new(
         peri: Peri<'d, T>,
-        pin_clk: Peri<'d, impl UsartClkPin<T>>,
-        pin_tx: Peri<'d, impl UsartTxPin<T>>,
-        pin_rx: Peri<'d, impl UsartRxPin<T>>,
+        pin_clk: Peri<'d, impl ClkPin<T>>,
+        pin_tx: Peri<'d, impl TxPin<T>>,
+        pin_rx: Peri<'d, impl RxPin<T>>,
     ) -> Self {
         // Read the routing locations before erasing the pins, since the location traits are only implemented for the
         // pin singletons
@@ -534,7 +534,7 @@ impl Config {
 /// SPI Errors
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum SpiError {
+pub enum Error {
     /// Tx underflow
     TxUnderflow,
     /// Rx underflow
@@ -548,27 +548,27 @@ pub enum SpiError {
     /// TX and RX Error
     TxRx,
     /// SPI DMA error
-    Dma(DmaError),
+    Dma(crate::dma::Error),
 }
 
-impl From<DmaError> for SpiError {
-    fn from(value: DmaError) -> Self {
+impl From<crate::dma::Error> for Error {
+    fn from(value: crate::dma::Error) -> Self {
         Self::Dma(value)
     }
 }
 
-impl Error for SpiError {
+impl embedded_hal::spi::Error for Error {
     fn kind(&self) -> ErrorKind {
         ErrorKind::Other
     }
 }
 
 // Implementations for `ErrorType` to be used by `SpiBus` `embedded-hal` trait
-impl<'d, T: UsartInstance> ErrorType for SpiBlocking<'d, T> {
-    type Error = SpiError;
+impl<'d, T: Instance> ErrorType for SpiBlocking<'d, T> {
+    type Error = Error;
 }
 
-impl<'d, T: UsartInstance> SpiBus<u8> for SpiBlocking<'d, T> {
+impl<'d, T: Instance> SpiBus<u8> for SpiBlocking<'d, T> {
     fn read(&mut self, words: &mut [u8]) -> Result<(), Self::Error> {
         self.transfer(words, &[])
     }
@@ -636,7 +636,7 @@ impl<'d, T: UsartInstance> SpiBus<u8> for SpiBlocking<'d, T> {
         // once something was sent. `TXIDLE` is still set right after a write to the TX buffer, but the transmitter has
         // started if all the bytes were received.
         let usart_p = self.low_level.peri.regs();
-        wait_until(|| usart_p.status().read().txidle(), SpiError::TxUnderflow)
+        wait_until(|| usart_p.status().read().txidle(), Error::TxUnderflow)
     }
 }
 
@@ -648,19 +648,19 @@ impl<'d, T: UsartInstance> SpiBus<u8> for SpiBlocking<'d, T> {
     message = "`{Self}` can't be used as the CLK pin of `{T}`",
     label = "this pin can't be routed to the CLK signal of the USART"
 )]
-pub trait UsartClkPin<T: UsartInstance>: Pin {
+pub trait ClkPin<T: Instance>: Pin {
     /// `USARTn_ROUTELOC0` value which selects this pin
     fn loc(&self) -> u8;
 }
 
-/// Implement [`UsartClkPin`] for a pin, at a location of a USART, or of both USARTs, which use the same pins
+/// Implement [`ClkPin`] for a pin, at a location of a USART, or of both USARTs, which use the same pins
 macro_rules! impl_clock_loc {
     ($loc:literal, $pin:ident) => {
         impl_clock_loc!(Usart0, $loc, $pin);
         impl_clock_loc!(Usart1, $loc, $pin);
     };
     ($usart:ident, $loc:literal, $pin:ident) => {
-        impl UsartClkPin<peripherals::$usart> for peripherals::$pin {
+        impl ClkPin<peripherals::$usart> for peripherals::$pin {
             fn loc(&self) -> u8 {
                 $loc
             }
@@ -709,19 +709,19 @@ impl_clock_loc!(31, PA1);
     message = "`{Self}` can't be used as the TX pin of `{T}`",
     label = "this pin can't be routed to the TX signal of the USART"
 )]
-pub trait UsartTxPin<T: UsartInstance>: Pin {
+pub trait TxPin<T: Instance>: Pin {
     /// `USARTn_ROUTELOC0` value which selects this pin
     fn loc(&self) -> u8;
 }
 
-/// Implement [`UsartTxPin`] for a pin, at a location of a USART, or of both USARTs, which use the same pins
+/// Implement [`TxPin`] for a pin, at a location of a USART, or of both USARTs, which use the same pins
 macro_rules! impl_tx_loc {
     ($loc:literal, $pin:ident) => {
         impl_tx_loc!(Usart0, $loc, $pin);
         impl_tx_loc!(Usart1, $loc, $pin);
     };
     ($usart:ident, $loc:literal, $pin:ident) => {
-        impl UsartTxPin<peripherals::$usart> for peripherals::$pin {
+        impl TxPin<peripherals::$usart> for peripherals::$pin {
             fn loc(&self) -> u8 {
                 $loc
             }
@@ -770,19 +770,19 @@ impl_tx_loc!(31, PF7);
     message = "`{Self}` can't be used as the RX pin of `{T}`",
     label = "this pin can't be routed to the RX signal of the USART"
 )]
-pub trait UsartRxPin<T: UsartInstance>: Pin {
+pub trait RxPin<T: Instance>: Pin {
     /// `USARTn_ROUTELOC0` value which selects this pin
     fn loc(&self) -> u8;
 }
 
-/// Implement [`UsartRxPin`] for a pin, at a location of a USART, or of both USARTs, which use the same pins
+/// Implement [`RxPin`] for a pin, at a location of a USART, or of both USARTs, which use the same pins
 macro_rules! impl_rx_loc {
     ($loc:literal, $pin:ident) => {
         impl_rx_loc!(Usart0, $loc, $pin);
         impl_rx_loc!(Usart1, $loc, $pin);
     };
     ($usart:ident, $loc:literal, $pin:ident) => {
-        impl UsartRxPin<peripherals::$usart> for peripherals::$pin {
+        impl RxPin<peripherals::$usart> for peripherals::$pin {
             fn loc(&self) -> u8 {
                 $loc
             }
@@ -833,19 +833,19 @@ impl_rx_loc!(31, PA0);
     message = "`{Self}` can't be used as the CS pin of `{T}`",
     label = "this pin can't be routed to the CS signal of the USART"
 )]
-pub trait UsartCsPin<T: UsartInstance>: Pin {
+pub trait CsPin<T: Instance>: Pin {
     /// `USARTn_ROUTELOC0` value which selects this pin
     fn loc(&self) -> u8;
 }
 
-/// Implement [`UsartCsPin`] for a pin, at a location of a USART, or of both USARTs, which use the same pins
+/// Implement [`CsPin`] for a pin, at a location of a USART, or of both USARTs, which use the same pins
 macro_rules! impl_cs_loc {
     ($loc:literal, $pin:ident) => {
         impl_cs_loc!(Usart0, $loc, $pin);
         impl_cs_loc!(Usart1, $loc, $pin);
     };
     ($usart:ident, $loc:literal, $pin:ident) => {
-        impl UsartCsPin<peripherals::$usart> for peripherals::$pin {
+        impl CsPin<peripherals::$usart> for peripherals::$pin {
             fn loc(&self) -> u8 {
                 $loc
             }

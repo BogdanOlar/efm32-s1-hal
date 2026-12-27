@@ -3,11 +3,11 @@
 //! # Blocking
 //!
 //! ```rust,no_run
-//! let p = Peripherals::take().unwrap();
+//! let p = efm32_s1_hal::init(Default::default());
 //!
 //! let data: &[u8] = "123456789".as_bytes();
 //!
-//! let driver: crc::Driver = Driver::new(p.gpcrc);
+//! let driver = crc::Driver::new(p.Gpcrc);
 //!
 //! // Create a CRC with a particular Algorithm
 //! let crc_algo = driver.into_algo_16(&crc::algos::CRC_16_ARC);
@@ -40,11 +40,11 @@ pub mod mmio;
 
 /// Cyclic Redundancy Check driver
 #[derive(Debug)]
-pub struct CrcDriver {
+pub struct Driver {
     _peri: embassy_hal_internal::Peri<'static, crate::peripherals::Gpcrc>,
 }
 
-impl CrcDriver {
+impl Driver {
     /// Create the CRC driver, consuming the GPCRC peripheral singleton.
     pub fn new(peri: embassy_hal_internal::Peri<'static, crate::peripherals::Gpcrc>) -> Self {
         // Enable CRC clock
@@ -94,7 +94,7 @@ impl CrcDriver {
 #[derive(Debug)]
 // #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Crc<W> {
-    driver: CrcDriver,
+    driver: Driver,
     xorout: W,
     refout: bool,
 }
@@ -114,7 +114,7 @@ impl<W> Crc<W> {
     }
 
     /// Destroy this Algo and return the CRC driver used to create it
-    pub fn release(self) -> CrcDriver {
+    pub fn release(self) -> Driver {
         mmio::disable();
         self.driver
     }

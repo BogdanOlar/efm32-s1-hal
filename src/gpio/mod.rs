@@ -292,7 +292,7 @@ impl defmt::Format for AnyPin {
     }
 }
 
-/// Implement [`Pin`] and [`exti::ExtiPin`] for each pin singleton
+/// Implement [`Pin`] and [`exti::GroupPin`] for each pin singleton
 macro_rules! impl_pins {
     ($(($name:ident, $port:ident, $pin:literal, $group:ident)),* $(,)?) => {
         $(
@@ -313,7 +313,7 @@ macro_rules! impl_pins {
                 }
             }
 
-            impl exti::ExtiPin for peripherals::$name {
+            impl exti::GroupPin for peripherals::$name {
                 type Group = exti::$group;
             }
         )*
@@ -767,7 +767,7 @@ impl_digital!(Flex: input, output);
 /// GPIO module errors
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum GpioError {
+pub enum Error {
     /// Conversion of the given u8 to a [`port::DriveSlewRate`] failed
     InvalidSlewRate(u8),
 
@@ -784,7 +784,7 @@ pub enum GpioError {
     InvalidExiValue(u8),
 }
 
-impl digital::Error for GpioError {
+impl digital::Error for Error {
     fn kind(&self) -> digital::ErrorKind {
         ErrorKind::Other
     }

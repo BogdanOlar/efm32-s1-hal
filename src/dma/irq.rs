@@ -1,7 +1,7 @@
 //! DMA interrupt handling
 
 use crate::{
-    dma::{CHANNEL_COUNT, ChannelId, DmaError, DmaResult, mmio},
+    dma::{CHANNEL_COUNT, ChannelId, Error, mmio},
     interrupt,
 };
 use core::{
@@ -10,18 +10,20 @@ use core::{
 };
 use critical_section::{CriticalSection, Mutex};
 
-/// Communication channels between DMA IRQ and the main thread. One for each `DmaChannel`
-static IRQ_CHANNELS: Mutex<RefCell<[Option<DmaResult>; CHANNEL_COUNT]>> =
+type TransferResult = Result<(), Error>;
+
+/// Communication channels between DMA IRQ and the main thread. One for each `Channel`
+static IRQ_CHANNELS: Mutex<RefCell<[Option<TransferResult>; CHANNEL_COUNT]>> =
     Mutex::new(RefCell::new([None; _]));
 
 /// Channels with an ongoing transfer, one bit each. The interrupt handler only reports the results of these channels
 static ARMED: AtomicU8 = AtomicU8::new(0);
 
-pub(crate) fn irq_ch_take(cs: CriticalSection, id: ChannelId) -> Option<DmaResult> {
+pub(crate) fn irq_ch_take(cs: CriticalSection, id: ChannelId) -> Option<TransferResult> {
     IRQ_CHANNELS.borrow(cs).borrow_mut()[id as usize].take()
 }
 
-pub(crate) fn irq_ch_set(cs: CriticalSection, id: ChannelId, new: Option<DmaResult>) {
+pub(crate) fn irq_ch_set(cs: CriticalSection, id: ChannelId, new: Option<TransferResult>) {
     IRQ_CHANNELS.borrow(cs).borrow_mut()[id as usize] = new;
 }
 
@@ -36,7 +38,7 @@ pub(crate) fn disarm(id: ChannelId) {
 }
 
 /// Report the result of a channel's transfer, if it's armed
-fn complete(id: ChannelId, result: DmaResult) {
+fn complete(id: ChannelId, result: TransferResult) {
     if ARMED.load(Ordering::Acquire) & (1 << id as u8) == 0 {
         return;
     }
@@ -65,7 +67,7 @@ impl interrupt::typelevel::Handler<interrupt::typelevel::LDMA> for InterruptHand
         if let Some(id) = mmio::ch_error() {
             mmio::if_error_clear();
             mmio::ifc_set(id);
-            complete(id, Err(DmaError::Transfer));
+            complete(id, Err(Error::Transfer));
         }
 
         // process channel done flags

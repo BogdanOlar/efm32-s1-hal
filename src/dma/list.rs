@@ -2,7 +2,7 @@
 //!
 
 use crate::dma::{
-    ChannelId, DmaError,
+    ChannelId, Error,
     descriptor::{
         Addr, AddrInc, AddrMode, Descriptor, ImmediateDescriptor, LoopTransferDescriptor,
         StructType, SyncDescriptor, TransferCount, TransferDescriptor, UnitSize,
@@ -32,34 +32,34 @@ impl<'a> DescList<'a> {
     }
 
     /// Convenience method to [`DescList::push()`] [`TransferDescriptor`] to the descriptor list
-    pub fn push_transfer(&mut self, desc_bld: TransferDescriptor) -> Result<(), DmaError> {
+    pub fn push_transfer(&mut self, desc_bld: TransferDescriptor) -> Result<(), Error> {
         self.push(desc_bld)
     }
 
     /// Convenience method to [`DescList::push()`] [`LoopTransferDescriptor`] to the descriptor list
-    pub fn push_loop(&mut self, desc_bld: LoopTransferDescriptor) -> Result<(), DmaError> {
+    pub fn push_loop(&mut self, desc_bld: LoopTransferDescriptor) -> Result<(), Error> {
         self.push(desc_bld)
     }
 
     /// Convenience method to [`DescList::push()`] [`SyncDescriptor`] to the descriptor list
-    pub fn push_sync(&mut self, desc_bld: SyncDescriptor) -> Result<(), DmaError> {
+    pub fn push_sync(&mut self, desc_bld: SyncDescriptor) -> Result<(), Error> {
         self.push(desc_bld)
     }
 
     /// Convenience method to [`DescList::push()`] [`ImmediateDescriptor`] to the descriptor list
-    pub fn push_immediate(&mut self, desc_bld: ImmediateDescriptor) -> Result<(), DmaError> {
+    pub fn push_immediate(&mut self, desc_bld: ImmediateDescriptor) -> Result<(), Error> {
         self.push(desc_bld)
     }
 
     /// Add the given descriptor to the list
-    pub fn push<T>(&mut self, desc_bld: T) -> Result<(), DmaError>
+    pub fn push<T>(&mut self, desc_bld: T) -> Result<(), Error>
     where
         T: Into<ListDescriptor> + Copy,
     {
         let desc = self
             .descriptors
             .get_mut(self.index)
-            .ok_or(DmaError::DescriptorListOverflow)?;
+            .ok_or(Error::DescriptorListOverflow)?;
 
         *desc = match desc_bld.into() {
             ListDescriptor::Transfer(desc_bld) => desc_bld.into_inner(),
@@ -75,27 +75,27 @@ impl<'a> DescList<'a> {
     }
 
     /// Convenience method to [`DescList::push_linked()`] [`TransferDescriptor`] to the descriptor list
-    pub fn push_transfer_linked(&mut self, desc_bld: TransferDescriptor) -> Result<(), DmaError> {
+    pub fn push_transfer_linked(&mut self, desc_bld: TransferDescriptor) -> Result<(), Error> {
         self.push_linked(desc_bld)
     }
 
     /// Convenience method to [`DescList::push_linked()`] [`LoopTransferDescriptor`] to the descriptor list
-    pub fn push_loop_linked(&mut self, desc_bld: LoopTransferDescriptor) -> Result<(), DmaError> {
+    pub fn push_loop_linked(&mut self, desc_bld: LoopTransferDescriptor) -> Result<(), Error> {
         self.push_linked(desc_bld)
     }
 
     /// Convenience method to [`DescList::push_linked()`] [`SyncDescriptor`] to the descriptor list
-    pub fn push_sync_linked(&mut self, desc_bld: SyncDescriptor) -> Result<(), DmaError> {
+    pub fn push_sync_linked(&mut self, desc_bld: SyncDescriptor) -> Result<(), Error> {
         self.push_linked(desc_bld)
     }
 
     /// Convenience method to [`DescList::push_linked()`] [`ImmediateDescriptor`] to the descriptor list
-    pub fn push_immediate_linked(&mut self, desc_bld: ImmediateDescriptor) -> Result<(), DmaError> {
+    pub fn push_immediate_linked(&mut self, desc_bld: ImmediateDescriptor) -> Result<(), Error> {
         self.push_linked(desc_bld)
     }
 
     /// Add the given descriptor to the list, and link it to the previous descriptor
-    pub fn push_linked<T>(&mut self, desc_bld: T) -> Result<(), DmaError>
+    pub fn push_linked<T>(&mut self, desc_bld: T) -> Result<(), Error>
     where
         T: Into<ListDescriptor> + Copy,
     {
@@ -152,12 +152,9 @@ impl<'a> DescList<'a> {
     ///
     /// # Errors
     ///
-    /// This returns a `DmaError::InvalidDescriptorList` if the list is empty. Makes no sense to use a Link Descriptor
+    /// This returns an `Error::InvalidDescriptorList` if the list is empty. Makes no sense to use a Link Descriptor
     /// which links to an empty list.
-    pub fn try_into_link_descriptor(
-        mut self,
-        mode: FinMode,
-    ) -> Result<TransferDescriptor, DmaError> {
+    pub fn try_into_link_descriptor(mut self, mode: FinMode) -> Result<TransferDescriptor, Error> {
         self.finalize(mode)?;
         let mut descr = Descriptor::const_default();
         descr.struct_type_set(StructType::Transfer);
@@ -182,8 +179,8 @@ impl<'a> DescList<'a> {
     ///
     /// # Errors
     ///
-    /// If the list is empty, `DmaError::InvalidDescriptorList` is returned
-    fn finalize(&mut self, mode: FinMode) -> Result<(), DmaError> {
+    /// If the list is empty, `Error::InvalidDescriptorList` is returned
+    fn finalize(&mut self, mode: FinMode) -> Result<(), Error> {
         if let Some(prev_list_desc) = self.prev.take() {
             if let Some(prev_desc) = self.descriptors.get_mut(self.index - 1) {
                 match mode {
@@ -217,7 +214,7 @@ impl<'a> DescList<'a> {
         }
 
         // List is empty
-        Err(DmaError::InvalidDescriptorList)
+        Err(Error::InvalidDescriptorList)
     }
 }
 
@@ -314,7 +311,7 @@ pub(crate) fn reduced(
     unit_count: usize,
     ignore_sreq: bool,
     desc_list: &mut DescList,
-) -> Result<TransferDescriptor, DmaError> {
+) -> Result<TransferDescriptor, Error> {
     const NON_LOOP_TRANSFER_COUNT: usize = 2;
     const MAX_LOOP_COUNT: usize = u8::MAX as usize;
     const MAX_TRANSFER_COUNT: usize =
@@ -323,7 +320,7 @@ pub(crate) fn reduced(
     let transfer_count = unit_count.div_ceil(Descriptor::MAX_TRANSFER_UNITS);
 
     if transfer_count > MAX_TRANSFER_COUNT {
-        return Err(DmaError::InvalidTransferSize);
+        return Err(Error::InvalidTransferSize);
     }
 
     let (src_addr, src_addr_inc) = match src {
@@ -395,7 +392,7 @@ pub(crate) fn reduced(
 }
 
 /// Construct an "extended" descriptor list and return a Transfer LINK Descriptor suitable to be written to the DMA
-/// Channel in order to trigger the transfer with [`crate::dma::DmaChannel::link_load()`].
+/// Channel in order to trigger the transfer with [`crate::dma::Channel::link_load()`].
 ///
 /// This is "extended" because it can use an `ImmediateDescriptor` to write the loop count value to the DMA Channel if
 /// necessary.
@@ -428,7 +425,7 @@ pub(crate) fn extended(
     unit_count: usize,
     ignore_sreq: bool,
     desc_list: &mut DescList,
-) -> Result<(), DmaError> {
+) -> Result<(), Error> {
     const NON_LOOP_TRANSFER_COUNT: usize = 2;
     const MAX_TRANSFER_COUNT: usize =
         u8::MAX as usize * Descriptor::MAX_TRANSFER_UNITS + NON_LOOP_TRANSFER_COUNT;
@@ -436,7 +433,7 @@ pub(crate) fn extended(
     let transfer_count = unit_count.div_ceil(Descriptor::MAX_TRANSFER_UNITS);
 
     if transfer_count > MAX_TRANSFER_COUNT {
-        return Err(DmaError::InvalidTransferSize);
+        return Err(Error::InvalidTransferSize);
     }
 
     let (src_addr, src_addr_inc) = match src {

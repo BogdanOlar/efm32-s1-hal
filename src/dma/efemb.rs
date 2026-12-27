@@ -2,7 +2,7 @@
 //!
 
 use crate::dma::{
-    CHANNEL_COUNT, DmaChannel, DmaResult,
+    CHANNEL_COUNT, Channel, Error,
     descriptor::TransferDescriptor,
     irq,
     transfer::{ChannelTransfer, MemoryTransferParams, TransferParams},
@@ -12,10 +12,10 @@ use embassy_sync::waitqueue::AtomicWaker;
 /// Embassy task wakers for each DMA channel
 pub(super) static DMA_WAKERS: [AtomicWaker; CHANNEL_COUNT] = [const { AtomicWaker::new() }; _];
 
-impl DmaChannel {
+impl Channel {
     /// Async memory-to-memory DMA transfer.
     ///
-    /// Async version of [`DmaChannel::memory_transfer()`]: the task is woken up by the DMA interrupt when the transfer
+    /// Async version of [`Channel::memory_transfer()`]: the task is woken up by the DMA interrupt when the transfer
     /// is done. If a linked descriptor list is needed, then the `dst` is used as storage. This allows transfers of any
     /// length.
     ///
@@ -25,7 +25,7 @@ impl DmaChannel {
     ///
     /// # Errors
     ///
-    /// Returns [`DmaError::BufferSizeMismatch`](crate::dma::DmaError::BufferSizeMismatch) if `src` and `dst` have
+    /// Returns [`Error::BufferSizeMismatch`] if `src` and `dst` have
     /// different lengths, OR the error of the transfer itself.
     ///
     /// # Examples
@@ -38,7 +38,7 @@ impl DmaChannel {
         &'tl mut self,
         src: &'tl [Word],
         dst: &'tl mut [Word],
-    ) -> DmaResult {
+    ) -> Result<(), Error> {
         self.cancel();
 
         match Self::m2m_descriptors(src, dst)? {
@@ -59,7 +59,7 @@ impl DmaChannel {
         desc: &TransferDescriptor,
         with_sw_trigger: bool,
         params: P,
-    ) -> DmaResult {
+    ) -> Result<(), Error> {
         self.cancel();
 
         // Have the interrupt handler report this transfer's result (and wake this task)
@@ -82,7 +82,7 @@ impl<'tl, P: TransferParams<'tl>> TransferFuture<'tl, P> {
 }
 
 impl<'tl, P: TransferParams<'tl>> core::future::Future for TransferFuture<'tl, P> {
-    type Output = DmaResult;
+    type Output = Result<(), Error>;
 
     fn poll(
         mut self: core::pin::Pin<&mut Self>,

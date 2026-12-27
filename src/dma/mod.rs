@@ -31,33 +31,30 @@ use embassy_hal_internal::Peri;
 /// Number of DMA channels
 const CHANNEL_COUNT: usize = 1 << 3;
 
-/// DMA transfer result
-pub type DmaResult = Result<(), DmaError>;
-
 /// DMA driver
 ///
-/// Exposes the eight DMA channels. Each [`DmaChannel`] holds a copy of the LDMA peripheral
+/// Exposes the eight DMA channels. Each [`Channel`] holds a copy of the LDMA peripheral
 /// singleton (a zero-sized type created via `steal()`), ensuring the peripheral ownership is
 /// tied to the channel's lifetime.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Dma {
     /// DMA channel 0
-    pub ch0: DmaChannel,
+    pub ch0: Channel,
     /// DMA channel 1
-    pub ch1: DmaChannel,
+    pub ch1: Channel,
     /// DMA channel 2
-    pub ch2: DmaChannel,
+    pub ch2: Channel,
     /// DMA channel 3
-    pub ch3: DmaChannel,
+    pub ch3: Channel,
     /// DMA channel 4
-    pub ch4: DmaChannel,
+    pub ch4: Channel,
     /// DMA channel 5
-    pub ch5: DmaChannel,
+    pub ch5: Channel,
     /// DMA channel 6
-    pub ch6: DmaChannel,
+    pub ch6: Channel,
     /// DMA channel 7
-    pub ch7: DmaChannel,
+    pub ch7: Channel,
 }
 
 impl Dma {
@@ -93,14 +90,14 @@ impl Dma {
         // SAFETY: each channel operates on a distinct LDMA channel register set; the
         // stolen singletons are disjoint by channel number.
         Self {
-            ch0: DmaChannel::new(ChannelId::Ch0, unsafe { *peripherals::Ldma::steal() }),
-            ch1: DmaChannel::new(ChannelId::Ch1, unsafe { *peripherals::Ldma::steal() }),
-            ch2: DmaChannel::new(ChannelId::Ch2, unsafe { *peripherals::Ldma::steal() }),
-            ch3: DmaChannel::new(ChannelId::Ch3, unsafe { *peripherals::Ldma::steal() }),
-            ch4: DmaChannel::new(ChannelId::Ch4, unsafe { *peripherals::Ldma::steal() }),
-            ch5: DmaChannel::new(ChannelId::Ch5, unsafe { *peripherals::Ldma::steal() }),
-            ch6: DmaChannel::new(ChannelId::Ch6, unsafe { *peripherals::Ldma::steal() }),
-            ch7: DmaChannel::new(ChannelId::Ch7, unsafe { *peripherals::Ldma::steal() }),
+            ch0: Channel::new(ChannelId::Ch0, unsafe { *peripherals::Ldma::steal() }),
+            ch1: Channel::new(ChannelId::Ch1, unsafe { *peripherals::Ldma::steal() }),
+            ch2: Channel::new(ChannelId::Ch2, unsafe { *peripherals::Ldma::steal() }),
+            ch3: Channel::new(ChannelId::Ch3, unsafe { *peripherals::Ldma::steal() }),
+            ch4: Channel::new(ChannelId::Ch4, unsafe { *peripherals::Ldma::steal() }),
+            ch5: Channel::new(ChannelId::Ch5, unsafe { *peripherals::Ldma::steal() }),
+            ch6: Channel::new(ChannelId::Ch6, unsafe { *peripherals::Ldma::steal() }),
+            ch7: Channel::new(ChannelId::Ch7, unsafe { *peripherals::Ldma::steal() }),
         }
     }
 }
@@ -111,14 +108,14 @@ impl Dma {
 /// the peripheral ownership is tied to the channel's lifetime.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct DmaChannel {
+pub struct Channel {
     /// LDMA peripheral singleton (ownership token)
     _peri: peripherals::Ldma,
     /// Channel ID
     id: ChannelId,
 }
 
-impl DmaChannel {
+impl Channel {
     /// Create a new DMA channel with the given ID and peripheral singleton.
     pub(crate) fn new(id: ChannelId, peri: peripherals::Ldma) -> Self {
         Self { _peri: peri, id }
@@ -269,7 +266,7 @@ impl DmaChannel {
 
     /// Enable a DMA transfer and optionally (software) trigger it.
     ///
-    /// NOTE: This will cancel any ongoing transfers. You can use [`DmaChannel::enabled()`] to determine if a transfer
+    /// NOTE: This will cancel any ongoing transfers. You can use [`Channel::enabled()`] to determine if a transfer
     ///       is ongoing.
     ///
     /// # Safety
@@ -294,7 +291,7 @@ impl DmaChannel {
         desc: &TransferDescriptor,
         with_sw_trigger: bool,
         params: P,
-    ) -> Result<ChannelTransfer<'tl, P>, DmaError> {
+    ) -> Result<ChannelTransfer<'tl, P>, Error> {
         // cancel any on-going transfers
         self.cancel();
 
@@ -309,12 +306,12 @@ impl DmaChannel {
     /// Method used by DMA-compatible peripherals to do zero-sized transfers.
     ///
     /// Compared to the `peripheral_transfer` method, this does not actually start the DMA transfer, and therefore the
-    /// corresponding DMA irq will not fire. Instead it just sets the Ok transfer result in the DmaChannel channel,
-    /// so that the transfer will resolve successfuly on the first poll with [`ChannelTransfer::try_resolve()`]
+    /// corresponding DMA irq will not fire. Instead it just sets the Ok transfer result of the channel, so
+    /// that the transfer will resolve successfuly on the first poll with [`ChannelTransfer::try_resolve()`]
     pub(crate) fn dummy_peripheral_transfer<'tl, P: TransferParams<'tl>>(
         &'tl mut self,
         params: P,
-    ) -> Result<ChannelTransfer<'tl, P>, DmaError> {
+    ) -> Result<ChannelTransfer<'tl, P>, Error> {
         // cancel any on-going transfers
         self.cancel();
 
@@ -341,7 +338,7 @@ impl DmaChannel {
     ///
     /// # Errors
     ///
-    /// Returns [`DmaError::BufferSizeMismatch`] if `src` and `dst` have different lengths.
+    /// Returns [`Error::BufferSizeMismatch`] if `src` and `dst` have different lengths.
     ///
     /// # Examples
     ///
@@ -375,7 +372,7 @@ impl DmaChannel {
         &'tl mut self,
         src: &'tl [Word],
         dst: &'tl mut [Word],
-    ) -> Result<ChannelTransfer<'tl, MemoryTransferParams<'tl, Word>>, DmaError> {
+    ) -> Result<ChannelTransfer<'tl, MemoryTransferParams<'tl, Word>>, Error> {
         self.cancel();
 
         match Self::m2m_descriptors(src, dst)? {
@@ -403,13 +400,13 @@ impl DmaChannel {
     ///
     /// # Errors
     ///
-    /// Returns [`DmaError::BufferSizeMismatch`] if `src` and `dst` have different lengths.
+    /// Returns [`Error::BufferSizeMismatch`] if `src` and `dst` have different lengths.
     fn m2m_descriptors<Word: Copy + 'static>(
         src: &[Word],
         dst: &mut [Word],
-    ) -> Result<Option<TransferDescriptor>, DmaError> {
+    ) -> Result<Option<TransferDescriptor>, Error> {
         if src.len() != dst.len() {
-            return Err(DmaError::BufferSizeMismatch);
+            return Err(Error::BufferSizeMismatch);
         }
 
         let byte_count = core::mem::size_of_val(src);
@@ -663,7 +660,7 @@ pub enum ChReqSel {
 }
 
 impl TryFrom<u16> for ChReqSel {
-    type Error = DmaError;
+    type Error = Error;
 
     fn try_from(value: u16) -> Result<Self, Self::Error> {
         match value {
@@ -700,7 +697,7 @@ impl TryFrom<u16> for ChReqSel {
             0x312 => Ok(Self::CryptoData0Rd),
             0x313 => Ok(Self::CryptoData1Wr),
             0x314 => Ok(Self::CryptoData1Rd),
-            _ => Err(DmaError::InvalidMMIO),
+            _ => Err(Error::InvalidMMIO),
         }
     }
 }
@@ -708,7 +705,7 @@ impl TryFrom<u16> for ChReqSel {
 /// DMA Error
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum DmaError {
+pub enum Error {
     /// The value in a DMA MMIO register is invalid
     InvalidMMIO,
     /// Invalid transfer size (e.g. transfer size is `0`)

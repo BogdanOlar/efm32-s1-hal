@@ -10,10 +10,10 @@ mod tests {
     use efm32_s1_hal::{
         cmu::{Cmu, HfPerClockPrescaler},
         peripherals,
-        usart::spi::{BitOrder, Config, SpiBlocking, SpiParts},
+        usart::spi::{BitOrder, Config, Parts, SpiBlocking, MODE_0, MODE_1, MODE_2, MODE_3},
         Peri, Peripherals,
     };
-    use embedded_hal::spi::{SpiBus, MODE_0, MODE_1, MODE_2, MODE_3};
+    use embedded_hal::spi::SpiBus;
     use testsuite::{
         buf::Buf,
         chip::{self, Spi0},
@@ -28,7 +28,7 @@ mod tests {
     fn init() -> SpiAndCmu {
         testsuite::enable_cycle_counter();
         let p = testsuite::init();
-        let parts = SpiParts::new(
+        let parts = Parts::new(
             peri!(p, SPI0),
             peri!(p, SPI0_CLK),
             peri!(p, SPI0_TX),

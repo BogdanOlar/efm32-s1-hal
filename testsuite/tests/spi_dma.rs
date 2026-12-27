@@ -13,7 +13,7 @@ mod tests {
     use defmt::{assert, unwrap};
     use efm32_s1_hal::{
         dma::Dma,
-        usart::spi::{dma::Spi, SpiError, SpiParts},
+        usart::spi::{dma::Spi, Error, Parts},
         Peripherals,
     };
     use embedded_hal::spi::SpiBus;
@@ -31,13 +31,13 @@ mod tests {
     fn init() -> Spis {
         let p = testsuite::init();
         let dma = Dma::init(p.Ldma, Irqs);
-        let parts0 = SpiParts::new(
+        let parts0 = Parts::new(
             peri!(p, SPI0),
             peri!(p, SPI0_CLK),
             peri!(p, SPI0_TX),
             peri!(p, SPI0_RX),
         );
-        let parts1 = SpiParts::new(
+        let parts1 = Parts::new(
             peri!(p, SPI1),
             peri!(p, SPI1_CLK),
             peri!(p, SPI1_TX),
@@ -127,7 +127,7 @@ mod tests {
     #[timeout(5)]
     fn rx_error((mut spi, _): Spis) {
         let result = spi.transfer(unmapped_buf(), &PATTERN[..16]);
-        assert!(matches!(result, Err(SpiError::Rx)), "got {}", result);
+        assert!(matches!(result, Err(Error::Rx)), "got {}", result);
     }
 
     #[cfg(feature = "efemb")]
@@ -156,7 +156,7 @@ mod tests {
     #[timeout(5)]
     async fn rx_error_async((mut spi, _): Spis) {
         let result = spi.transfer_async(unmapped_buf(), &PATTERN[..16]).await;
-        assert!(matches!(result, Err(SpiError::Rx)), "got {}", result);
+        assert!(matches!(result, Err(Error::Rx)), "got {}", result);
     }
     /// The pins can be used for something else after dropping the driver
     #[test]

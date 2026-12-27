@@ -2,7 +2,7 @@
 
 use crate::SingleCycleRMW;
 use crate::dma::descriptor::Descriptor;
-use crate::dma::{CHANNEL_COUNT, ChReqSel, ChannelId, DmaError};
+use crate::dma::{CHANNEL_COUNT, ChReqSel, ChannelId, Error};
 use crate::pac::ldma::{Ldma, regs::Ifs};
 
 /// Disable "Synchronization PRS Set Enable"
@@ -122,7 +122,7 @@ pub(crate) fn ch_loop_set(id: ChannelId, loop_count: u8) {
 }
 
 /// Set Channel Peripheral Request Select
-pub(crate) fn reqsel(id: ChannelId) -> Result<ChReqSel, DmaError> {
+pub(crate) fn reqsel(id: ChannelId) -> Result<ChReqSel, Error> {
     let sig = ch(id).reqsel().read().sigsel();
     let source = ch(id).reqsel().read().sourcesel();
     let raw = ((sig as u16) << 6) | source.to_bits() as u16;

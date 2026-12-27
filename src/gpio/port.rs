@@ -11,7 +11,7 @@
 
 #[cfg(feature = "use_debug_pins_as_gpio")]
 use crate::gpio::debug::debug_pins_enabled;
-use crate::{Sealed, gpio::GpioError};
+use crate::{Sealed, gpio::Error};
 
 /// Generic port type
 ///
@@ -143,16 +143,16 @@ impl_set_din_dis!('A', 'B', 'C', 'D');
 impl Port<'F'> {
     /// Set the Data In Disable setting of this port (not in Alternate Mode)
     ///
-    /// Disabling Data In fails with [`GpioError::DebugPinsEnabled`] while the debug pins (`PF0`..`PF3`) are still
+    /// Disabling Data In fails with [`Error::DebugPinsEnabled`] while the debug pins (`PF0`..`PF3`) are still
     /// enabled, since it would cut off the debugger.
     ///
     /// The reference manual doesn't say so, but `DINDIS` also disables the input of the pins in their debug function:
     /// on hardware, setting it while a debugger is attached cuts off the SWD connection immediately (the debugger gets
     /// no response), until the next reset (`DINDIS` is cleared by reset). The Alternate Data In Disable setting
     /// ([`Self::set_din_dis_alt`]) doesn't affect the debug pins, which is why it has no such check.
-    pub fn set_din_dis(&mut self, din_dis: DataInCtrl) -> Result<(), GpioError> {
+    pub fn set_din_dis(&mut self, din_dis: DataInCtrl) -> Result<(), Error> {
         if matches!(din_dis, DataInCtrl::Disabled) && debug_pins_enabled() {
-            return Err(GpioError::DebugPinsEnabled);
+            return Err(Error::DebugPinsEnabled);
         }
         self.set_din_dis_unchecked(din_dis);
         Ok(())
@@ -207,7 +207,7 @@ impl PortId {
 }
 
 impl TryFrom<u8> for PortId {
-    type Error = GpioError;
+    type Error = Error;
 
     fn try_from(value: u8) -> Result<Self, Self::Error> {
         match value {
@@ -216,13 +216,13 @@ impl TryFrom<u8> for PortId {
             2 => Ok(PortId::C),
             3 => Ok(PortId::D),
             5 => Ok(PortId::F),
-            _ => Err(GpioError::InvalidPortId(value)),
+            _ => Err(Error::InvalidPortId(value)),
         }
     }
 }
 
 impl TryFrom<char> for PortId {
-    type Error = GpioError;
+    type Error = Error;
 
     fn try_from(value: char) -> Result<Self, Self::Error> {
         match value {
@@ -231,7 +231,7 @@ impl TryFrom<char> for PortId {
             'C' => Ok(PortId::C),
             'D' => Ok(PortId::D),
             'F' => Ok(PortId::F),
-            _ => Err(GpioError::InvalidPortIdLabel(value)),
+            _ => Err(Error::InvalidPortIdLabel(value)),
         }
     }
 }
@@ -323,7 +323,7 @@ impl From<DriveSlewRate> for u8 {
 }
 
 impl TryFrom<u8> for DriveSlewRate {
-    type Error = GpioError;
+    type Error = Error;
 
     fn try_from(value: u8) -> Result<Self, Self::Error> {
         match value {
@@ -335,7 +335,7 @@ impl TryFrom<u8> for DriveSlewRate {
             5 => Ok(DriveSlewRate::SlewRate5),
             6 => Ok(DriveSlewRate::SlewRate6),
             7 => Ok(DriveSlewRate::SlewRate7),
-            x => Err(GpioError::InvalidSlewRate(x)),
+            x => Err(Error::InvalidSlewRate(x)),
         }
     }
 }

@@ -1,32 +1,32 @@
 //! Async timer
 
-use crate::timer::{Interrupts, TimerId, TimerInstance};
+use crate::timer::{Id, Instance, Interrupts};
 use core::sync::atomic::AtomicU32;
 use embassy_hal_internal::Peri;
 
-static TIMER_WAKERS: [embassy_sync::waitqueue::AtomicWaker; TimerId::COUNT] =
+static TIMER_WAKERS: [embassy_sync::waitqueue::AtomicWaker; Id::COUNT] =
     [const { embassy_sync::waitqueue::AtomicWaker::new() }; _];
-static TIMER_RAW_FLAGS: [AtomicU32; TimerId::COUNT] = [const { AtomicU32::new(0) }; _];
+static TIMER_RAW_FLAGS: [AtomicU32; Id::COUNT] = [const { AtomicU32::new(0) }; _];
 
 /// Called by the timer interrupt handler with the (cleared) flags of the enabled interrupts
-pub(super) fn on_interrupt(id: TimerId, flags: Interrupts) {
+pub(super) fn on_interrupt(id: Id, flags: Interrupts) {
     // Accumulate flags until the future consumes them, so none are lost if several IRQs fire before it is polled
     TIMER_RAW_FLAGS[id as usize].fetch_or(flags.into(), core::sync::atomic::Ordering::SeqCst);
 
     TIMER_WAKERS[id as usize].wake();
 }
 
-pub(super) struct InterruptsFuture<'d, T: TimerInstance> {
+pub(super) struct InterruptsFuture<'d, T: Instance> {
     peri: Peri<'d, T>,
 }
 
-impl<'d, T: TimerInstance> InterruptsFuture<'d, T> {
+impl<'d, T: Instance> InterruptsFuture<'d, T> {
     pub(super) fn new(peri: Peri<'d, T>) -> Self {
         Self { peri }
     }
 }
 
-impl<'d, T: TimerInstance> core::future::Future for InterruptsFuture<'d, T> {
+impl<'d, T: Instance> core::future::Future for InterruptsFuture<'d, T> {
     type Output = Interrupts;
 
     fn poll(

@@ -11,7 +11,7 @@
 //! pwm.set_frequency(10)?;
 //! ```
 
-use super::{LeTimer, LeTimerInstance, LeTimerPin};
+use super::{Instance, LeTimer, OutPin};
 pub use crate::timer::{FrequencyError, pwm::Ticks};
 use crate::{
     cmu::Clocks,
@@ -30,7 +30,7 @@ use embedded_hal::pwm::{ErrorType, SetDutyCycle};
 /// cycle. Dropping the driver disconnects the pins, and stops the timer.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Pwm<'d, T: LeTimerInstance> {
+pub struct Pwm<'d, T: Instance> {
     timer: LeTimer<'d, T>,
     out0: Option<Flex<'d>>,
     out1: Option<Flex<'d>>,
@@ -41,7 +41,7 @@ pub struct Pwm<'d, T: LeTimerInstance> {
     duty: u16,
 }
 
-impl<'d, T: LeTimerInstance> Pwm<'d, T> {
+impl<'d, T: Instance> Pwm<'d, T> {
     /// New PWM driver, with a period in ticks of the `LFACLK`, and a duty cycle of 0
     ///
     /// See [`Pwm::set_period`]. The timer is clocked by the `LFACLK`, which must be configured, and must not change
@@ -89,7 +89,7 @@ impl<'d, T: LeTimerInstance> Pwm<'d, T> {
     ///
     /// The pin is configured as a push-pull output.
     #[must_use]
-    pub fn with_out0(mut self, pin: Peri<'d, impl LeTimerPin<T, 0>>) -> Self {
+    pub fn with_out0(mut self, pin: Peri<'d, impl OutPin<T, 0>>) -> Self {
         let p = self.timer.peri.regs();
         p.routeloc0()
             .modify(|w| w.set_out0loc(Out0loc::from_bits(pin.loc())));
@@ -103,7 +103,7 @@ impl<'d, T: LeTimerInstance> Pwm<'d, T> {
     ///
     /// The pin is configured as a push-pull output.
     #[must_use]
-    pub fn with_out1(mut self, pin: Peri<'d, impl LeTimerPin<T, 1>>) -> Self {
+    pub fn with_out1(mut self, pin: Peri<'d, impl OutPin<T, 1>>) -> Self {
         let p = self.timer.peri.regs();
         p.routeloc0()
             .modify(|w| w.set_out1loc(Out1loc::from_bits(pin.loc())));
@@ -178,7 +178,7 @@ fn frequency_to_ticks(clock: u32, frequency: u32) -> Result<Ticks, FrequencyErro
         .ok_or(FrequencyError)
 }
 
-impl<'d, T: LeTimerInstance> SetDutyCycle for Pwm<'d, T> {
+impl<'d, T: Instance> SetDutyCycle for Pwm<'d, T> {
     fn max_duty_cycle(&self) -> u16 {
         self.period.get()
     }
@@ -191,11 +191,11 @@ impl<'d, T: LeTimerInstance> SetDutyCycle for Pwm<'d, T> {
     }
 }
 
-impl<'d, T: LeTimerInstance> ErrorType for Pwm<'d, T> {
+impl<'d, T: Instance> ErrorType for Pwm<'d, T> {
     type Error = Infallible;
 }
 
-impl<'d, T: LeTimerInstance> Drop for Pwm<'d, T> {
+impl<'d, T: Instance> Drop for Pwm<'d, T> {
     fn drop(&mut self) {
         // Disconnect the pins first, so that they don't glitch to their GPIO output level when they aren't routed any
         // more

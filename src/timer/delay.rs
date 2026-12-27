@@ -5,7 +5,7 @@
 //! delay.delay_ms(500);
 //! ```
 
-use super::TimerInstance;
+use super::Instance;
 use crate::cmu::Clocks;
 use embassy_hal_internal::Peri;
 use embedded_hal::delay::DelayNs;
@@ -16,13 +16,13 @@ use embedded_hal::delay::DelayNs;
 /// of the `HFPERCLK`. The timer only runs during the delays.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Delay<'d, T: TimerInstance> {
+pub struct Delay<'d, T: Instance> {
     peri: Peri<'d, T>,
     /// Frequency of the timer clock, in Hz
     clock: u32,
 }
 
-impl<'d, T: TimerInstance> Delay<'d, T> {
+impl<'d, T: Instance> Delay<'d, T> {
     /// New delay driver
     ///
     /// The timer is clocked by the `HFPERCLK`, whose frequency must not change afterwards.
@@ -35,7 +35,7 @@ impl<'d, T: TimerInstance> Delay<'d, T> {
     }
 }
 
-impl<'d, T: TimerInstance> DelayNs for Delay<'d, T> {
+impl<'d, T: Instance> DelayNs for Delay<'d, T> {
     fn delay_ns(&mut self, ns: u32) {
         if ns == 0 {
             return;

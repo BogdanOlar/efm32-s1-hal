@@ -1,33 +1,33 @@
 //! Async LeTimer, and Embassy time driver implementation for LeTimer
 //!
 
-use crate::timer_le::{Interrupts, LeTimerId, LeTimerInstance};
+use crate::timer_le::{Id, Instance, Interrupts};
 use core::sync::atomic::{AtomicU32, Ordering};
 use embassy_hal_internal::Peri;
 
-static LETIMER_WAKERS: [embassy_sync::waitqueue::AtomicWaker; LeTimerId::COUNT] =
+static LETIMER_WAKERS: [embassy_sync::waitqueue::AtomicWaker; Id::COUNT] =
     [const { embassy_sync::waitqueue::AtomicWaker::new() }; _];
-static LETIMER_RAW_FLAGS: [AtomicU32; LeTimerId::COUNT] = [const { AtomicU32::new(0) }; _];
+static LETIMER_RAW_FLAGS: [AtomicU32; Id::COUNT] = [const { AtomicU32::new(0) }; _];
 
 /// Called by the LeTimer interrupt handler with the (cleared) flags of the enabled interrupts
-pub(super) fn on_interrupt(id: LeTimerId, flags: Interrupts) {
+pub(super) fn on_interrupt(id: Id, flags: Interrupts) {
     // Accumulate flags until the future consumes them, so none are lost if several IRQs fire before it is polled
     LETIMER_RAW_FLAGS[id as usize].fetch_or(flags.into(), Ordering::SeqCst);
 
     LETIMER_WAKERS[id as usize].wake();
 }
 
-pub(super) struct InterruptsFuture<'d, T: LeTimerInstance> {
+pub(super) struct InterruptsFuture<'d, T: Instance> {
     peri: Peri<'d, T>,
 }
 
-impl<'d, T: LeTimerInstance> InterruptsFuture<'d, T> {
+impl<'d, T: Instance> InterruptsFuture<'d, T> {
     pub(super) fn new(peri: Peri<'d, T>) -> Self {
         Self { peri }
     }
 }
 
-impl<'d, T: LeTimerInstance> core::future::Future for InterruptsFuture<'d, T> {
+impl<'d, T: Instance> core::future::Future for InterruptsFuture<'d, T> {
     type Output = Interrupts;
 
     fn poll(
@@ -60,9 +60,7 @@ pub(crate) mod time_driver {
 
     use crate::{
         pac::interrupt,
-        timer_le::{
-            ChannelId, Config, Interrupt, Interrupts, LeTimer, LeTimerInstance, RepeatMode,
-        },
+        timer_le::{ChannelId, Config, Instance, Interrupt, Interrupts, LeTimer, RepeatMode},
     };
     use core::{
         cell::{Cell, RefCell},
@@ -74,7 +72,7 @@ pub(crate) mod time_driver {
     use embassy_time_queue_utils::Queue;
 
     /// Embassy time driver using the LeTimer `T` peripheral
-    pub(crate) struct Ticker<T: LeTimerInstance> {
+    pub(crate) struct Ticker<T: Instance> {
         /// LeTimer peripheral, see [`Self::timer()`]
         peri: Peri<'static, T>,
         /// Number of elapsed half-periods (`0x8000` ticks each).
@@ -87,7 +85,7 @@ pub(crate) mod time_driver {
         queue: Mutex<RefCell<Queue>>,
     }
 
-    impl<T: LeTimerInstance> Ticker<T> {
+    impl<T: Instance> Ticker<T> {
         /// Tick count (low 16 bits) at which the Comp1 (half-period) interrupt triggers
         const HALF_PERIOD: u16 = 0x8000;
 
@@ -254,7 +252,7 @@ pub(crate) mod time_driver {
         }
     }
 
-    impl<T: LeTimerInstance> Driver for Ticker<T> {
+    impl<T: Instance> Driver for Ticker<T> {
         fn now(&self) -> u64 {
             if !self.is_init.load(Ordering::Relaxed) {
                 // Ticker not initialized
