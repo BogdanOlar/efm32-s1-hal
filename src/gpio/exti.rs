@@ -68,6 +68,7 @@
 //! ```
 
 use crate::{
+    SingleCycleRMW,
     gpio::{Error, Input, Level, Pin, PortId, Pull},
     interrupt::{self, typelevel::Interrupt as _},
     pac::GPIO,
@@ -578,11 +579,12 @@ impl Id {
     }
 
     fn enable(self) {
-        GPIO.ien().modify(|w| w.set_ext(w.ext() | self.mask()));
+        // Atomic, since the interrupt handler can disable others at any time
+        GPIO.ien().sc_set(self.mask() as u32);
     }
 
     fn disable(self) {
-        GPIO.ien().modify(|w| w.set_ext(w.ext() & !self.mask()));
+        GPIO.ien().sc_clear(self.mask() as u32);
     }
 
     fn is_enabled(self) -> bool {

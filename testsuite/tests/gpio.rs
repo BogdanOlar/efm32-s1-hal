@@ -6,7 +6,11 @@
 #![no_std]
 #![no_main]
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::{
+    cell::RefCell,
+    sync::atomic::{AtomicU32, Ordering},
+};
+use critical_section::Mutex;
 use efm32_s1_hal::{
     gpio::exti,
     interrupt::typelevel::{Handler, GPIO_EVEN, GPIO_ODD},
@@ -43,10 +47,40 @@ efm32_s1_hal::bind_interrupts!(struct Irqs {
     GPIO_ODD => CountingHandler, exti::InterruptHandler;
 });
 
+/// External interrupt which the `SysTick` interrupt keeps enabling and disabling
+struct Toggled {
+    exti: exti::ExtiInput<'static>,
+    enabled: bool,
+    /// Number of times it was toggled
+    count: u32,
+    /// Number of times it had changed since then
+    lost: u32,
+}
+
+static TOGGLED: Mutex<RefCell<Option<Toggled>>> = Mutex::new(RefCell::new(None));
+
+#[cortex_m_rt::exception]
+fn SysTick() {
+    critical_section::with(|cs| {
+        if let Some(toggled) = TOGGLED.borrow_ref_mut(cs).as_mut() {
+            if toggled.exti.is_enabled() != toggled.enabled {
+                toggled.lost += 1;
+            }
+            toggled.enabled = !toggled.enabled;
+            match toggled.enabled {
+                true => toggled.exti.enable(),
+                false => toggled.exti.disable(),
+            }
+            toggled.count += 1;
+        }
+    });
+}
+
 #[embedded_test::tests]
 mod tests {
-    use crate::{Irqs, COUNTS};
+    use crate::{Irqs, Toggled, COUNTS, TOGGLED};
     use core::sync::atomic::Ordering;
+    use cortex_m::peripheral::syst::SystClkSource;
     use defmt::{assert, assert_eq};
     use efm32_s1_hal::{
         gpio::{
@@ -212,6 +246,44 @@ mod tests {
         assert!(GPIO.extirise().read().extirise() & mask == 0);
         assert!(GPIO.extifall().read().extifall() & mask == 0);
         assert_eq!(pin.mode(), 0);
+    }
+
+    /// Enabling and disabling an external interrupt doesn't affect the others, even if an interrupt handler changes them at
+    /// the same time
+    #[test]
+    #[timeout(5)]
+    fn exti_enable_is_atomic(p: Peripherals) {
+        let mut exti = ExtiInput::new(peri!(p, PIN_EVEN), peri!(p, EXTI_EVEN), Pull::Up, Irqs);
+        let toggled = Toggled {
+            exti: ExtiInput::new(peri!(p, PIN_ODD), peri!(p, EXTI_ODD), Pull::Up, Irqs),
+            enabled: false,
+            count: 0,
+            lost: 0,
+        };
+        critical_section::with(|cs| TOGGLED.replace(cs, Some(toggled)));
+
+        // SAFETY: nothing else uses this timer
+        let mut syst = unsafe { cortex_m::Peripherals::steal() }.SYST;
+        syst.set_clock_source(SystClkSource::Core);
+        // Not a multiple of the length of the loop, so that the interrupt comes at different moments of it
+        syst.set_reload(996);
+        syst.clear_current();
+        syst.enable_interrupt();
+        syst.enable_counter();
+
+        let count =
+            || critical_section::with(|cs| TOGGLED.borrow_ref(cs).as_ref().map(|t| t.count));
+        while count() < Some(2000) {
+            for _ in 0..100 {
+                exti.enable();
+                exti.disable();
+            }
+        }
+        syst.disable_interrupt();
+
+        let toggled = critical_section::with(|cs| TOGGLED.take(cs));
+        let lost = toggled.map(|t| t.lost);
+        assert_eq!(lost, Some(0), "changes were lost");
     }
 
     /// Delay before an edge, during which the executor sleeps
