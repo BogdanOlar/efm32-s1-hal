@@ -20,3 +20,6 @@ Cargo.lock
 # Cortex-debug
 .vscode/.cortex-debug.peripherals.state.json
 .vscode/.cortex-debug.registers.state.json
+
+# Local notes for Claude Code
+/CLAUDE.local.md

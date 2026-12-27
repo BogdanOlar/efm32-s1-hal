@@ -1,0 +1,216 @@
+# efm32-hal
+
+`no_std` Rust HAL for Silicon Labs EFM32 microcontrollers, in the style of the Embassy HALs. It implements the
+`embedded-hal` 1.0 traits, and optionally `embedded-hal-async` with an Embassy time driver.
+
+This file is for people and agents who use the crate or work on it. The API docs (`cargo doc`) have the details.
+
+**Status:** under development, not published on crates.io, and the API still changes. Only the **EFM32PG1B** (Pearl Gecko,
+Cortex-M4F, 256 KB flash, 32 KB RAM) is implemented. The EFM32GG11 documents in this repository are for future work.
+There is no `examples/` directory on purpose: until the API settles, use this file and the tests in `testsuite/tests/`,
+which are always up to date, as examples.
+
+## Using the crate
+
+### Setup
+
+The crate depends on [`efm32-pac`](https://github.com/BogdanOlar/efm32-pac) by path, so clone both repositories next to
+each other and use a path dependency:
+
+```toml
+[dependencies]
+efm32-hal = { path = "../efm32-hal", features = ["defmt", "qfn48"] }
+cortex-m-rt = "0.7"
+defmt = "1.2"
+defmt-rtt = "1.3"
+panic-probe = { version = "1.0", features = ["print-defmt"] }
+```
+
+Build for `thumbv7em-none-eabihf`. The binary crate has to pass the linker arguments itself: `-Tlink.x`, `--nmagic`, and
+`-Tdefmt.x` with the `defmt` feature (see `testsuite/build.rs`). `memory.x` in this repository describes the 256 KB / 32 KB
+parts.
+
+`defmt` only shows errors by default: set the `DEFMT_LOG=info` environment variable when building to see the other logs
+(for example under `[env]` in `.cargo/config.toml`).
+
+### Minimal program
+
+```rust
+#![no_std]
+#![no_main]
+
+use defmt_rtt as _;
+use efm32_hal::{cmu::Cmu, prelude::*, timer::{self, Presc, Timer}};
+use panic_probe as _;
+
+efm32_hal::bind_interrupts!(struct Irqs {
+    TIMER0 => timer::InterruptHandler<efm32_hal::peripherals::Timer0>;
+});
+
+#[cortex_m_rt::entry]
+fn main() -> ! {
+    // Default clocks: 19 MHz internal oscillator
+    let p = efm32_hal::init(Default::default());
+    let clocks = Cmu::new(p.Cmu).freeze();
+
+    let mut led = Output::new(p.PF4, Level::Low, Drive::Primary);
+
+    let config = timer::Config { presc: Presc::Div1024, ..Default::default() };
+    let mut timer = Timer::new(p.Timer0, Irqs, &config);
+    timer.start();
+    let mut delay = timer.channels.ch0.into_delay(&clocks);
+
+    loop {
+        led.toggle();
+        defmt::info!("led on: {}", led.is_set_high());
+        delay.delay_ms(500);
+    }
+}
+```
+
+### Async program
+
+Needs one of the `efemb-timdrv-*` features, plus `embassy-executor` (features `platform-cortex-m`, `executor-thread`) and
+`embassy-time`. `init()` starts the time driver.
+
+```rust
+#![no_std]
+#![no_main]
+
+use defmt_rtt as _;
+use efm32_hal::{cmu::ClockConfig, gpio::exti::{self, ExtiInput}, prelude::*};
+use embassy_time::{Duration, with_timeout};
+use panic_probe as _;
+
+efm32_hal::bind_interrupts!(struct Irqs {
+    GPIO_EVEN => exti::InterruptHandler;
+});
+
+#[embassy_executor::main]
+async fn main(_spawner: embassy_executor::Spawner) {
+    // 40 MHz crystal. The board must have it, otherwise `init()` hangs
+    let p = efm32_hal::init(efm32_hal::Config {
+        clocks: ClockConfig::hfxo(40_000_000),
+    });
+
+    let mut led = Output::new(p.PF4, Level::Low, Drive::Primary);
+    let mut button = ExtiInput::new(p.PF6, p.Exti4, Pull::Up, Irqs);
+
+    loop {
+        match with_timeout(Duration::from_secs(1), button.wait_for_falling_edge()).await {
+            Ok(()) => led.toggle(),
+            Err(_) => defmt::info!("no button press"),
+        }
+    }
+}
+```
+
+### Features
+
+| Feature | Effect |
+|---|---|
+| `qfn32` or `qfn48` | Package: adds the pins which only that package has. Enable at most one |
+| `efemb-timdrv-letim0-hz-32_768`, `efemb-timdrv-letim0-hz-1_000` | Embassy support, with LETIMER0 as the time driver |
+| `efemb-timdrv-rtcc-hz-32_768`, `efemb-timdrv-rtcc-hz-1_000` | Embassy support, with the RTCC as the time driver |
+| `defmt` or `log` | Logging, and `defmt::Format` for the HAL types. Enable at most one |
+| `crc-lib-compat` | Conversions from the algorithms of the `crc` crate |
+| `use_debug_pins_as_gpio` | Lets `gpio::debug` release PF0..PF3. **Can lock the debugger out**, read its docs first |
+| `debug-spi-dma-info` | Extra logs from the SPI DMA transfers |
+
+Enable at most one `efemb-timdrv-*` feature. The timer it uses is then missing from `Peripherals`, and its interrupt can't
+be bound. Features which start with `_` are private.
+
+### Concepts
+
+- **Ownership:** `init()` returns the `Peripherals` singletons (`Peri<'static, T>`), once. Drivers take theirs by value.
+  Pass `p.PF4.reborrow()` instead of `p.PF4` to get it back when the driver is dropped. Dropping a GPIO driver
+  disconnects its pin.
+- **Interrupts:** drivers which use an interrupt take a proof that it is bound, made with `bind_interrupts!`. A missing
+  binding is a compile error. Your own `Handler` can be bound to the same interrupt, but list it **before** the HAL's
+  handler, which clears the flags of the enabled interrupts. Flags of disabled interrupts are left alone, for polling.
+- **Clocks:** set them in `Config::clocks`, or later with the `Cmu` builder. `Cmu::new(p.Cmu).freeze()` returns `Clocks`,
+  with the current frequencies. The low frequency clocks are off by default: configure `lfa` before using `LeTimer`,
+  and `lfe` before using `RtTimer`. The embassy time driver configures its own.
+- **PAC access:** `efm32_hal::pac` is the register access crate, for what the HAL doesn't cover.
+
+### Drivers
+
+| Module | Created with | `embedded-hal` traits |
+|---|---|---|
+| `gpio` | `Input`, `Output`, `OutputOpenDrain`, `Flex`: `Output::new(p.PF4, ..)` | digital |
+| `gpio::exti` | `ExtiInput::new(p.PF6, p.Exti4, pull, Irqs)`, same group of 4 for pin and Exti number | digital, async `Wait` |
+| `timer` | `Timer::new(p.Timer0, Irqs, &config)`, then `channels.chN.into_pwm(pin)` or `.into_delay(&clocks)` | `SetDutyCycle`, `DelayNs` |
+| `timer_le` | `LeTimer::new(p.LeTimer0, Irqs, &config)` | |
+| `rtcc` | `RtTimer::new(p.Rtcc, Irqs, &config)` | |
+| `acmp` | `Acmp::new(p.Acmp0, Irqs, &config)` | |
+| `dma` | `Dma::init(p.Ldma, Irqs)`, then `ch0`..`ch7` | |
+| `usart::spi` | `SpiBlocking::new(SpiParts::new(p.Usart0, clk, tx, rx), &config)` | `SpiBus` |
+| `usart::spi::dma` | `Spi::new(parts, &config, tx_channel, rx_channel)` | `SpiBus`, async `SpiBus` |
+| `prs` | `Prs::new(p.Prs).split()` | |
+| `crc` | `CrcDriver::new(p.Gpcrc).into_algo_16(&algo)` or `.into_algo_32(&algo)` | |
+| `cmu` | `Cmu::new(p.Cmu)` | |
+
+There are no drivers yet for I2C, UART, LEUART, ADC, IDAC, PCNT, WDOG, CRYOTIMER, CRYPTO and EMU (sleep modes). Their
+singletons exist, but do nothing.
+
+### Pitfalls
+
+- SPI over DMA: the RX channel must have a **lower number** than the TX channel (`dma.ch1` for TX, `dma.ch0` for RX),
+  otherwise transfers can hang (errata USART_E203).
+- **Don't use** the blocking `SpiBus::transfer_in_place` of `usart::spi::dma::Spi`: it returns while the DMA still writes to
+  the buffer. The async version, `transfer`, and `SpiBlocking` are fine.
+- The SPI drivers don't control the chip select: use an `Output`, for example with `embedded-hal-bus`.
+- Timer delays need the timer to be started first.
+- `gpio::exti::mmio::exti_edge_select` can raise the interrupt flag without an edge. `ExtiInput::set_edge` handles that.
+- With an Embassy feature, the binary needs `embassy-time`'s `defmt-timestamp-uptime-us` feature, or its own
+  `defmt::timestamp!`, to get timestamps in the logs.
+
+## Working on the crate
+
+### Commands
+
+`.cargo/config.toml` selects the target, and `probe-rs` as the runner.
+
+```sh
+cargo clippy --features defmt,qfn48
+cargo doc --features defmt,qfn48,use_debug_pins_as_gpio,efemb-timdrv-letim0-hz-32_768 --open
+
+# On-device tests: these need an EFM32PG1B board with a debug probe, and reflash it
+cargo test -p testsuite                                    # blocking drivers
+cargo test -p testsuite --features efemb,crc-lib-compat    # adds the async and CRC tests
+cargo test -p testsuite --test gpio -- exti_edges          # a single test
+```
+
+A plain `cargo test` in the root doesn't work, since the HAL crate has no host tests. Without a board, add `--no-run` to
+check that the tests build. Run both of the full test commands: some tests only exist without `efemb`.
+
+Before finishing a change, also run clippy for the feature sets which it can affect: none, `defmt,qfn48`, `log,qfn48`, each
+time driver, and `qfn48,use_debug_pins_as_gpio`.
+
+### Layout
+
+- `src/lib.rs`: `init()`, `Config`, the peripheral and interrupt lists, `bind_interrupts!`, `SingleCycleRMW`
+- `src/<module>/mod.rs`: driver. `efemb.rs`: its Embassy parts. `mmio.rs`: raw register helpers
+- `testsuite/`: on-device tests (`embedded-test`), a separate workspace member
+- `doc/`: datasheet, reference manual (RM) and errata. `*.svd`: register descriptions for debuggers
+
+### Conventions
+
+- Follow the Embassy HALs (`embassy-stm32`, `embassy-nrf`, `embassy-rp`) for the shape of an API.
+- A driver stores its `Peri<'d, T>`, and is generic over a sealed `XInstance` trait if there can be more than one instance.
+- Check register behaviour in the reference manual **and** the errata, and cite the section in a comment when it isn't
+  obvious.
+- Use `sc_set` / `sc_clear` for atomic bit changes, but never on the EMU, RMU and CRYOTIMER, which don't support them. Use
+  `write_value` for the write-only `IFS` and `IFC` registers.
+- Every public item has a doc comment, and derives `Debug` and, with the `defmt` feature, `defmt::Format`. The comments
+  with `##` in `Cargo.toml` become the feature docs.
+- Log with the macros of `src/fmt.rs`, so that both `defmt` and `log` work.
+- Not every file is `rustfmt` clean: don't mix reformatting with other changes.
+
+### Tests
+
+- Tests must run **unattended**: no buttons, no jumpers, no expected output for somebody to read. Use loopback modes, pull
+  resistors (see `pull_pin` in `gpio.rs`) or a second clock (see `clocks.rs`) as the stimulus or the reference.
+- A bug fix comes with a test which fails without it.
+- Each test runs after a reset, and gets the peripherals from the `#[init]` function.
+- `PD10` and `PD11` must be left unconnected, and the clock tests need 40 MHz and 32.768 kHz crystals.
