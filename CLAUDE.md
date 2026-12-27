@@ -21,11 +21,16 @@ Use a git dependency. The register access crate, [`efm32-pac`](https://github.co
 ```toml
 [dependencies]
 efm32-s1-hal = { git = "https://github.com/BogdanOlar/efm32-s1-hal", features = ["defmt", "efm32pg1b", "qfn48"] }
+cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
 cortex-m-rt = "0.7"
 defmt = "1.2"
 defmt-rtt = "1.3"
 panic-probe = { version = "1.0", features = ["print-defmt"] }
 ```
+
+The application has to choose the implementation of `critical-section`, as with most of the Embassy HALs. The feature of
+`cortex-m` above is the right one, unless something else provides it, such as an RTOS. Without any, linking fails with
+`undefined symbol: _critical_section_1_0_acquire`.
 
 Build for `thumbv7em-none-eabihf`. The binary crate has to pass the linker arguments itself: `-Tlink.x`, `--nmagic`, and
 `-Tdefmt.x` with the `defmt` feature (see `testsuite/build.rs`). `memory.x` in this repository describes the 256 KB / 32 KB
