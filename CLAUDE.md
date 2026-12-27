@@ -16,7 +16,8 @@ which are always up to date, as examples.
 
 ### Setup
 
-Use a git dependency. The register access crate, [`efm32-pac`](https://github.com/BogdanOlar/efm32-pac), comes with it:
+Use a git dependency. The register access crate, [`efm32-s1-pac`](https://github.com/BogdanOlar/efm32-s1-pac), comes with
+it:
 
 ```toml
 [dependencies]
@@ -201,14 +202,15 @@ Before finishing a change, also run clippy for the feature sets which it can aff
 
 ### Changing the PAC
 
-`Cargo.toml` pins `efm32-pac` to a commit on GitHub, so that changes to the PAC don't break the HAL. To build with a local
-copy of the PAC instead, add this to any cargo command:
+The HAL uses the released version of `efm32-s1-pac` from crates.io. To build with a local copy of the PAC instead, add this
+to any cargo command:
 
 ```sh
---config 'patch."https://github.com/BogdanOlar/efm32-pac".efm32-pac.path="../efm32-pac"'
+--config 'patch.crates-io.efm32-s1-pac.path="../efm32-s1-pac"'
 ```
 
-To use a new version of the PAC, push it first, then change `rev` together with the code which needs it.
+A change to the PAC has to be released before the HAL can use it. Change the version in `Cargo.toml` together with the code
+which needs it.
 
 ### Layout
 

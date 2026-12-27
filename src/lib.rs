@@ -11,7 +11,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 // #![warn(clippy::undocumented_unsafe_blocks)]
 
-pub use efm32_pac as pac;
+pub use efm32_s1_pac as pac;
 
 // Must come before the other modules, so that its macros are visible in them
 mod fmt;
@@ -358,7 +358,7 @@ pub mod prelude {
         },
         usart::spi::{BitOrder, Config, SpiError, SpiParts, dma::Spi},
     };
-    pub use efm32_pac as pac;
+    pub use efm32_s1_pac as pac;
     pub use embedded_hal::{
         delay::DelayNs,
         digital::{InputPin, OutputPin, PinState, StatefulOutputPin},
