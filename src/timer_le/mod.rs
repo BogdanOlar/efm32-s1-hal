@@ -326,7 +326,7 @@ impl<'d, T: LeTimerInstance> LeTimer<'d, T> {
     /// Convert timer to a PWM output on `pin`
     ///
     /// The pin is configured as a push-pull output, and disconnected when the [`LeTimerPwm`] is dropped.
-    pub fn into_ch0_pwm(self, pin: Peri<'d, impl LeTimerPin<0>>) -> LeTimerPwm<'d, 0> {
+    pub fn into_ch0_pwm(self, pin: Peri<'d, impl LeTimerPin<T, 0>>) -> LeTimerPwm<'d, 0> {
         let le_timer = self.peri.regs();
         let loc = pin.loc();
         let mut pin = Flex::new(pin);
@@ -478,16 +478,22 @@ pub struct LeTimerPwm<'d, const CN: u8> {
     _pin: Flex<'d>,
 }
 
-/// Trait for each of the LE timer channels and their sets of 32 pins
-pub trait LeTimerPin<const CN: u8>: Pin {
+/// Pins which can be routed to the output `CN` of the LE timer `T`
+///
+/// See the alternate functions `LETIM0_OUT0` and `LETIM0_OUT1` in the datasheet.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't be used as the pin of output {CN} of `{T}`",
+    label = "this pin can't be routed to the LE timer output"
+)]
+pub trait LeTimerPin<T: LeTimerInstance, const CN: u8>: Pin {
     /// Value to be written to LETIMERn_ROUTELOC0 register for the Pin implementing this trait
     fn loc(&self) -> u8;
 }
 
-/// Implement pin location trait for each of the LE timer channels and their sets of 32 pins
+/// Implement [`LeTimerPin`] for a pin, at a location of an output of LETIMER0
 macro_rules! impl_le_timer_channel_loc {
     ($channel:literal, $loc:literal, $pin:ident) => {
-        impl LeTimerPin<$channel> for crate::peripherals::$pin {
+        impl LeTimerPin<peripherals::LeTimer0, $channel> for peripherals::$pin {
             fn loc(&self) -> u8 {
                 $loc
             }

@@ -8,6 +8,7 @@ use crate::pac::usart::vals::{Clkloc, Cshold, Cssetup, Databits, Parity, Rxloc, 
 use crate::{
     dma::DmaError,
     gpio::{Drive, Flex, Pin, Pull},
+    peripherals,
     usart::{UsartId, UsartInstance},
 };
 use core::cmp::max;
@@ -378,9 +379,9 @@ impl<'d, T: UsartInstance> SpiParts<'d, T> {
     /// again after the driver is dropped.
     pub fn new(
         peri: Peri<'d, T>,
-        pin_clk: Peri<'d, impl UsartClkPin>,
-        pin_tx: Peri<'d, impl UsartTxPin>,
-        pin_rx: Peri<'d, impl UsartRxPin>,
+        pin_clk: Peri<'d, impl UsartClkPin<T>>,
+        pin_tx: Peri<'d, impl UsartTxPin<T>>,
+        pin_rx: Peri<'d, impl UsartRxPin<T>>,
     ) -> Self {
         // Read the routing locations before erasing the pins, since the location traits are only implemented for the
         // pin singletons
@@ -628,35 +629,27 @@ impl<'d, T: UsartInstance> SpiBus<u8> for SpiBlocking<'d, T> {
     }
 }
 
-/// Marker trait to enforce which (output) pins can be used as an SPI Clock output.
+/// Pins which can be used as the SPI clock output of the USART `T`
 ///
-/// This trait is implemented privately in this module for select pins specified in the
-/// [Data Sheet - page 85](../../../../../doc/efm32pg1-datasheet.pdf#page=85), and it is used to constrain the type of the `pin_clk`
-/// parameter passed to the `Config::new()` function used to build an `Spi` driver.
-///
-/// Note: if you try to create an `Spi` instance and get a compiler error like
-/// ```text
-///     the trait `efm32_s1_hal::spi::UsartClkPin` is not implemented for
-///     `efm32_s1_hal::gpio::Pin<'D', 8, efm32_s1_hal::gpio::Input>`, which is required by
-///     `efm32_s1_hal::usart::spi::Spi::new<efm32_s1_hal::crate::pac::USART1, _, _, _>`
-/// ```
-///
-/// then it's probably the case that you're trying to use a Pin as an SPI Clock pin when that pin is not available
-/// to the `usart` peripheral as a CLK pin.
-///
-/// Please consult the [Data Sheet - page 85](../../../../../doc/efm32pg1-datasheet.pdf#page=85) (`US0_CLK` or `US1_CLK` Alternate
-/// Functionality) to see which pins can be used as SPI clock pins.
-pub trait UsartClkPin: Pin {
-    /// Value to be written to USARTn_ROUTELOC0 to select the pin which wil function as the CLK pin
-    /// `Pin` types which can function as CLK pins will implement this trait
+/// See the alternate functions `US0_CLK` and `US1_CLK` in the
+/// [Data Sheet](../../../../../doc/efm32pg1-datasheet.pdf#page=86).
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't be used as the CLK pin of `{T}`",
+    label = "this pin can't be routed to the CLK signal of the USART"
+)]
+pub trait UsartClkPin<T: UsartInstance>: Pin {
+    /// `USARTn_ROUTELOC0` value which selects this pin
     fn loc(&self) -> u8;
 }
 
-/// Implement the `UsartClkPin` trait for the `US0_CLK`/`US1_CLK` alternate function.
-/// See [Data Sheet](../../../../../doc/efm32pg1-datasheet.pdf#page=86).
+/// Implement [`UsartClkPin`] for a pin, at a location of a USART, or of both USARTs, which use the same pins
 macro_rules! impl_clock_loc {
     ($loc:literal, $pin:ident) => {
-        impl UsartClkPin for crate::peripherals::$pin {
+        impl_clock_loc!(Usart0, $loc, $pin);
+        impl_clock_loc!(Usart1, $loc, $pin);
+    };
+    ($usart:ident, $loc:literal, $pin:ident) => {
+        impl UsartClkPin<peripherals::$usart> for peripherals::$pin {
             fn loc(&self) -> u8 {
                 $loc
             }
@@ -697,35 +690,27 @@ impl_clock_loc!(29, PF7);
 impl_clock_loc!(30, PA0);
 impl_clock_loc!(31, PA1);
 
-/// Marker trait to enforce which (output) pins can be used as an SPI Tx output.
+/// Pins which can be used as the SPI data output (MOSI) of the USART `T`
 ///
-/// This trait is implemented privately in this module for select pins specified in the
-/// [Data Sheet - page 85](../../../../../doc/efm32pg1-datasheet.pdf#page=85), and it is used to constrain the type of the `pin_tx`
-/// parameter passed to the `Config::new()` function used to build an `Spi` driver.
-///
-/// Note: if you try to create an `Spi` instance and get a compiler error like
-/// ```text
-///     the trait `efm32_s1_hal::spi::UsartTxPin` is not implemented for
-///     `efm32_s1_hal::gpio::Pin<'D', 8, efm32_s1_hal::gpio::Input>`, which is required by
-///     `efm32_s1_hal::usart::spi::Spi::new<efm32_s1_hal::crate::pac::USART1, _, _, _>`
-/// ```
-///
-/// then it's probably the case that you're trying to use a Pin as an SPI Tx pin when that pin is not available
-/// to the `usart` peripheral as a TX pin.
-///
-/// Please consult the [Data Sheet - page 85](../../../../../doc/efm32pg1-datasheet.pdf#page=85) (`US0_TX` or `US1_TX` Alternate
-/// Functionality) to see which pins can be used as SPI Tx pins.
-pub trait UsartTxPin: Pin {
-    /// Value to be written to USARTn_ROUTELOC0 to select the pin which wil function as the TX pin
-    /// `Pin` types which can function as TX pins will implement this trait
+/// See the alternate functions `US0_TX` and `US1_TX` in the
+/// [Data Sheet](../../../../../doc/efm32pg1-datasheet.pdf#page=86).
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't be used as the TX pin of `{T}`",
+    label = "this pin can't be routed to the TX signal of the USART"
+)]
+pub trait UsartTxPin<T: UsartInstance>: Pin {
+    /// `USARTn_ROUTELOC0` value which selects this pin
     fn loc(&self) -> u8;
 }
 
-/// Implement the `UsartTxPin` trait for the `US0_TX`/`US1_TX` alternate function.
-/// See [Data Sheet](../../../../../doc/efm32pg1-datasheet.pdf#page=86).
+/// Implement [`UsartTxPin`] for a pin, at a location of a USART, or of both USARTs, which use the same pins
 macro_rules! impl_tx_loc {
     ($loc:literal, $pin:ident) => {
-        impl UsartTxPin for crate::peripherals::$pin {
+        impl_tx_loc!(Usart0, $loc, $pin);
+        impl_tx_loc!(Usart1, $loc, $pin);
+    };
+    ($usart:ident, $loc:literal, $pin:ident) => {
+        impl UsartTxPin<peripherals::$usart> for peripherals::$pin {
             fn loc(&self) -> u8 {
                 $loc
             }
@@ -766,35 +751,27 @@ impl_tx_loc!(29, PF5);
 impl_tx_loc!(30, PF6);
 impl_tx_loc!(31, PF7);
 
-/// Marker trait to enforce which (input) pins can be used as an SPI Rx input.
+/// Pins which can be used as the SPI data input (MISO) of the USART `T`
 ///
-/// This trait is implemented privately in this module for select pins specified in the
-/// [Data Sheet - page 86](../../../../../doc/efm32pg1-datasheet.pdf#page=86), and it is used to constrain the type of the `pin_rx`
-/// parameter passed to the `Config::new()` function used to build an `Spi` driver.
-///
-/// Note: if you try to create an `Spi` instance and get a compiler error like
-/// ```sh
-///     the trait `efm32_s1_hal::spi::UsartRxPin` is not implemented for
-///     `efm32_s1_hal::gpio::Pin<'D', 8, efm32_s1_hal::gpio::Input>`, which is required by
-///     `efm32_s1_hal::usart::spi::Spi::new<efm32_s1_hal::crate::pac::USART1, _, _, _>`
-/// ```
-///
-/// then it's probably the case that you're trying to use a Pin as an SPI Rx pin when that pin is not available
-/// to the `usart` peripheral as a RX pin.
-///
-/// Please consult the [Data Sheet - page 86](../../../../../doc/efm32pg1-datasheet.pdf#page=86) (`US0_RX` or `US1_RX` Alternate
-/// Functionality) to see which pins can be used as SPI Rx pins.
-pub trait UsartRxPin: Pin {
-    /// Value to be written to USARTn_ROUTELOC0 to select the pin which wil function as the RX pin
-    /// `Pin` types which can function as RX pins will implement this trait
+/// See the alternate functions `US0_RX` and `US1_RX` in the
+/// [Data Sheet](../../../../../doc/efm32pg1-datasheet.pdf#page=86).
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't be used as the RX pin of `{T}`",
+    label = "this pin can't be routed to the RX signal of the USART"
+)]
+pub trait UsartRxPin<T: UsartInstance>: Pin {
+    /// `USARTn_ROUTELOC0` value which selects this pin
     fn loc(&self) -> u8;
 }
 
-/// Implement the `UsartRxPin` trait for the `US0_RX`/`US1_RX` alternate function.
-/// See [Data Sheet](../../../../../doc/efm32pg1-datasheet.pdf#page=86).
+/// Implement [`UsartRxPin`] for a pin, at a location of a USART, or of both USARTs, which use the same pins
 macro_rules! impl_rx_loc {
     ($loc:literal, $pin:ident) => {
-        impl UsartRxPin for crate::peripherals::$pin {
+        impl_rx_loc!(Usart0, $loc, $pin);
+        impl_rx_loc!(Usart1, $loc, $pin);
+    };
+    ($usart:ident, $loc:literal, $pin:ident) => {
+        impl UsartRxPin<peripherals::$usart> for peripherals::$pin {
             fn loc(&self) -> u8 {
                 $loc
             }
@@ -835,23 +812,29 @@ impl_rx_loc!(29, PF6);
 impl_rx_loc!(30, PF7);
 impl_rx_loc!(31, PA0);
 
-/// Marker trait to enforce which (output) pins can be used as an SPI CS output.
+/// Pins which can be used as the SPI chip select output of the USART `T`
 ///
 /// TODO: this is not actually used when instantiating an SPI. Should it?
 ///
-/// Please consult the [Data Sheet - page 85](../../../../../doc/efm32pg1-datasheet.pdf#page=85) (`US0_CS` or `US1_CS` Alternate
-/// Functionality) to see which pins can be used as SPI CS pins.
-pub trait UsartCsPin: Pin {
-    /// Value to be written to USARTn_ROUTELOC0 to select the pin which wil function as the CS/SS pin
-    /// `Pin` types which can function as CS/SS pins will implement this trait
+/// See the alternate functions `US0_CS` and `US1_CS` in the
+/// [Data Sheet](../../../../../doc/efm32pg1-datasheet.pdf#page=86).
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't be used as the CS pin of `{T}`",
+    label = "this pin can't be routed to the CS signal of the USART"
+)]
+pub trait UsartCsPin<T: UsartInstance>: Pin {
+    /// `USARTn_ROUTELOC0` value which selects this pin
     fn loc(&self) -> u8;
 }
 
-/// Implement the `UsartCsPin` trait for the `US0_CS`/`US1_CS` alternate function.
-/// See [Data Sheet](../../../../../doc/efm32pg1-datasheet.pdf#page=86).
+/// Implement [`UsartCsPin`] for a pin, at a location of a USART, or of both USARTs, which use the same pins
 macro_rules! impl_cs_loc {
     ($loc:literal, $pin:ident) => {
-        impl UsartCsPin for crate::peripherals::$pin {
+        impl_cs_loc!(Usart0, $loc, $pin);
+        impl_cs_loc!(Usart1, $loc, $pin);
+    };
+    ($usart:ident, $loc:literal, $pin:ident) => {
+        impl UsartCsPin<peripherals::$usart> for peripherals::$pin {
             fn loc(&self) -> u8 {
                 $loc
             }

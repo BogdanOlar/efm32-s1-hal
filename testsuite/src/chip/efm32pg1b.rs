@@ -23,6 +23,16 @@ macro_rules! peri {
     ($p:ident, SPI1_CLK) => { $p.PD9 };
     ($p:ident, SPI1_TX) => { $p.PD10 };
     ($p:ident, SPI1_RX) => { $p.PD11 };
+    // A timer with 3 channels, and one with 4. The PWM outputs of a timer may share a pin.
+    ($p:ident, TIMER_3CH) => { $p.Timer0 };
+    ($p:ident, TIMER_3CH_CC0) => { $p.PD10 };
+    ($p:ident, TIMER_3CH_CC1) => { $p.PD11 };
+    ($p:ident, TIMER_3CH_CC2) => { $p.PD10 };
+    ($p:ident, TIMER_4CH) => { $p.Timer1 };
+    ($p:ident, TIMER_4CH_CC0) => { $p.PD10 };
+    ($p:ident, TIMER_4CH_CC1) => { $p.PD11 };
+    ($p:ident, TIMER_4CH_CC2) => { $p.PD10 };
+    ($p:ident, TIMER_4CH_CC3) => { $p.PD11 };
 }
 
 /// Type of `peri!(p, SPI0)`

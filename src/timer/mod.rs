@@ -47,6 +47,14 @@ pub trait TimerInstance: Sealed + embassy_hal_internal::PeripheralType + 'static
     const ID: TimerId;
     /// Interrupt of this timer instance
     type Interrupt: interrupt::typelevel::Interrupt;
+    /// Capture/Compare channels of this timer instance: [`Channels3`] or [`Channels4`]
+    #[cfg(not(feature = "defmt"))]
+    #[allow(private_bounds)]
+    type Channels<'d>: SealedChannels<'d, Self> + core::fmt::Debug;
+    /// Capture/Compare channels of this timer instance: [`Channels3`] or [`Channels4`]
+    #[cfg(feature = "defmt")]
+    #[allow(private_bounds)]
+    type Channels<'d>: SealedChannels<'d, Self> + core::fmt::Debug + defmt::Format;
 
     /// Returns the chiptool PAC register-block handle for this timer instance.
     fn regs(&self) -> crate::pac::timer::Timer {
@@ -64,6 +72,7 @@ impl TimerInstance for peripherals::Timer0 {
     const REGS: crate::pac::timer::Timer = crate::pac::TIMER0;
     const ID: TimerId = TimerId::Timer0;
     type Interrupt = interrupt::typelevel::TIMER0;
+    type Channels<'d> = Channels3<'d, Self>;
 }
 
 impl Sealed for peripherals::Timer1 {}
@@ -71,6 +80,7 @@ impl TimerInstance for peripherals::Timer1 {
     const REGS: crate::pac::timer::Timer = crate::pac::TIMER1;
     const ID: TimerId = TimerId::Timer1;
     type Interrupt = interrupt::typelevel::TIMER1;
+    type Channels<'d> = Channels4<'d, Self>;
 }
 
 /// Timer interrupt handler, to be bound to the timer's interrupt (`TIMER0` or `TIMER1`) with
@@ -104,36 +114,34 @@ impl<T: TimerInstance> interrupt::typelevel::Handler<T::Interrupt> for Interrupt
 pub struct Timer<'d, T: TimerInstance> {
     peri: Peri<'d, T>,
     /// Timer Capture/Compare channels
-    pub channels: Channels<'d, T>,
+    pub channels: T::Channels<'d>,
 }
 
 impl<'d, T: TimerInstance> Timer<'d, T> {
     /// New Timer driver
     ///
     /// The timer's interrupt must be bound to [`InterruptHandler`] with [`crate::bind_interrupts!`], and is enabled in
-    /// the NVIC.
+    /// the NVIC. The Capture/Compare channels are off, until they are configured with [`Channel::set_config`] or converted.
     pub fn new(
         peri: Peri<'d, T>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
         config: &Config,
     ) -> Self {
-        let channels = Channels {
-            ch0: Channel::new(&peri),
-            ch1: Channel::new(&peri),
-            ch2: Channel::new(&peri),
-            ch3: Channel::new(&peri),
-        };
-        let mut instance = Self { peri, channels };
-        let p = instance.peri.regs();
+        let p = peri.regs();
 
         T::Interrupt::disable();
 
         // Enable the timer peripheral clock for this instance.
         crate::pac::CMU
             .hfperclken0()
-            .modify(|w| w.set_timer(instance.peri.id() as usize, true));
+            .modify(|w| w.set_timer(peri.id() as usize, true));
 
-        instance.stop();
+        p.cmd().write(|w| w.set_stop(true));
+
+        let mut instance = Self {
+            channels: T::Channels::new(&peri),
+            peri,
+        };
         instance.disable_interrupts(Interrupts::ALL);
         instance.clear_interrupts(Interrupts::ALL);
 
@@ -146,23 +154,6 @@ impl<'d, T: TimerInstance> Timer<'d, T> {
         });
         p.cnt().write(|w| w.set_cnt(config.count));
         p.top().write(|w| w.set_top(config.top));
-
-        instance
-            .channels
-            .ch0
-            .set_config(&config.channels.configs[ChannelId::Ch0 as usize]);
-        instance
-            .channels
-            .ch1
-            .set_config(&config.channels.configs[ChannelId::Ch1 as usize]);
-        instance
-            .channels
-            .ch2
-            .set_config(&config.channels.configs[ChannelId::Ch2 as usize]);
-        instance
-            .channels
-            .ch3
-            .set_config(&config.channels.configs[ChannelId::Ch3 as usize]);
 
         instance.enable_interrupts(config.interrupts);
         T::Interrupt::unpend();
@@ -352,10 +343,13 @@ pub struct Channel<'d, T: TimerInstance, const CN: u8> {
 }
 
 impl<'d, T: TimerInstance, const CN: u8> Channel<'d, T, CN> {
+    /// The channel is turned off. The clock of the timer must be enabled.
     fn new(parent_peri: &Peri<'d, T>) -> Self {
-        Self {
+        let mut channel = Self {
             peri: unsafe { parent_peri.clone_unchecked() },
-        }
+        };
+        channel.set_config(&CcConfig::default());
+        channel
     }
 
     /// Set channel config
@@ -387,7 +381,7 @@ impl<'d, T: TimerInstance, const CN: u8> Channel<'d, T, CN> {
     /// Convert timer channel to a PWM output on `pin`
     ///
     /// The pin is configured as a push-pull output, and disconnected when the [`ChannelPwm`] is dropped.
-    pub fn into_pwm(self, pin: Peri<'d, impl TimerPin<CN>>) -> ChannelPwm<'d, T, CN> {
+    pub fn into_pwm(self, pin: Peri<'d, impl TimerPin<T, CN>>) -> ChannelPwm<'d, T, CN> {
         let p = self.peri.regs();
         let loc = pin.loc();
         let mut pin = Flex::new(pin);
@@ -430,10 +424,38 @@ impl<'d, T: TimerInstance, const CN: u8> Channel<'d, T, CN> {
     }
 }
 
-/// Capture/Compare channels container
+/// All the Capture/Compare channels of a timer
+trait SealedChannels<'d, T: TimerInstance> {
+    /// The channels are turned off. The clock of the timer must be enabled.
+    fn new(peri: &Peri<'d, T>) -> Self;
+}
+
+/// Capture/Compare channels of a timer which has 3
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Channels<'d, T: TimerInstance> {
+pub struct Channels3<'d, T: TimerInstance> {
+    /// Capture/Compare channel 0
+    pub ch0: Channel<'d, T, 0>,
+    /// Capture/Compare channel 1
+    pub ch1: Channel<'d, T, 1>,
+    /// Capture/Compare channel 2
+    pub ch2: Channel<'d, T, 2>,
+}
+
+impl<'d, T: TimerInstance> SealedChannels<'d, T> for Channels3<'d, T> {
+    fn new(peri: &Peri<'d, T>) -> Self {
+        Self {
+            ch0: Channel::new(peri),
+            ch1: Channel::new(peri),
+            ch2: Channel::new(peri),
+        }
+    }
+}
+
+/// Capture/Compare channels of a timer which has 4
+#[derive(Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Channels4<'d, T: TimerInstance> {
     /// Capture/Compare channel 0
     pub ch0: Channel<'d, T, 0>,
     /// Capture/Compare channel 1
@@ -444,7 +466,20 @@ pub struct Channels<'d, T: TimerInstance> {
     pub ch3: Channel<'d, T, 3>,
 }
 
+impl<'d, T: TimerInstance> SealedChannels<'d, T> for Channels4<'d, T> {
+    fn new(peri: &Peri<'d, T>) -> Self {
+        Self {
+            ch0: Channel::new(peri),
+            ch1: Channel::new(peri),
+            ch2: Channel::new(peri),
+            ch3: Channel::new(peri),
+        }
+    }
+}
+
 /// Timer driver config
+///
+/// The channels have their own config, see [`Channel::set_config`].
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Config {
@@ -462,8 +497,6 @@ pub struct Config {
     pub count: u16,
     /// Top value for the counter (`TOP`)
     pub top: u16,
-    /// Capture/Compare configs for channels
-    pub channels: ChannelCofigs,
     /// Enabled interrupts
     pub interrupts: Interrupts,
 }
@@ -479,7 +512,6 @@ impl Default for Config {
             count: Default::default(),
             // match the register default (makes sense since `count` defaults to `0` and `mode` to `Up`)
             top: u16::MAX,
-            channels: Default::default(),
             interrupts: Default::default(),
         }
     }
@@ -499,11 +531,6 @@ pub enum ChannelId {
     Ch2,
     /// Timer Capture/Compare Channel 3
     Ch3,
-}
-
-impl ChannelId {
-    /// Number of Timer CC channels
-    pub const COUNT: usize = 4;
 }
 
 /// Timer Compare/Capture channel config
@@ -528,39 +555,6 @@ impl Default for CcConfig {
             ic_edge_select: CcCtrlIcEdge::Rising,
             ic_event_control: CcCtrlIcEvCtrl::Everyedge,
         }
-    }
-}
-
-/// Configurations for all Capture/Compare channels of a Timer
-///
-/// Implements [`Default`], and provides a method for initializing the configs for one specific channel.
-///
-/// # Example
-///
-/// Initialize configs with default values except for channel `2`:
-///
-/// ```no_run
-///
-/// ChannelCofigs::default()
-///     .with_cc_config(
-///         ChannelId::Id2,
-///         CcConfig {
-///             mode: CcCtrlMode::Pwm,
-///             ..Default::default()
-///         }
-///     )
-/// ```
-#[derive(Debug, Default, Clone, Copy)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct ChannelCofigs {
-    configs: [CcConfig; ChannelId::COUNT],
-}
-
-impl ChannelCofigs {
-    /// Set config for the Capture/Compare channel with the given `id`
-    pub fn with_cc_config(mut self, id: ChannelId, config: CcConfig) -> Self {
-        self.configs[id as usize] = config;
-        self
     }
 }
 
@@ -661,18 +655,32 @@ impl<'d, T: TimerInstance, const CN: u8> ErrorType for ChannelPwm<'d, T, CN> {
     type Error = Infallible;
 }
 
-/// Trait to specify the location values for TIMERn_ROUTELOC0 and TIMERn_ROUTELOC1 for pins which can be used as PWM
-pub trait TimerPin<const CN: u8>: Pin {
-    /// TIMERn_ROUTELOC0 and TIMERn_ROUTELOC1 values for each pin which implements this trait
+/// Pins which can be routed to the Capture/Compare channel `CN` of the timer `T`
+///
+/// See the alternate functions `TIM0_CC0`, etc. in the datasheet.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` can't be used as the pin of channel {CN} of `{T}`",
+    label = "this pin can't be routed to the timer channel"
+)]
+pub trait TimerPin<T: TimerInstance, const CN: u8>: Pin {
+    /// `TIMERn_ROUTELOC0` value which selects this pin
     fn loc(&self) -> CcLoc;
 }
 
-/// Implement pin location trait for each of the timer channels and their sets of 32 pins
+/// Implement [`TimerPin`] for a pin, at a location of a timer channel
 ///
-/// (timer_channel, loc, port, pin)
+/// (timer, timer_channel, loc, pin), or without the timer if all the timers which have the channel use the same pins
 macro_rules! impl_timer_channel_loc {
+    // Only TIMER1 has a channel 3
+    (3, $loc:expr, $pin:ident) => {
+        impl_timer_channel_loc!(Timer1, 3, $loc, $pin);
+    };
     ($channel:literal, $loc:expr, $pin:ident) => {
-        impl TimerPin<$channel> for crate::peripherals::$pin {
+        impl_timer_channel_loc!(Timer0, $channel, $loc, $pin);
+        impl_timer_channel_loc!(Timer1, $channel, $loc, $pin);
+    };
+    ($timer:ident, $channel:literal, $loc:expr, $pin:ident) => {
+        impl TimerPin<peripherals::$timer, $channel> for peripherals::$pin {
             fn loc(&self) -> CcLoc {
                 $loc
             }

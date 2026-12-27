@@ -225,6 +225,7 @@ which needs it.
 
 - Follow the Embassy HALs (`embassy-stm32`, `embassy-nrf`, `embassy-rp`) for the shape of an API.
 - A driver stores its `Peri<'d, T>`, and is generic over a sealed `XInstance` trait if there can be more than one instance.
+- A pin trait takes the instance too (`UsartTxPin<T>`, `TimerPin<T, CN>`), since each instance can have its own pins.
 - Check register behaviour in the reference manual **and** the errata, and cite the section in a comment when it isn't
   obvious.
 - Use `sc_set` / `sc_clear` for atomic bit changes, but never on the EMU, RMU and CRYOTIMER, which don't support them. Use
