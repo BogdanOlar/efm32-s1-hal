@@ -431,8 +431,10 @@ mod asynch {
         pub(super) fn new(exti: ExtiId, edge: ExtiEdge) -> Self {
             critical_section::with(|_| {
                 mmio::exti_disable(exti);
-                mmio::exti_clear(exti);
+                // Selecting an edge raises the flag if the pin is already at the level which follows that edge, so the
+                // flag must be cleared _after_ this
                 mmio::exti_edge_select(exti, edge);
+                mmio::exti_clear(exti);
                 AWAITED.fetch_or(1 << exti as u16, Ordering::AcqRel);
                 mmio::exti_enable(exti);
             });
