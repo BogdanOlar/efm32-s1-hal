@@ -9,10 +9,11 @@ use crate::{
     },
     usart::{
         Instance,
-        spi::{Config, Error, Parts, SpiLowLevel, TX_FILLER_BYTE},
+        spi::{Config, Error, Parts, SpiLowLevel, TX_FILLER_BYTE, wait_idle},
     },
 };
 // (Peri imported via crate)
+use core::marker::PhantomData;
 use embedded_hal::spi::ErrorType;
 
 /// Maximum number of DMA descriptors in [`SpiDma::descriptors`]
@@ -72,11 +73,14 @@ impl<'d, T: Instance> Spi<'d, T> {
     /// Start an SPI transaction.
     ///
     /// `write` is written to the slave on MOSI and words received on MISO are stored in `read`.
+    ///
+    /// Dropping the returned [`Transfer`] before it's done cancels the transfer. This waits until the byte which is being
+    /// sent is complete, so the chip select can be released right after it.
     pub fn transfer_nb<'stl, Word: Copy + 'static>(
         &'stl mut self,
         read: &'stl mut [Word],
         write: &'stl [Word],
-    ) -> Result<Transfer<'stl, TxParam<'stl, Word>, RxParam<'stl, Word>>, Error> {
+    ) -> Result<Transfer<'stl, T, TxParam<'stl, Word>, RxParam<'stl, Word>>, Error> {
         // FIXME: unit is limited to Byte until we convince the Spi to accept other `UnitSize`s
         let unit = UnitSize::Byte;
         let write_addr = write.as_ptr().addr();
@@ -115,12 +119,12 @@ impl<'d, T: Instance> Spi<'d, T> {
     /// The contents of `words` are written to the slave, and the received words are stored into the same `words`
     /// buffer, overwriting it.
     ///
-    /// Dropping the returned [`Transfer`] before it's done cancels the transfer. `words` then holds a mix of received
-    /// words and words which were to be written.
+    /// Dropping the returned [`Transfer`] before it's done cancels the transfer, like in [`Self::transfer_nb`]. `words`
+    /// then holds a mix of received words and words which were to be written.
     pub fn transfer_in_place_nb<'stl, Word: Copy + 'static>(
         &'stl mut self,
         words: &'stl mut [Word],
-    ) -> Result<Transfer<'stl, NoParams, RxParam<'stl, Word>>, Error> {
+    ) -> Result<Transfer<'stl, T, NoParams, RxParam<'stl, Word>>, Error> {
         // FIXME: unit is limited to Byte until we convince the Spi to accept other `UnitSize`s
         let unit = UnitSize::Byte;
         let addr = words.as_mut_ptr().addr();
@@ -148,11 +152,11 @@ impl<'d, T: Instance> Spi<'d, T> {
 
     /// Wait until all operations have completed and the bus is idle.
     pub fn flush_blocking<'stl, TXP: TransferParams<'stl>, RXP: TransferParams<'stl>>(
-        mut transfer: Transfer<'stl, TXP, RXP>,
+        mut transfer: Transfer<'stl, T, TXP, RXP>,
     ) -> Result<(), Error> {
         loop {
-            if let Some(t) = transfer.try_resolve() {
-                break t;
+            if let Some(result) = transfer.try_resolve() {
+                break result;
             }
         }
     }
@@ -160,75 +164,29 @@ impl<'d, T: Instance> Spi<'d, T> {
     /// Do an async SPI transaction.
     ///
     /// `write` is written to the slave on MOSI and words received on MISO are stored in `read`.
+    ///
+    /// Dropping the future cancels the transfer, like in [`Self::transfer_nb`].
     #[cfg(feature = "_efemb")]
     pub async fn transfer_async<Word: Copy + 'static>(
         &mut self,
         read: &mut [Word],
         write: &[Word],
     ) -> Result<(), Error> {
-        // FIXME: unit is limited to Byte until we convince the Spi to accept other `UnitSize`s
-        let unit = UnitSize::Byte;
-        let write_addr = write.as_ptr().addr();
-        let write_bytes = core::mem::size_of_val(write);
-        let read_addr = read.as_ptr().addr();
-        let read_bytes = core::mem::size_of_val(read);
-
-        let write_units = write_bytes / unit.byte_count();
-        let read_units = read_bytes / unit.byte_count();
-
-        // Only do the async DMA transfers if there is something to transfer
-        if write_units.max(read_units) > 0 {
-            let (tx_desc, rx_desc) =
-                self.build_descriptors(unit, write_addr, write_units, read_addr, read_units)?;
-
-            let (rx_res, tx_res) = embassy_futures::join::join(
-                self.rx
-                    .transfer_async(&rx_desc, false, RxParam { _read: read }),
-                self.tx
-                    .transfer_async(&tx_desc, true, TxParam { _write: write }),
-            )
-            .await;
-
-            transfer_result(tx_res, rx_res)
-        } else {
-            // Zero-sized transfers return OK() immediately without starting DMA
-            Ok(())
-        }
+        self.transfer_nb(read, write)?.wait().await
     }
 
     /// Do an async SPI transaction.
     ///
     /// The contents of `words` are written to the slave, and the received words are stored into the same `words`
     /// buffer, overwriting it.
+    ///
+    /// Dropping the future cancels the transfer, like in [`Self::transfer_in_place_nb`].
     #[cfg(feature = "_efemb")]
     pub async fn transfer_in_place_async<Word: Copy + 'static>(
         &mut self,
         words: &mut [Word],
     ) -> Result<(), Error> {
-        // FIXME: unit is limited to Byte until we convince the Spi to accept other `UnitSize`s
-        let unit = UnitSize::Byte;
-        let addr = words.as_ptr().addr();
-        let bytes = core::mem::size_of_val(words);
-
-        let write_units = bytes / unit.byte_count();
-        let read_units = bytes / unit.byte_count();
-
-        // Only do the async DMA transfers if there is something to transfer
-        if write_units.max(read_units) > 0 {
-            let (tx_desc, rx_desc) = self.build_descriptors(unit, addr, bytes, addr, bytes)?;
-
-            let (rx_res, tx_res) = embassy_futures::join::join(
-                self.rx
-                    .transfer_async(&rx_desc, false, RxParam { _read: words }),
-                self.tx.transfer_async(&tx_desc, true, NoParams {}),
-            )
-            .await;
-
-            transfer_result(tx_res, rx_res)
-        } else {
-            // Zero-sized transfers return OK() immediately without starting DMA
-            Ok(())
-        }
+        self.transfer_in_place_nb(words)?.wait().await
     }
 
     /// Helper method to create the descriptor list for an SPI transaction
@@ -389,7 +347,7 @@ impl<'d, T: Instance> embedded_hal::spi::SpiBus for Spi<'d, T> {
     }
 
     fn flush(&mut self) -> Result<(), Self::Error> {
-        // SpiBus has a blocking implementation, so there's nothing to flush
+        // Nothing to wait for: the bus is idle at the end of each transfer
         Ok(())
     }
 }
@@ -413,46 +371,42 @@ impl<'d, T: Instance> embedded_hal_async::spi::SpiBus for Spi<'d, T> {
     }
 
     async fn flush(&mut self) -> Result<(), Self::Error> {
-        // No idea what an `async flush()` should do, but
+        // Nothing to wait for: the bus is idle at the end of each transfer
         Ok(())
-    }
-}
-
-/// Result of an SPI transfer, from the results of its TX and RX channels
-fn transfer_result(tx: Result<(), dma::Error>, rx: Result<(), dma::Error>) -> Result<(), Error> {
-    match (tx, rx) {
-        (Ok(()), Ok(())) => Ok(()),
-        (Err(_), Ok(())) => Err(Error::Tx),
-        (Ok(()), Err(_)) => Err(Error::Rx),
-        (Err(_), Err(_)) => Err(Error::TxRx),
     }
 }
 
 /// Spi transfer token
 ///
 /// Ensures that the Spi driver and the transfer buffers cannot be used while the transfer is still active.
+///
+/// The bus is idle at the end of the transfer, whether it's complete, has failed or was canceled.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Transfer<'stl, TXP: TransferParams<'stl>, RXP: TransferParams<'stl>> {
+pub struct Transfer<'stl, T: Instance, TXP: TransferParams<'stl>, RXP: TransferParams<'stl>> {
     tx: ChannelTransfer<'stl, TXP>,
     tx_res: Option<Result<(), dma::Error>>,
     rx: ChannelTransfer<'stl, RXP>,
     rx_res: Option<Result<(), dma::Error>>,
+    _usart: PhantomData<T>,
 }
 
-impl<'stl, TXP: TransferParams<'stl>, RXP: TransferParams<'stl>> Transfer<'stl, TXP, RXP> {
+impl<'stl, T: Instance, TXP: TransferParams<'stl>, RXP: TransferParams<'stl>>
+    Transfer<'stl, T, TXP, RXP>
+{
     fn new(tx: ChannelTransfer<'stl, TXP>, rx: ChannelTransfer<'stl, RXP>) -> Self {
         Self {
             tx,
             tx_res: None,
             rx,
             rx_res: None,
+            _usart: PhantomData,
         }
     }
 
     /// Poll the Spi transfer.
     ///
-    /// Will only return the Result once, when the transfer is complete.
+    /// Will only return the Result once, when the transfer is complete, or when one of its DMA channels has failed.
     pub fn try_resolve(&mut self) -> Option<Result<(), Error>> {
         if self.tx_res.is_none() {
             self.tx_res = self.tx.try_resolve();
@@ -462,19 +416,63 @@ impl<'stl, TXP: TransferParams<'stl>, RXP: TransferParams<'stl>> Transfer<'stl, 
             self.rx_res = self.rx.try_resolve();
         }
 
-        if let (Some(tx_res), Some(rx_res)) = (self.tx_res, self.rx_res) {
-            self.cancel();
-
-            Some(transfer_result(tx_res, rx_res))
-        } else {
-            None
-        }
+        // Don't wait for the other channel if one has failed: the RX channel would never get all of its bytes
+        let result = match (self.tx_res, self.rx_res) {
+            (Some(Ok(())), Some(Ok(()))) => Ok(()),
+            (Some(Err(_)), Some(Err(_))) => Err(Error::TxRx),
+            (Some(Err(_)), _) => Err(Error::Tx),
+            (_, Some(Err(_))) => Err(Error::Rx),
+            _ => return None,
+        };
+        Some(result.and(self.finish()))
     }
 
-    /// Cancel the Spi transfer
+    /// Wait until the transfer is complete
+    #[cfg(feature = "_efemb")]
+    async fn wait(mut self) -> Result<(), Error> {
+        core::future::poll_fn(|cx| {
+            self.tx.register_waker(cx.waker());
+            self.rx.register_waker(cx.waker());
+            match self.try_resolve() {
+                Some(result) => core::task::Poll::Ready(result),
+                None => core::task::Poll::Pending,
+            }
+        })
+        .await
+    }
+
+    /// Cancel the Spi transfer, and wait until the byte which is being sent is complete
     pub fn cancel(&mut self) {
+        // This only fails if the USART has no clock
+        let _ = self.finish();
+    }
+
+    /// Stop the DMA channels, and wait until the bus is idle
+    ///
+    /// The bytes which weren't sent yet are dropped, and so are the ones which were received but not read. The byte which is
+    /// being sent is completed first, since the slave could lose count of the bits otherwise.
+    fn finish(&mut self) -> Result<(), Error> {
         self.tx.cancel();
         self.rx.cancel();
+
+        // This doesn't stop the byte which is being sent (RM 16.3.2.6)
+        T::REGS.cmd().write(|w| w.set_cleartx(true));
+        let result = wait_idle(T::REGS);
+        // The last sample can be later than that (`SMSDELAY`), and `CLEARRX` alone would let its byte through (RM 16.3.2.9)
+        T::REGS.cmd().write(|w| {
+            w.set_rxdis(true);
+            w.set_clearrx(true)
+        });
+        T::REGS.cmd().write(|w| w.set_rxen(true));
+        result
+    }
+}
+
+impl<'stl, T: Instance, TXP: TransferParams<'stl>, RXP: TransferParams<'stl>> Drop
+    for Transfer<'stl, T, TXP, RXP>
+{
+    fn drop(&mut self) {
+        self.cancel();
     }
 }
 

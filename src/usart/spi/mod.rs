@@ -4,7 +4,10 @@
 
 pub mod dma;
 
-use crate::pac::usart::vals::{Clkloc, Cshold, Cssetup, Databits, Parity, Rxloc, Stopbits, Txloc};
+use crate::pac::usart::{
+    Usart,
+    vals::{Clkloc, Cshold, Cssetup, Databits, Parity, Rxloc, Stopbits, Txloc},
+};
 use crate::{
     gpio::{Drive, Flex, Pin, Pull},
     usart::{ExtraMode, Instance},
@@ -122,6 +125,14 @@ fn wait_until(condition: impl Fn() -> bool, error: Error) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+/// Wait until the transmitter is idle, which is half a clock cycle after the last sample
+///
+/// `TXC` can't be used for this, since it's only set once something was sent. `TXIDLE` is still set right after a write to
+/// the TX buffer, until the transmitter starts.
+fn wait_idle(usart_p: Usart) -> Result<(), Error> {
+    wait_until(|| usart_p.status().read().txidle(), Error::TxUnderflow)
 }
 
 /// SPI master
@@ -539,11 +550,11 @@ pub enum Error {
     RxUnderflow,
     /// SPI peripheral is busy
     Busy,
-    /// TX Error
+    /// The DMA can't read the bytes to send (bus error)
     Tx,
-    /// RX Error
+    /// The DMA can't store the received bytes (bus error)
     Rx,
-    /// TX and RX Error
+    /// Both [`Error::Tx`] and [`Error::Rx`]
     TxRx,
     /// SPI DMA error
     Dma(crate::dma::Error),
@@ -628,13 +639,9 @@ impl<'d, T: Instance> SpiBus<u8> for SpiBlocking<'d, T> {
     }
 
     fn flush(&mut self) -> Result<(), Self::Error> {
+        // The transmitter has started if all the bytes were received, see `wait_idle`
         self.discard_received()?;
-
-        // The transmitter ends half a clock cycle after the last sample. `TXC` can't be used here, since it's only set
-        // once something was sent. `TXIDLE` is still set right after a write to the TX buffer, but the transmitter has
-        // started if all the bytes were received.
-        let usart_p = self.low_level.peri.regs();
-        wait_until(|| usart_p.status().read().txidle(), Error::TxUnderflow)
+        wait_idle(T::REGS)
     }
 }
 

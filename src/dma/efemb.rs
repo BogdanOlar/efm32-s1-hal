@@ -71,6 +71,13 @@ impl Channel {
     }
 }
 
+impl<'tl, P: TransferParams<'tl>> ChannelTransfer<'tl, P> {
+    /// Wake a task when the transfer is done. To be called before [`ChannelTransfer::try_resolve`], by each poll of the task.
+    pub(crate) fn register_waker(&self, waker: &core::task::Waker) {
+        DMA_WAKERS[self.id() as usize].register(waker);
+    }
+}
+
 struct TransferFuture<'tl, P: TransferParams<'tl>> {
     ch_transfer: ChannelTransfer<'tl, P>,
 }
@@ -88,7 +95,7 @@ impl<'tl, P: TransferParams<'tl>> core::future::Future for TransferFuture<'tl, P
         mut self: core::pin::Pin<&mut Self>,
         cx: &mut core::task::Context<'_>,
     ) -> core::task::Poll<Self::Output> {
-        DMA_WAKERS[self.ch_transfer.ch.id() as usize].register(cx.waker());
+        self.ch_transfer.register_waker(cx.waker());
 
         match self.ch_transfer.try_resolve() {
             Some(transfer_result) => core::task::Poll::Ready(transfer_result),
