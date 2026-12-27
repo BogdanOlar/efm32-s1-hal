@@ -1,589 +1,217 @@
+//! Memory-to-memory DMA transfer tests
+
 #![no_std]
 #![no_main]
 
-use defmt::error;
-use efm32_hal::crc::Crc;
-
-#[cfg(test)]
 efm32_hal::bind_interrupts!(struct Irqs {
     LDMA => efm32_hal::dma::InterruptHandler;
 });
 
 #[embedded_test::tests]
 mod tests {
-    use crate::test_transfer;
-    use defmt_rtt as _;
-    use efm32_hal::{
-        crc::{algos::CRC_32_CKSUM, Crc, CrcDriver},
-        dma::descriptor::Descriptor,
-        dma::{Dma, DmaError},
+    use crate::Irqs;
+    use defmt::{assert, unwrap};
+    use efm32_hal::dma::{
+        descriptor::Descriptor,
+        transfer::{ChannelTransfer, TransferParams},
+        Dma, DmaChannel, DmaError, DmaResult,
+    };
+    use testsuite::{
+        buf::{Buf, Pattern},
+        chip,
     };
 
-    /// The size of RAM is 32K. The destination buffer and the descriptor list (stored in the tail of `dst`)
-    /// both live in RAM, so the total must stay well under 32K.
-    const MAX_RAM_TRANSFERS: usize = 13;
-    /// Number of units per descriptor (bytes)
-    const MTU: usize = Descriptor::MAX_TRANSFER_UNITS;
+    /// Largest number of units (bytes, half-words or words) moved by one descriptor
+    const BLOCK: usize = Descriptor::MAX_TRANSFER_UNITS;
 
-    // ==== u8 transfers ========================================================================
-
-    #[test]
-    #[timeout(5)]
-    fn transfer_u8_dma_0((crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = 0;
-        let src = &SRC_BUF_U8[..LEN];
-        let mut dst = [0u8; LEN];
-        let test_res = test_transfer(&mut dma.ch0, src, &mut dst, &crc);
-        assert!(test_res.is_ok());
-    }
-
-    #[test]
-    #[timeout(5)]
-    fn transfer_u8_dma_1((crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = 1;
-        let src = &SRC_BUF_U8[..LEN];
-        let mut dst = [0u8; LEN];
-        let test_res = test_transfer(&mut dma.ch0, src, &mut dst, &crc);
-        assert!(test_res.is_ok());
-    }
-
-    #[test]
-    #[timeout(5)]
-    fn transfer_u8_dma_desc_1((crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = MTU;
-        let src = &SRC_BUF_U8[..LEN];
-        let mut dst = [0u8; LEN];
-        let test_res = test_transfer(&mut dma.ch0, src, &mut dst, &crc);
-        assert!(test_res.is_ok());
-    }
-
-    #[test]
-    #[timeout(5)]
-    fn transfer_u8_dma_desc_2((crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = MTU * 2;
-        let src = &SRC_BUF_U8[..LEN];
-        let mut dst = [0u8; LEN];
-        let test_res = test_transfer(&mut dma.ch0, src, &mut dst, &crc);
-        assert!(test_res.is_ok());
-    }
-
-    #[test]
-    #[timeout(5)]
-    fn transfer_u8_dma_desc_4((crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = MTU * 4;
-        let src = &SRC_BUF_U8[..LEN];
-        let mut dst = [0u8; LEN];
-        let test_res = test_transfer(&mut dma.ch0, src, &mut dst, &crc);
-        assert!(test_res.is_ok());
-    }
-
-    #[test]
-    #[timeout(5)]
-    fn transfer_u8_dma_desc_max_min_1((crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = MTU * (MAX_RAM_TRANSFERS - 1);
-        let src = &SRC_BUF_U8[..LEN];
-        let mut dst = [0u8; LEN];
-        let test_res = test_transfer(&mut dma.ch0, src, &mut dst, &crc);
-        assert!(test_res.is_ok());
-    }
-
-    #[test]
-    #[timeout(15)]
-    fn transfer_u8_dma_max_ram((crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = MTU * MAX_RAM_TRANSFERS;
-        let src = &SRC_BUF_U8[..LEN];
-        let mut dst = [0u8; LEN];
-        let test_res = test_transfer(&mut dma.ch0, src, &mut dst, &crc);
-        assert!(test_res.is_ok());
-    }
-
-    // ==== u16 transfers =======================================================================
-
-    #[test]
-    #[timeout(5)]
-    fn transfer_u16_dma_0((crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = 0;
-        let src = &SRC_BUF_U16[..LEN];
-        let mut dst = [0u16; LEN];
-        let test_res = test_transfer(&mut dma.ch0, src, &mut dst, &crc);
-        assert!(test_res.is_ok());
-    }
-
-    #[test]
-    #[timeout(5)]
-    fn transfer_u16_dma_1((crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = 1;
-        let src = &SRC_BUF_U16[..LEN];
-        let mut dst = [0u16; LEN];
-        let test_res = test_transfer(&mut dma.ch0, src, &mut dst, &crc);
-        assert!(test_res.is_ok());
-    }
-
-    #[test]
-    #[timeout(5)]
-    fn transfer_u16_dma_desc_1((crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = MTU / 2;
-        let src = &SRC_BUF_U16[..LEN];
-        let mut dst = [0u16; LEN];
-        let test_res = test_transfer(&mut dma.ch0, src, &mut dst, &crc);
-        assert!(test_res.is_ok());
-    }
-
-    #[test]
-    #[timeout(5)]
-    fn transfer_u16_dma_desc_2((crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = MTU;
-        let src = &SRC_BUF_U16[..LEN];
-        let mut dst = [0u16; LEN];
-        let test_res = test_transfer(&mut dma.ch0, src, &mut dst, &crc);
-        assert!(test_res.is_ok());
-    }
-
-    #[test]
-    #[timeout(5)]
-    fn transfer_u16_dma_desc_4((crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = MTU * 2;
-        let src = &SRC_BUF_U16[..LEN];
-        let mut dst = [0u16; LEN];
-        let test_res = test_transfer(&mut dma.ch0, src, &mut dst, &crc);
-        assert!(test_res.is_ok());
-    }
-
-    // ==== u32 transfers =======================================================================
-
-    #[test]
-    #[timeout(5)]
-    fn transfer_u32_dma_0((crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = 0;
-        let src = &SRC_BUF_U32[..LEN];
-        let mut dst = [0u32; LEN];
-        let test_res = test_transfer(&mut dma.ch0, src, &mut dst, &crc);
-        assert!(test_res.is_ok());
-    }
-
-    #[test]
-    #[timeout(5)]
-    fn transfer_u32_dma_1((crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = 1;
-        let src = &SRC_BUF_U32[..LEN];
-        let mut dst = [0u32; LEN];
-        let test_res = test_transfer(&mut dma.ch0, src, &mut dst, &crc);
-        assert!(test_res.is_ok());
-    }
-
-    #[test]
-    #[timeout(5)]
-    fn transfer_u32_dma_desc_1((crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = MTU / 4;
-        let src = &SRC_BUF_U32[..LEN];
-        let mut dst = [0u32; LEN];
-        let test_res = test_transfer(&mut dma.ch0, src, &mut dst, &crc);
-        assert!(test_res.is_ok());
-    }
-
-    #[test]
-    #[timeout(5)]
-    fn transfer_u32_dma_desc_2((crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = MTU / 2;
-        let src = &SRC_BUF_U32[..LEN];
-        let mut dst = [0u32; LEN];
-        let test_res = test_transfer(&mut dma.ch0, src, &mut dst, &crc);
-        assert!(test_res.is_ok());
-    }
-
-    #[test]
-    #[timeout(5)]
-    fn transfer_u32_dma_desc_4((crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = MTU;
-        let src = &SRC_BUF_U32[..LEN];
-        let mut dst = [0u32; LEN];
-        let test_res = test_transfer(&mut dma.ch0, src, &mut dst, &crc);
-        assert!(test_res.is_ok());
-    }
-
-    // ==== struct transfers ====================================================================
-
-    #[test]
-    #[timeout(5)]
-    fn transfer_struct_4b_dma_1((crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = 1;
-        let src = &SRC_BUF_SENSOR[..LEN];
-        let mut dst = [SensorReading {
-            temp: 0,
-            humidity: 0,
-        }; LEN];
-        let test_res = test_transfer(&mut dma.ch0, src, &mut dst, &crc);
-        assert!(test_res.is_ok());
-    }
-
-    #[test]
-    #[timeout(5)]
-    fn transfer_struct_4b_dma_128((crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = 128;
-        let src = &SRC_BUF_SENSOR[..LEN];
-        let mut dst = [SensorReading {
-            temp: 0,
-            humidity: 0,
-        }; LEN];
-        let test_res = test_transfer(&mut dma.ch0, src, &mut dst, &crc);
-        assert!(test_res.is_ok());
-    }
-
-    #[test]
-    #[timeout(5)]
-    fn transfer_struct_4b_dma_desc_1((crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = MTU / 4;
-        let src = &SRC_BUF_SENSOR[..LEN];
-        let mut dst = [SensorReading {
-            temp: 0,
-            humidity: 0,
-        }; LEN];
-        let test_res = test_transfer(&mut dma.ch0, src, &mut dst, &crc);
-        assert!(test_res.is_ok());
-    }
-
-    #[test]
-    #[timeout(5)]
-    fn transfer_struct_8b_dma_1((crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = 1;
-        let src = &SRC_BUF_CONFIG[..LEN];
-        let mut dst = [ConfigBlock {
-            version: 0,
-            flags: 0,
-        }; LEN];
-        let test_res = test_transfer(&mut dma.ch0, src, &mut dst, &crc);
-        assert!(test_res.is_ok());
-    }
-
-    #[test]
-    #[timeout(5)]
-    fn transfer_struct_8b_dma_128((crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = 128;
-        let src = &SRC_BUF_CONFIG[..LEN];
-        let mut dst = [ConfigBlock {
-            version: 0,
-            flags: 0,
-        }; LEN];
-        let test_res = test_transfer(&mut dma.ch0, src, &mut dst, &crc);
-        assert!(test_res.is_ok());
-    }
-
-    #[test]
-    #[timeout(5)]
-    fn transfer_struct_8b_dma_desc_1((crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = MTU / 8;
-        let src = &SRC_BUF_CONFIG[..LEN];
-        let mut dst = [ConfigBlock {
-            version: 0,
-            flags: 0,
-        }; LEN];
-        let test_res = test_transfer(&mut dma.ch0, src, &mut dst, &crc);
-        assert!(test_res.is_ok());
-    }
-
-    #[test]
-    #[timeout(5)]
-    fn transfer_struct_13b_dma_1((crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = 1;
-        let src = &SRC_BUF_TELEMETRY[..LEN];
-        let mut dst = [Telemetry {
-            id: 0,
-            timestamp: 0,
-            value: 0,
-            flags: 0,
-        }; LEN];
-        let test_res = test_transfer(&mut dma.ch0, src, &mut dst, &crc);
-        assert!(test_res.is_ok());
-    }
-
-    #[test]
-    #[timeout(5)]
-    fn transfer_struct_13b_dma_128((crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = 128;
-        let src = &SRC_BUF_TELEMETRY[..LEN];
-        let mut dst = [Telemetry {
-            id: 0,
-            timestamp: 0,
-            value: 0,
-            flags: 0,
-        }; LEN];
-        let test_res = test_transfer(&mut dma.ch0, src, &mut dst, &crc);
-        assert!(test_res.is_ok());
-    }
-
-    // ==== Parallel memory-to-memory transfers ================================================
-
-    /// Two independent `memory_transfer` calls on different DMA channels, started in parallel
-    /// and then awaited. This verifies that multiple DMA channels can operate simultaneously
-    /// without interference — a pure memory-to-memory test that doesn't involve any peripheral.
+    /// Lengths of the transfers, in bytes
     ///
-    /// Channel 0 and channel 4 each copy a buffer of `MTU` bytes. Both `memory_transfer` calls
-    /// are started (returning `ChannelTransfer` tokens) before either is polled, so the DMA
-    /// engines overlap. Then both are resolved in turn.
-    #[test]
-    #[timeout(10)]
-    fn transfer_parallel((crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = MTU;
+    /// The driver moves words if the number of elements and the addresses are multiples of 4, half-words if they are
+    /// multiples of 2, and bytes otherwise.
+    const LENGTHS: [usize; 13] = [
+        0,
+        1,
+        2,
+        3,
+        4,
+        // Bytes: 1 to 5 blocks
+        BLOCK - 1,
+        BLOCK + 1,
+        4 * BLOCK + 1,
+        // Half-words: 1 and 2 blocks
+        2 * BLOCK - 2,
+        2 * BLOCK + 2,
+        // Words: 1 to 3 blocks
+        4 * BLOCK,
+        4 * BLOCK + 4,
+        MAX_LENGTH,
+    ];
+    const MAX_LENGTH: usize = 8 * BLOCK + 4;
 
-        let src = &SRC_BUF_U8[..LEN];
+    static PATTERN: Pattern<MAX_LENGTH> = Pattern::new();
 
-        // Channel 0 buffer
-        let mut dst0 = [0u8; LEN];
-        // Channel 4 buffer
-        let mut dst4 = [0u8; LEN];
+    /// 4 bytes, aligned to 2
+    #[derive(Clone, Copy)]
+    #[allow(dead_code)]
+    struct Small {
+        a: u16,
+        b: u16,
+    }
 
-        // Start both transfers (DMA starts immediately, non-blocking)
-        let transfer0 = dma
-            .ch0
-            .memory_transfer(src, &mut dst0)
-            .expect("ch0 memory_transfer");
-        let transfer4 = dma
-            .ch4
-            .memory_transfer(src, &mut dst4)
-            .expect("ch4 memory_transfer");
+    /// 8 bytes
+    #[derive(Clone, Copy)]
+    #[allow(dead_code)]
+    struct Medium {
+        a: u32,
+        b: u32,
+    }
 
-        // Wait for channel 0 to complete
-        let res0 = {
-            let mut t = transfer0;
-            loop {
-                if let Some(r) = t.try_resolve() {
-                    break r;
-                }
+    /// 13 bytes, and 3 bytes of padding
+    #[derive(Clone, Copy)]
+    #[allow(dead_code)]
+    struct Padded {
+        a: u32,
+        b: u32,
+        c: u32,
+        d: u8,
+    }
+
+    /// Types which can be made of any bytes
+    trait Word: Copy + 'static {}
+    impl Word for u8 {}
+    impl Word for u16 {}
+    impl Word for u32 {}
+    impl Word for Small {}
+    impl Word for Medium {}
+    impl Word for Padded {}
+
+    fn as_words<W: Word>(bytes: &[u8]) -> &[W] {
+        // SAFETY: any bytes make a valid `W`
+        let (before, words, after) = unsafe { bytes.align_to() };
+        assert!(before.is_empty() && after.is_empty());
+        words
+    }
+
+    fn as_words_mut<W: Word>(bytes: &mut [u8]) -> &mut [W] {
+        // SAFETY: any bytes make a valid `W`. Only the DMA writes to the words, so the padding stays initialized.
+        let (before, words, after) = unsafe { bytes.align_to_mut() };
+        assert!(before.is_empty() && after.is_empty());
+        words
+    }
+
+    /// [`LENGTHS`], rounded up to a number of `W`s
+    fn lengths<W: Word>() -> impl Iterator<Item = usize> {
+        LENGTHS
+            .into_iter()
+            .map(|len| len.next_multiple_of(size_of::<W>()))
+            .filter(|len| *len <= MAX_LENGTH)
+    }
+
+    fn wait<'t>(mut transfer: ChannelTransfer<'t, impl TransferParams<'t>>) -> DmaResult {
+        loop {
+            if let Some(result) = transfer.try_resolve() {
+                break result;
             }
-        };
-        assert!(res0.is_ok(), "ch0 transfer failed");
-
-        // Wait for channel 4 to complete
-        let res4 = {
-            let mut t = transfer4;
-            loop {
-                if let Some(r) = t.try_resolve() {
-                    break r;
-                }
-            }
-        };
-        assert!(res4.is_ok(), "ch4 transfer failed");
-
-        // Verify both buffers match the source
-        crc.update(src);
-        let src_crc = crc.finalize();
-        crc.update(&dst0);
-        let dst0_crc = crc.finalize();
-        assert_eq!(src_crc, dst0_crc, "ch0 CRC mismatch");
-
-        crc.update(src);
-        let src_crc = crc.finalize();
-        crc.update(&dst4);
-        let dst4_crc = crc.finalize();
-        assert_eq!(src_crc, dst4_crc, "ch4 CRC mismatch");
+        }
     }
 
-    // ==== DMA transfer error detection ========================================================
-
-    /// Verify that a DMA transfer reading from an unmapped address triggers an AHB bus
-    /// error and the transfer resolves with `Err(DmaError::Transfer)` instead of hanging.
-    ///
-    /// See LDMA reference manual §7.3.5 "Managing Transfer Errors".
-    #[test]
-    #[timeout(5)]
-    fn transfer_error_detected((_crc, mut dma): (Crc<u32>, Dma)) {
-        const LEN: usize = 4;
-        let mut dst = [0u8; LEN];
-
-        // SAFETY: The source slice points to an unmapped address (0x7000_0000).
-        // `memory_transfer` only reads the pointer address and length — it never
-        // dereferences `src`. The DMA engine will attempt the read and trigger an
-        // AHB bus error.
-        let src = unsafe { core::slice::from_raw_parts(0x7000_0000 as *const u8, LEN) };
-
-        let mut transfer = dma
-            .ch0
-            .memory_transfer(src, &mut dst)
-            .expect("memory_transfer");
-
-        let result = loop {
-            if let Some(res) = transfer.try_resolve() {
-                break res;
-            }
-        };
-
-        assert!(result.is_err(), "expected DMA transfer error, got Ok");
-        assert!(
-            matches!(result, Err(DmaError::Transfer)),
-            "expected DmaError::Transfer, got {:?}",
-            result
-        );
+    /// The destination of the transfers, once per test. The stack doesn't have enough space for it.
+    fn static_buf() -> &'static mut Buf<MAX_LENGTH> {
+        unwrap!(cortex_m::singleton!(: Buf<MAX_LENGTH> = Buf::new()))
     }
 
-    // ==== Source buffers (stored in Flash) ====================================================
-
-    const SRC_BUF_U8_SIZE: usize = MTU * MAX_RAM_TRANSFERS;
-    static SRC_BUF_U8: [u8; SRC_BUF_U8_SIZE] = {
-        let mut seq = [0; SRC_BUF_U8_SIZE];
-        let mut i = 0;
-        while i < SRC_BUF_U8_SIZE {
-            seq[i] = 1 + (i % (u8::MAX as usize - 1)) as u8;
-            i += 1;
+    /// Copy [`PATTERN`] with all the [`LENGTHS`], as elements of type `W`
+    fn check<W: Word>(ch: &mut DmaChannel, buf: &mut Buf<MAX_LENGTH>) {
+        for len in lengths::<W>() {
+            let src = as_words::<W>(&PATTERN[..len]);
+            let dst = as_words_mut::<W>(&mut buf.clear()[..len]);
+            unwrap!(wait(unwrap!(ch.memory_transfer(src, dst))));
+            buf.check(("bytes", len), 0..len, |i| PATTERN[i]);
         }
-        seq
-    };
-
-    const SRC_BUF_U16_LEN: usize = MTU * MAX_RAM_TRANSFERS / 2;
-    static SRC_BUF_U16: [u16; SRC_BUF_U16_LEN] = {
-        let mut seq = [0; SRC_BUF_U16_LEN];
-        let mut i = 0;
-        while i < SRC_BUF_U16_LEN {
-            seq[i] = (1 + (i % (u16::MAX as usize - 1)) as u16).to_le();
-            i += 1;
-        }
-        seq
-    };
-
-    const SRC_BUF_U32_LEN: usize = MTU * MAX_RAM_TRANSFERS / 4;
-    static SRC_BUF_U32: [u32; SRC_BUF_U32_LEN] = {
-        let mut seq = [0; SRC_BUF_U32_LEN];
-        let mut i = 0;
-        while i < SRC_BUF_U32_LEN {
-            seq[i] = (1 + (i % (u32::MAX as usize - 1)) as u32).to_le();
-            i += 1;
-        }
-        seq
-    };
-
-    /// A small struct (4 bytes) that is `Copy` and has no padding.
-    #[derive(Clone, Copy, defmt::Format, PartialEq)]
-    struct SensorReading {
-        temp: u16,
-        humidity: u16,
     }
-
-    /// A medium struct (8 bytes) that is `Copy` and has no padding.
-    #[derive(Clone, Copy, defmt::Format, PartialEq)]
-    struct ConfigBlock {
-        version: u32,
-        flags: u32,
-    }
-
-    /// An irregularly-sized struct (13 bytes of fields, padded to 16 by alignment).
-    #[derive(Clone, Copy, defmt::Format, PartialEq)]
-    struct Telemetry {
-        id: u32,
-        timestamp: u32,
-        value: u32,
-        flags: u8,
-    }
-
-    const SRC_BUF_SENSOR_LEN: usize = MTU * MAX_RAM_TRANSFERS / 4;
-    static SRC_BUF_SENSOR: [SensorReading; SRC_BUF_SENSOR_LEN] = {
-        let mut seq = [SensorReading {
-            temp: 0,
-            humidity: 0,
-        }; SRC_BUF_SENSOR_LEN];
-        let mut i = 0;
-        while i < SRC_BUF_SENSOR_LEN {
-            seq[i] = SensorReading {
-                temp: (1 + (i % (u16::MAX as usize - 1)) as u16).to_le(),
-                humidity: (i as u16).wrapping_mul(7).to_le(),
-            };
-            i += 1;
-        }
-        seq
-    };
-
-    const SRC_BUF_CONFIG_LEN: usize = MTU * MAX_RAM_TRANSFERS / 8;
-    static SRC_BUF_CONFIG: [ConfigBlock; SRC_BUF_CONFIG_LEN] = {
-        let mut seq = [ConfigBlock {
-            version: 0,
-            flags: 0,
-        }; SRC_BUF_CONFIG_LEN];
-        let mut i = 0;
-        while i < SRC_BUF_CONFIG_LEN {
-            seq[i] = ConfigBlock {
-                version: (i as u32).to_le(),
-                flags: (i as u32).wrapping_mul(3).to_le(),
-            };
-            i += 1;
-        }
-        seq
-    };
-
-    const SRC_BUF_TELEMETRY_LEN: usize = MTU * MAX_RAM_TRANSFERS / 16;
-    static SRC_BUF_TELEMETRY: [Telemetry; SRC_BUF_TELEMETRY_LEN] = {
-        let mut seq = [Telemetry {
-            id: 0,
-            timestamp: 0,
-            value: 0,
-            flags: 0,
-        }; SRC_BUF_TELEMETRY_LEN];
-        let mut i = 0;
-        while i < SRC_BUF_TELEMETRY_LEN {
-            seq[i] = Telemetry {
-                id: (i as u32).to_le(),
-                timestamp: (i as u32).wrapping_mul(2).to_le(),
-                value: (i as u32).wrapping_mul(3).to_le(),
-                flags: (i as u8).wrapping_mul(5),
-            };
-            i += 1;
-        }
-        seq
-    };
 
     #[init]
-    fn init() -> (Crc<u32>, Dma) {
-        let p = efm32_hal::init(efm32_hal::Config {
-            clocks: efm32_hal::cmu::ClockConfig::hfxo(40_000_000),
-        });
-        let crc = CrcDriver::new(p.Gpcrc).into_algo_32(&CRC_32_CKSUM);
-        let dma = Dma::init(p.Ldma, crate::Irqs);
-        (crc, dma)
+    fn init() -> Dma {
+        let p = testsuite::init();
+        Dma::init(p.Ldma, Irqs)
     }
-}
 
-/// Test a memory-to-memory DMA transfer
-///
-/// Starts the transfer via `memory_transfer`, waits for completion via `try_resolve`, then
-/// compares the CRCs of `src` and `dst`.
-fn test_transfer<Word: Copy + 'static>(
-    ch: &mut efm32_hal::dma::DmaChannel,
-    src: &[Word],
-    dst: &mut [Word],
-    crc: &Crc<u32>,
-) -> Result<(), ()> {
-    assert_eq!(src.len(), dst.len());
+    #[test]
+    #[timeout(5)]
+    fn integers(mut dma: Dma) {
+        let buf = static_buf();
+        check::<u8>(&mut dma.ch0, buf);
+        check::<u16>(&mut dma.ch0, buf);
+        check::<u32>(&mut dma.ch0, buf);
+    }
 
-    let transfer_result = {
-        let mut transfer = ch
-            .memory_transfer(src, dst)
-            .expect("Failed to start DMA transfer: {}");
+    #[test]
+    #[timeout(5)]
+    fn structs(mut dma: Dma) {
+        let buf = static_buf();
+        check::<Small>(&mut dma.ch0, buf);
+        check::<Medium>(&mut dma.ch0, buf);
+        check::<Padded>(&mut dma.ch0, buf);
+    }
 
-        loop {
-            if let Some(res) = transfer.try_resolve() {
-                break res;
+    /// The alignment of the buffers also decides which units are used, and where the descriptors are stored
+    #[test]
+    #[timeout(10)]
+    fn unaligned(mut dma: Dma) {
+        let buf = static_buf();
+        for (src_offset, dst_offset) in [(0, 1), (1, 0), (2, 2), (2, 1), (3, 3)] {
+            for len in LENGTHS {
+                let len = len.min(MAX_LENGTH - src_offset.max(dst_offset));
+                let src = &PATTERN[src_offset..][..len];
+                let dst = &mut buf.clear()[dst_offset..][..len];
+                unwrap!(wait(unwrap!(dma.ch0.memory_transfer(src, dst))));
+                buf.check(
+                    ("offsets", src_offset, dst_offset, "bytes", len),
+                    dst_offset..dst_offset + len,
+                    |i| PATTERN[src_offset + i],
+                );
             }
         }
-    };
-
-    if let Err(e) = transfer_result {
-        error!("DMA transfer failed: {}", e);
-        return Err(());
     }
 
-    // Compare CRCs of src and dst
-    let byte_len = core::mem::size_of_val(src);
-    if byte_len > 0 {
-        crc.update(src);
-        let src_crc = crc.finalize();
-        crc.update(dst);
-        let dst_crc = crc.finalize();
+    /// Two channels at the same time
+    #[test]
+    #[timeout(5)]
+    fn parallel(mut dma: Dma) {
+        const LEN: usize = 2 * BLOCK + 1;
+        let mut buf = Buf::<{ 2 * LEN }>::new();
 
-        if src_crc != dst_crc {
-            error!(
-                "CRCs don't match! src_crc=0x{:X}, dst_crc=0x{:X}",
-                src_crc, dst_crc
-            );
+        let (dst0, dst4) = buf.clear().split_at_mut(LEN);
+        let transfer0 = unwrap!(dma.ch0.memory_transfer(&PATTERN[..LEN], dst0));
+        let transfer4 = unwrap!(dma.ch4.memory_transfer(&PATTERN[1..][..LEN], dst4));
+        unwrap!(wait(transfer0));
+        unwrap!(wait(transfer4));
+        buf.check("parallel", 0..2 * LEN, |i| match i.checked_sub(LEN) {
+            None => PATTERN[i],
+            Some(i) => PATTERN[1 + i],
+        });
+    }
+
+    /// A bus error ends the transfer (RM 7.3.5)
+    #[test]
+    #[timeout(5)]
+    fn error(mut dma: Dma) {
+        let mut dst = [0u8; 4];
+        // SAFETY: only the DMA accesses the slice, which is what the test is for
+        let src = unsafe { core::slice::from_raw_parts(chip::UNMAPPED as *const u8, dst.len()) };
+        let result = wait(unwrap!(dma.ch0.memory_transfer(src, &mut dst)));
+        assert!(matches!(result, Err(DmaError::Transfer)), "got {}", result);
+    }
+
+    #[cfg(feature = "efemb")]
+    #[test]
+    #[timeout(5)]
+    async fn integers_async(mut dma: Dma) {
+        let buf = static_buf();
+        for len in LENGTHS {
+            let dst = &mut buf.clear()[..len];
+            unwrap!(dma.ch0.memory_transfer_async(&PATTERN[..len], dst).await);
+            buf.check(("bytes", len), 0..len, |i| PATTERN[i]);
         }
-        assert_eq!(src_crc, dst_crc);
     }
-
-    Ok(())
 }

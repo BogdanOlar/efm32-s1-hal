@@ -1,0 +1,53 @@
+//! Shared code of the on-device tests
+//!
+//! There are two kinds of tests:
+//!   - the chip tests, in `tests/`, only need the chip. They use its peripherals through the names of [`chip`], so that
+//!     they can run on all the chips.
+//!   - the board tests, in `tests/board/`, need the hardware which is described in `board`: crystals, sensors, etc.
+
+#![no_std]
+
+use defmt_rtt as _;
+use efm32_hal::{cmu::ClockConfig, Peripherals};
+
+pub mod buf;
+pub mod spi;
+#[cfg(feature = "efemb")]
+pub mod time;
+
+#[cfg_attr(feature = "efm32pg1b", path = "chip/efm32pg1b.rs")]
+pub mod chip;
+
+#[cfg(feature = "_board")]
+#[cfg_attr(feature = "slstk3401a", path = "board/slstk3401a.rs")]
+pub mod board;
+
+// The time is 0 until `efm32_hal::init()` starts the embassy time driver
+#[cfg(feature = "efemb")]
+defmt::timestamp!("{=u64:us}", { embassy_time::Instant::now().as_micros() });
+
+/// Initialize the HAL with [`clock_config`]
+pub fn init() -> Peripherals {
+    efm32_hal::init(efm32_hal::Config {
+        clocks: clock_config(),
+    })
+}
+
+/// Clock configuration of the tests: the crystal of the board, or an internal oscillator if the board isn't known
+///
+/// The chip tests must pass with both.
+pub fn clock_config() -> ClockConfig {
+    #[cfg(feature = "_board")]
+    return ClockConfig::hfxo(board::HFXO);
+
+    #[cfg(not(feature = "_board"))]
+    return ClockConfig::default();
+}
+
+/// Enable the core cycle counter (`DWT::cycle_count()`)
+pub fn enable_cycle_counter() {
+    // SAFETY: nothing else in the tests uses these two core peripherals
+    let mut core = unsafe { cortex_m::Peripherals::steal() };
+    core.DCB.enable_trace();
+    core.DWT.enable_cycle_counter();
+}

@@ -19,7 +19,7 @@ each other and use a path dependency:
 
 ```toml
 [dependencies]
-efm32-hal = { path = "../efm32-hal", features = ["defmt", "qfn48"] }
+efm32-hal = { path = "../efm32-hal", features = ["defmt", "efm32pg1b", "qfn48"] }
 cortex-m-rt = "0.7"
 defmt = "1.2"
 defmt-rtt = "1.3"
@@ -109,6 +109,7 @@ async fn main(_spawner: embassy_executor::Spawner) {
 
 | Feature | Effect |
 |---|---|
+| `efm32pg1b` | Chip. **Required**, since there is no default |
 | `qfn32` or `qfn48` | Package: adds the pins which only that package has. Enable at most one |
 | `efemb-timdrv-letim0-hz-32_768`, `efemb-timdrv-letim0-hz-1_000` | Embassy support, with LETIMER0 as the time driver |
 | `efemb-timdrv-rtcc-hz-32_768`, `efemb-timdrv-rtcc-hz-1_000` | Embassy support, with the RTCC as the time driver |
@@ -170,26 +171,35 @@ singletons exist, but do nothing.
 `.cargo/config.toml` selects the target, and `probe-rs` as the runner.
 
 ```sh
-cargo clippy --features defmt,qfn48
-cargo doc --features defmt,qfn48,use_debug_pins_as_gpio,efemb-timdrv-letim0-hz-32_768 --open
+cargo clippy --features efm32pg1b,defmt,qfn48
+cargo doc --features efm32pg1b,defmt,qfn48,use_debug_pins_as_gpio,efemb-timdrv-letim0-hz-32_768 --open
 
-# On-device tests: these need an EFM32PG1B board with a debug probe, and reflash it
-cargo test -p testsuite                                    # blocking drivers
-cargo test -p testsuite --features efemb,crc-lib-compat    # adds the async and CRC tests
-cargo test -p testsuite --test gpio -- exti_edges          # a single test
+# On-device tests: these need a board with a debug probe, and reflash it
+cargo test-pg1                                             # all the blocking tests, on the SLSTK3401A kit
+cargo test-pg1 --features efemb                            # adds the async tests
+cargo test-pg1 --test gpio -- exti_edges                   # a single test
+cargo test -p testsuite --features efm32pg1b               # only the chip tests, on any EFM32PG1B board
+cargo test -p testsuite --features efm32pg1b,efemb         # same, with the async tests
 ```
 
-A plain `cargo test` in the root doesn't work, since the HAL crate has no host tests. Without a board, add `--no-run` to
-check that the tests build. Run both of the full test commands: some tests only exist without `efemb`.
+`cargo test-pg1` is an alias for `cargo test -p testsuite --features slstk3401a`. The `PROBE_RS_CHIP` environment
+variable selects the chip to flash (default: `EFM32PG1B200F256IM48`), and `PROBE_RS_PROBE` the debug probe, if there is
+more than one.
 
-Before finishing a change, also run clippy for the feature sets which it can affect: none, `defmt,qfn48`, `log,qfn48`, each
-time driver, and `qfn48,use_debug_pins_as_gpio`.
+A plain `cargo test` in the root doesn't work, since the HAL crate has no host tests. Without a board, add `--no-run` to
+check that the tests build. Run the full tests with and without `efemb`: some tests only exist without it. After a change
+to a test, also run the chip tests alone, since they use other clocks.
+
+Before finishing a change, also run clippy for the feature sets which it can affect, each with `efm32pg1b`: none,
+`defmt,qfn48`, `log,qfn48`, each time driver, and `qfn48,use_debug_pins_as_gpio`.
 
 ### Layout
 
 - `src/lib.rs`: `init()`, `Config`, the peripheral and interrupt lists, `bind_interrupts!`, `SingleCycleRMW`
 - `src/<module>/mod.rs`: driver. `efemb.rs`: its Embassy parts. `mmio.rs`: raw register helpers
 - `testsuite/`: on-device tests (`embedded-test`), a separate workspace member
+  - `tests/`: chip tests, one file per driver. `tests/board/`: board tests
+  - `src/chip/`, `src/board/`: what differs between the chips and between the boards. The rest of `src/`: shared checks
 - `doc/`: datasheet, reference manual (RM) and errata. `*.svd`: register descriptions for debuggers
 
 ### Conventions
@@ -207,8 +217,19 @@ time driver, and `qfn48,use_debug_pins_as_gpio`.
 
 ### Tests
 
-- Tests must run **unattended**: no buttons, no jumpers, no expected output for somebody to read. Use loopback modes, pull
-  resistors (see `pull_pin` in `gpio.rs`) or a second clock (see `clocks.rs`) as the stimulus or the reference.
+- **Chip tests** only need the chip, so they run on any board, and must pass both with the crystal of a board and with
+  the internal oscillator. They name the peripherals and pins with `peri!(p, SPI0_CLK)`, so that they can run on other
+  chips. **Board tests** need the hardware of a development kit, such as a crystal or a sensor. Write a chip test if you
+  can.
+- Features select the tests: one per chip (`efm32pg1b`), one per board (`slstk3401a`, which selects its chip), and `efemb`
+  for the async ones.
+- A new chip needs a file in `src/chip/` and in `memory/`, and a new board one in `src/board/`, each with its feature.
+- Tests must run **unattended**: no buttons, no jumpers, no expected output for somebody to read. Use loopback modes,
+  pull resistors (see `PinId::pull` in `gpio.rs`) or a second clock (see `board/clocks.rs`) as the stimulus or the
+  reference.
+- Loop over a few values which reach the different paths of the driver, rather than listing many cases. The checks in
+  `src/spi.rs` run on every SPI driver.
+- Keep large buffers out of the futures of async tests, which would overflow the RAM.
 - A bug fix comes with a test which fails without it.
 - Each test runs after a reset, and gets the peripherals from the `#[init]` function.
-- `PD10` and `PD11` must be left unconnected, and the clock tests need 40 MHz and 32.768 kHz crystals.
+- On the EFM32PG1B, `PD10` and `PD11` must be left unconnected, and the SPI tests drive `PC6`, `PC8` and `PD9`.

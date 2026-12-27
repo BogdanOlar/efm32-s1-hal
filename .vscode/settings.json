@@ -4,6 +4,7 @@
     "rust-analyzer.checkOnSave": true,
     "rust-analyzer.check.targets": "thumbv7em-none-eabihf",
     "rust-analyzer.cargo.features": [
+        "efm32pg1b",
         "defmt",
         "qfn48",
         // "use_debug_pins_as_gpio",
@@ -12,6 +13,9 @@
         // "efemb-timdrv-rtcc-hz-32_768",
         "crc-lib-compat",
         // "debug-spi-dma-info"
+        // Features of the `testsuite`: the board tests and the async tests
+        "slstk3401a",
+        "efemb",
     ],
     "[rust]": {
         "editor.defaultFormatter": "rust-lang.rust-analyzer",

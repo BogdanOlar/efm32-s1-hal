@@ -5,7 +5,6 @@
 #![no_std]
 #![no_main]
 
-#[cfg(test)]
 efm32_hal::bind_interrupts!(struct Irqs {
     LDMA => efm32_hal::dma::InterruptHandler;
     ACMP0 => efm32_hal::acmp::InterruptHandler<efm32_hal::peripherals::Acmp0>;
@@ -20,7 +19,6 @@ efm32_hal::bind_interrupts!(struct Irqs {
 mod tests {
     use crate::Irqs;
     use defmt::info;
-    use defmt_rtt as _;
     use efm32_hal::{
         acmp::{self, Acmp},
         cmu::{Cmu, LfClockSource},
@@ -32,19 +30,23 @@ mod tests {
         usart::spi::{dma::Spi, Config, SpiParts},
         Peripherals,
     };
+    use testsuite::peri;
 
     #[init]
     fn init() -> Peripherals {
-        efm32_hal::init(efm32_hal::Config {
-            clocks: efm32_hal::cmu::ClockConfig::hfxo(40_000_000),
-        })
+        testsuite::init()
     }
 
     #[test]
     #[timeout(5)]
     fn peripherals(p: Peripherals) {
-        info!("{} {} {}", p.Timer0, p.PD10, p.Exti8);
-        info!("{}", Input::new(p.PD10, Pull::Up));
+        info!(
+            "{} {} {}",
+            p.Timer0,
+            peri!(p, PIN_EVEN),
+            peri!(p, EXTI_EVEN)
+        );
+        info!("{}", Input::new(peri!(p, PIN_EVEN), Pull::Up));
         info!("{}", Gpio::new(p.Gpio));
     }
 
@@ -58,7 +60,7 @@ mod tests {
         let timer = Timer::new(p.Timer0, Irqs, &timer::Config::default());
         info!("{}", timer);
         info!("{}", timer.channels.ch0.into_delay(&clocks));
-        info!("{}", timer.channels.ch1.into_pwm(p.PD10));
+        info!("{}", timer.channels.ch1.into_pwm(peri!(p, PIN_EVEN)));
 
         info!("{}", RtTimer::new(p.Rtcc, Irqs, &rtcc::Config::default()));
     }
@@ -83,7 +85,12 @@ mod tests {
         info!("{}", Prs::new(p.Prs));
 
         let dma = Dma::init(p.Ldma, Irqs);
-        let parts = SpiParts::new(p.Usart0, p.PC8, p.PC6, p.PC7);
+        let parts = SpiParts::new(
+            peri!(p, SPI0),
+            peri!(p, SPI0_CLK),
+            peri!(p, SPI0_TX),
+            peri!(p, SPI0_RX),
+        );
         info!("{}", parts);
         info!("{}", Spi::new(parts, &Config::default(), dma.ch1, dma.ch0));
     }
