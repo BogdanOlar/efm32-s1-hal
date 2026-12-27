@@ -14,20 +14,32 @@ use crate::gpio::debug::debug_pins_enabled;
 use crate::{Sealed, gpio::Error, peripherals};
 use embassy_hal_internal::Peri;
 
+impl peripherals::Gpio {
+    #[inline(always)]
+    fn regs(&self) -> crate::pac::gpio::Gpio {
+        crate::pac::GPIO
+    }
+}
+
 /// Generic port type
 ///
 /// - `P` is port name: `A` for GPIOA, `B` for GPIOB, etc.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Port<const P: char> {}
+pub struct Port<'d, const P: char> {
+    peri: Peri<'d, peripherals::Gpio>,
+}
 
-impl<const P: char> Port<P>
+impl<'d, const P: char> Port<'d, P>
 where
-    Port<P>: Sealed,
+    Port<'d, P>: Sealed,
 {
     /// Construct a new `Port` with the given generic parameter `P` identifier (`A` for GPIOA, `B` for GPIOB, etc.)
-    pub(crate) const fn new() -> Self {
-        Self {}
+    fn new(peri: &Peri<'d, peripherals::Gpio>) -> Self {
+        Self {
+            // SAFETY: each port only uses its own registers
+            peri: unsafe { peri.clone_unchecked() },
+        }
     }
 
     /// Port id, evaluated at compile time (an invalid `P` fails the build)
@@ -44,7 +56,7 @@ where
     /// discriminant.
     #[inline(always)]
     fn regs(&self) -> crate::pac::gpio::Port {
-        crate::pac::GPIO.port(Self::ID as usize)
+        self.peri.regs().port(Self::ID as usize)
     }
 
     /// Set the Data In Disable setting of this port (not in Alternate Mode), without checking for the debug pins
@@ -127,7 +139,7 @@ where
 }
 
 #[cfg(feature = "use_debug_pins_as_gpio")]
-impl Port<'F'> {
+impl Port<'_, 'F'> {
     /// Set the Data In Disable setting of this port (not in Alternate Mode)
     ///
     /// Disabling Data In fails with [`Error::DebugPinsEnabled`] while the debug pins are still
@@ -150,7 +162,7 @@ impl Port<'F'> {
 macro_rules! impl_set_din_dis {
     ('F') => {};
     ($p:tt) => {
-        impl Port<$p> {
+        impl Port<'_, $p> {
             /// Set the Data In Disable setting of this port (not in Alternate Mode)
             pub fn set_din_dis(&mut self, din_dis: DataInCtrl) {
                 self.set_din_dis_unchecked(din_dis);
@@ -170,17 +182,15 @@ macro_rules! define_ports {
         pub struct Gpio<'d> {
             $(
                 #[doc = concat!("Port ", stringify!($port), " settings")]
-                pub $field: Port<$letter>,
+                pub $field: Port<'d, $letter>,
             )+
-            _peri: Peri<'d, peripherals::Gpio>,
         }
 
         impl<'d> Gpio<'d> {
             /// Take the port-wide settings of all GPIO ports
             pub fn new(peri: Peri<'d, peripherals::Gpio>) -> Self {
                 Self {
-                    $($field: Port::new(),)+
-                    _peri: peri,
+                    $($field: Port::new(&peri),)+
                 }
             }
         }
@@ -243,7 +253,7 @@ macro_rules! define_ports {
         }
 
         $(
-            impl Sealed for Port<$letter> {}
+            impl Sealed for Port<'_, $letter> {}
             impl_set_din_dis!($letter);
         )+
     };

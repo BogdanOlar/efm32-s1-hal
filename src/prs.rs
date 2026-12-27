@@ -12,31 +12,22 @@ use crate::{
 };
 use embassy_hal_internal::Peri;
 
-trait SealedInstance {
-    fn regs(&self) -> crate::pac::prs::Prs;
-}
-
-/// A PRS peripheral instance usable by the HAL Prs driver.
-#[allow(private_bounds)]
-pub trait Instance: SealedInstance + embassy_hal_internal::PeripheralType + 'static {}
-
-impl SealedInstance for peripherals::Prs {
+impl peripherals::Prs {
     fn regs(&self) -> crate::pac::prs::Prs {
         crate::pac::PRS
     }
 }
-impl Instance for peripherals::Prs {}
 
 /// Peripheral Reflex System driver
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Prs<'d, T: Instance> {
-    peri: Peri<'d, T>,
+pub struct Prs<'d> {
+    peri: Peri<'d, peripherals::Prs>,
 }
 
-impl<'d, T: Instance> Prs<'d, T> {
+impl<'d> Prs<'d> {
     /// New Peripheral Reflex System driver
-    pub fn new(peri: Peri<'d, T>) -> Self {
+    pub fn new(peri: Peri<'d, peripherals::Prs>) -> Self {
         let instance = Self { peri };
         let p = instance.peri.regs();
 
@@ -56,8 +47,8 @@ impl<'d, T: Instance> Prs<'d, T> {
     }
 
     /// Split the peripheral into channels
-    pub fn split(self) -> Channels {
-        Channels::new()
+    pub fn split(self) -> Channels<'d> {
+        Channels::new(&self.peri)
     }
 }
 
@@ -65,17 +56,17 @@ impl<'d, T: Instance> Prs<'d, T> {
 macro_rules! define_channels {
     ($($field:ident: $id:ident = $number:literal,)+) => {
         /// Container for all [`crate::prs::Channel`]s
-        pub struct Channels {
+        pub struct Channels<'d> {
             $(
                 #[doc = concat!("PRS Channel ", $number)]
-                pub $field: Channel<$number>,
+                pub $field: Channel<'d, $number>,
             )+
         }
 
-        impl Channels {
-            fn new() -> Self {
+        impl<'d> Channels<'d> {
+            fn new(peri: &Peri<'d, peripherals::Prs>) -> Self {
                 Self {
-                    $($field: Channel::new(),)+
+                    $($field: Channel::new(peri),)+
                 }
             }
         }
@@ -108,13 +99,16 @@ macro_rules! define_channels {
 crate::chip::prs_channels!(define_channels);
 
 /// PRS Channel
-pub struct Channel<const CN: u8> {
-    _private: (),
+pub struct Channel<'d, const CN: u8> {
+    peri: Peri<'d, peripherals::Prs>,
 }
 
-impl<const CN: u8> Channel<CN> {
-    fn new() -> Self {
-        let mut instance = Self { _private: () };
+impl<'d, const CN: u8> Channel<'d, CN> {
+    fn new(peri: &Peri<'d, peripherals::Prs>) -> Self {
+        let mut instance = Self {
+            // SAFETY: each channel only uses its own register
+            peri: unsafe { peri.clone_unchecked() },
+        };
 
         instance.set_source(ChSource::default());
 
@@ -128,21 +122,19 @@ impl<const CN: u8> Channel<CN> {
 
     /// Select edge detection
     pub fn set_edge(&mut self, edge: Edge) {
-        let r = Self::peri().ch_ctrl(CN as usize);
-        r.modify(|w| w.set_edsel(edge.to_pac()));
+        self.peri
+            .regs()
+            .ch_ctrl(CN as usize)
+            .modify(|w| w.set_edsel(edge.to_pac()));
     }
 
     /// Set the channel source (producer)
     pub fn set_source(&mut self, source: ChSource) {
         let (source, signal) = source.to_pac();
-        Self::peri().ch_ctrl(CN as usize).modify(|w| {
+        self.peri.regs().ch_ctrl(CN as usize).modify(|w| {
             w.set_sourcesel(source);
             w.set_sigsel(signal);
         });
-    }
-
-    fn peri() -> crate::pac::prs::Prs {
-        crate::pac::PRS
     }
 }
 
