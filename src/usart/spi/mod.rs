@@ -9,6 +9,7 @@ use crate::pac::usart::{
     vals::{Clkloc, Cshold, Cssetup, Databits, Parity, Rxloc, Stopbits, Txloc},
 };
 use crate::{
+    cmu::PeripheralClock,
     gpio::{Drive, Flex, Pin, Pull},
     usart::{ExtraMode, Instance},
 };
@@ -171,9 +172,7 @@ impl<'d, T: Instance> SpiLowLevel<'d, T> {
         let p = instance.peri.regs();
 
         // Enable clock
-        crate::pac::CMU
-            .hfperclken0()
-            .modify(|w| w.set_usart(T::INDEX, true));
+        PeripheralClock::Usart(T::INDEX).enable();
 
         instance.reset();
 

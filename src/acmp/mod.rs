@@ -5,6 +5,7 @@ pub mod efemb;
 
 use crate::{
     SingleCycleRMW,
+    cmu::PeripheralClock,
     interrupt::{self, typelevel::Interrupt as _},
     pac::acmp::{
         regs::Ifs,
@@ -75,7 +76,7 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
     unsafe fn on_interrupt() {
         // The interrupt can also come from the other comparator, while this one isn't used. Without a clock, its
         // registers read as something else.
-        if !crate::pac::CMU.hfperclken0().read().acmp(T::INDEX) {
+        if !PeripheralClock::Acmp(T::INDEX).is_enabled() {
             return;
         }
 
@@ -115,9 +116,7 @@ impl<'d, T: Instance> Acmp<'d, T> {
         T::Interrupt::disable();
 
         // enable clock
-        crate::pac::CMU
-            .hfperclken0()
-            .modify(|w| w.set_acmp(T::INDEX, true));
+        PeripheralClock::Acmp(T::INDEX).enable();
         instance.disable_interrupts(Interrupts::ALL);
         instance.clear_interrupts(Interrupts::ALL);
 

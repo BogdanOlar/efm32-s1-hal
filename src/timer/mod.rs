@@ -15,6 +15,7 @@ pub mod pwm;
 
 use crate::{
     SingleCycleRMW,
+    cmu::PeripheralClock,
     fmt::Format,
     gpio::{Input, Pin, Pull},
     interrupt::{self, typelevel::Interrupt as _},
@@ -78,9 +79,7 @@ fn reset<T: Instance>(peri: &Peri<'_, T>) {
     let p = peri.regs();
 
     T::Interrupt::disable();
-    crate::pac::CMU
-        .hfperclken0()
-        .modify(|w| w.set_timer(T::INDEX, true));
+    PeripheralClock::Timer(T::INDEX).enable();
 
     p.cmd().write(|w| w.set_stop(true));
     p.ien().write_value(Default::default());

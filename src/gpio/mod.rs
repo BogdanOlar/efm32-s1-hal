@@ -52,14 +52,14 @@ pub mod port;
 
 pub use port::{DataInCtrl, DriveSlewRate, DriveStrength, Gpio, Port, PortId};
 
-use crate::{SingleCycleRMW, pac::gpio::vals::Mode};
+use crate::{SingleCycleRMW, cmu::PeripheralClock, pac::gpio::vals::Mode};
 use core::convert::Infallible;
 use embassy_hal_internal::{Peri, PeripheralType};
 use embedded_hal::digital::{self, ErrorKind};
 
 /// Enable the GPIO clock. Called by [`crate::init`].
 pub(crate) fn init() {
-    crate::pac::CMU.hfbusclken0().modify(|w| w.set_gpio(true));
+    PeripheralClock::Gpio.enable();
 }
 
 /// Digital level of a pin

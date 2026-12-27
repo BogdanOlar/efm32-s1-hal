@@ -19,6 +19,7 @@ pub mod transfer;
 pub mod efemb;
 use crate::{
     SingleCycleRMW,
+    cmu::PeripheralClock,
     dma::{
         descriptor::{Addr, Descriptor, TransferDescriptor, UnitSize},
         transfer::{ChannelTransfer, MemoryTransferParams, TransferParams},
@@ -121,7 +122,7 @@ impl Dma {
         let _ = peri;
 
         // Enable DMA clock
-        pac::CMU.hfbusclken0().modify(|w| w.set_ldma(true));
+        PeripheralClock::Ldma.enable();
 
         // Enable the LDMA error interrupt so transfer errors are detected
         // immediately. Without this, a DMA bus error sets the ERROR flag in

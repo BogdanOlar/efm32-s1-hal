@@ -12,6 +12,7 @@ use efm32_s1_hal::{cmu::ClockConfig, Peripherals};
 
 pub mod buf;
 pub mod pin;
+pub mod race;
 pub mod spi;
 #[cfg(feature = "efemb")]
 pub mod time;

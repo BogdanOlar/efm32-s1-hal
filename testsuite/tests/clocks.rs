@@ -14,6 +14,9 @@ mod tests {
             ClockConfig, Cmu, DbgClockSource, HfClockPrescaler, HfClockSource, HfPerClockPrescaler,
             LfBClockSource, LfClockSource,
         },
+        crc,
+        pac::CMU,
+        prs::Prs,
         timer::{
             delay::Delay,
             pwm::{Prescaler, Pwm, Ticks},
@@ -22,7 +25,7 @@ mod tests {
         Peri, Peripherals,
     };
     use embedded_hal::delay::DelayNs;
-    use testsuite::{chip::HFRCO, for_each_timer};
+    use testsuite::{chip::HFRCO, for_each_timer, race::check_no_lost_change};
 
     #[init]
     fn init() -> Peripherals {
@@ -88,6 +91,25 @@ mod tests {
         assert_eq!(clocks.lfb_clk(), Some(HFRCO / 4));
         assert_eq!(clocks.lfe_clk(), Some(1_000));
         assert_eq!(clocks.wdog_clk(), Some(32_768));
+    }
+
+    /// The drivers enable their clocks in a few shared registers, even if an interrupt handler creates another driver at the
+    /// same time
+    #[test]
+    #[timeout(5)]
+    fn clock_enable_is_atomic(mut p: Peripherals) {
+        let mut gpcrc = Some(p.Gpcrc);
+        let mut crc = None;
+        check_no_lost_change(
+            |on| match on {
+                true => crc = gpcrc.take().map(crc::Driver::new),
+                false => gpcrc = crc.take().map(crc::Driver::release),
+            },
+            || CMU.hfbusclken0().read().gpcrc(),
+            || {
+                Prs::new(p.Prs.reborrow());
+            },
+        );
     }
 
     /// Delays are never shorter than requested, and longer only by a few timer ticks and the driver's overhead

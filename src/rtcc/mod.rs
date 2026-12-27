@@ -10,9 +10,10 @@
 pub mod efemb;
 
 use crate::{
+    cmu::PeripheralClock,
     interrupt::{self, typelevel::Interrupt as _},
     pac::{
-        CMU, RTCC,
+        RTCC,
         msc::vals::Lockkey,
         rtcc::{regs::Ifs, vals},
     },
@@ -112,13 +113,7 @@ impl<'d> RtTimer<'d> {
 
         interrupt::typelevel::RTCC::disable();
 
-        // Enable RTCC clock
-        CMU.lfeclken0().modify(|w| w.set_rtcc(true));
-
-        // Sync
-        while CMU.syncbusy().read().lfeclken0() {
-            nop()
-        }
+        PeripheralClock::Rtcc.enable();
 
         // The RTCC survives a system reset, so it may have been locked by a previous run
         p.lock()

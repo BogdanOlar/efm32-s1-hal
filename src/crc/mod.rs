@@ -37,7 +37,7 @@
 
 pub mod algos;
 
-use crate::pac::{CMU, GPCRC};
+use crate::{cmu::PeripheralClock, pac::GPCRC};
 
 /// Cyclic Redundancy Check driver
 #[derive(Debug)]
@@ -49,7 +49,7 @@ impl Driver {
     /// Create the CRC driver, consuming the GPCRC peripheral singleton.
     pub fn new(peri: embassy_hal_internal::Peri<'static, crate::peripherals::Gpcrc>) -> Self {
         // Enable CRC clock
-        CMU.hfbusclken0().modify(|w| w.set_gpcrc(true));
+        PeripheralClock::Gpcrc.enable();
 
         Self { _peri: peri }
     }
@@ -78,7 +78,7 @@ impl Driver {
     /// Destroy the CRC driver and release the GPCRC peripheral singleton
     pub fn release(self) -> embassy_hal_internal::Peri<'static, crate::peripherals::Gpcrc> {
         // Disable CRC clock
-        CMU.hfbusclken0().modify(|w| w.set_gpcrc(false));
+        PeripheralClock::Gpcrc.disable();
 
         self._peri
     }

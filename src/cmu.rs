@@ -283,7 +283,7 @@ impl Cmu {
 
     /// Configure the Low Frequency A clock source.
     pub fn with_lfa_clk(mut self, clk_src: LfClockSource) -> Self {
-        self.enable_hf_bus_clk_le();
+        PeripheralClock::Le.enable();
 
         match clk_src {
             LfClockSource::LfXO(freq) => {
@@ -329,7 +329,7 @@ impl Cmu {
             }
         }
 
-        self.enable_hf_bus_clk_le();
+        PeripheralClock::Le.enable();
 
         self.update_clocks();
         self
@@ -352,7 +352,7 @@ impl Cmu {
             }
         }
 
-        self.enable_hf_bus_clk_le();
+        PeripheralClock::Le.enable();
 
         self.update_clocks();
         self
@@ -406,11 +406,6 @@ impl Cmu {
         self
     }
 
-    /// Set to enable the clock for LE. Interface used for bus access to Low Energy peripherals.
-    fn enable_hf_bus_clk_le(&self) {
-        CMU.hfbusclken0().modify(|w| w.set_le(true));
-    }
-
     /// Enable Low Frequency XO
     fn enable_lfxo_clock(&self) {
         if !CMU.status().read().lfxoens() {
@@ -428,6 +423,96 @@ impl Cmu {
         }
         while !CMU.status().read().lfrcordy() {
             nop();
+        }
+    }
+}
+
+/// Clock of a peripheral, which its driver enables
+///
+/// The peripherals share the registers of their clocks, so the drivers only change them through this type.
+#[derive(Clone, Copy)]
+pub(crate) enum PeripheralClock {
+    Acmp(usize),
+    Gpcrc,
+    Gpio,
+    Ldma,
+    /// Interface for the bus access to the Low Energy peripherals
+    Le,
+    LeTimer(usize),
+    Prs,
+    Rtcc,
+    Timer(usize),
+    Usart(usize),
+}
+
+impl PeripheralClock {
+    #[inline]
+    pub(crate) fn enable(self) {
+        self.set_enabled(true);
+    }
+
+    #[inline]
+    pub(crate) fn disable(self) {
+        self.set_enabled(false);
+    }
+
+    #[inline]
+    pub(crate) fn is_enabled(self) -> bool {
+        match self {
+            Self::Acmp(n) => CMU.hfperclken0().read().acmp(n),
+            Self::Gpcrc => CMU.hfbusclken0().read().gpcrc(),
+            Self::Gpio => CMU.hfbusclken0().read().gpio(),
+            Self::Ldma => CMU.hfbusclken0().read().ldma(),
+            Self::Le => CMU.hfbusclken0().read().le(),
+            Self::LeTimer(n) => CMU.lfaclken0().read().letimer(n),
+            Self::Prs => CMU.hfbusclken0().read().prs(),
+            Self::Rtcc => CMU.lfeclken0().read().rtcc(),
+            Self::Timer(n) => CMU.hfperclken0().read().timer(n),
+            Self::Usart(n) => CMU.hfperclken0().read().usart(n),
+        }
+    }
+
+    /// The change is atomic, since an interrupt handler can create or drop a driver at any time
+    ///
+    /// This waits until a change of a low frequency clock has reached its clock domain. The register can't be written again
+    /// before that (RM 4.3.1.1).
+    #[inline]
+    fn set_enabled(self, enabled: bool) {
+        while !critical_section::with(|_| {
+            let ready = !self.is_synchronizing();
+            if ready {
+                self.write(enabled);
+            }
+            ready
+        }) {}
+        while self.is_synchronizing() {
+            nop();
+        }
+    }
+
+    #[inline]
+    fn write(self, enabled: bool) {
+        match self {
+            Self::Acmp(n) => CMU.hfperclken0().modify(|w| w.set_acmp(n, enabled)),
+            Self::Gpcrc => CMU.hfbusclken0().modify(|w| w.set_gpcrc(enabled)),
+            Self::Gpio => CMU.hfbusclken0().modify(|w| w.set_gpio(enabled)),
+            Self::Ldma => CMU.hfbusclken0().modify(|w| w.set_ldma(enabled)),
+            Self::Le => CMU.hfbusclken0().modify(|w| w.set_le(enabled)),
+            Self::LeTimer(n) => CMU.lfaclken0().modify(|w| w.set_letimer(n, enabled)),
+            Self::Prs => CMU.hfbusclken0().modify(|w| w.set_prs(enabled)),
+            Self::Rtcc => CMU.lfeclken0().modify(|w| w.set_rtcc(enabled)),
+            Self::Timer(n) => CMU.hfperclken0().modify(|w| w.set_timer(n, enabled)),
+            Self::Usart(n) => CMU.hfperclken0().modify(|w| w.set_usart(n, enabled)),
+        }
+    }
+
+    /// Whether the last change of the register hasn't reached the domain of the low frequency clock yet
+    #[inline]
+    fn is_synchronizing(self) -> bool {
+        match self {
+            Self::LeTimer(_) => CMU.syncbusy().read().lfaclken0(),
+            Self::Rtcc => CMU.syncbusy().read().lfeclken0(),
+            _ => false,
         }
     }
 }

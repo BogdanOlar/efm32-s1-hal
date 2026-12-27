@@ -1,14 +1,11 @@
 //! Peripheral Reflex System
 
 use crate::{
-    cmu,
+    cmu::{self, PeripheralClock},
     gpio::exti,
-    pac::{
-        CMU,
-        prs::{
-            regs::{ChCtrl, Ctrl, Routepen, Swlevel, Swpulse},
-            vals::{self, ChCtrlSourcesel},
-        },
+    pac::prs::{
+        regs::{ChCtrl, Ctrl, Routepen, Swlevel, Swpulse},
+        vals::{self, ChCtrlSourcesel},
     },
     peripherals, rtcc, timer,
     timer_le::{self},
@@ -44,7 +41,7 @@ impl<'d, T: Instance> Prs<'d, T> {
         let p = instance.peri.regs();
 
         // Enable clock
-        CMU.hfbusclken0().modify(|w| w.set_prs(true));
+        PeripheralClock::Prs.enable();
 
         // All registers have been verified to have a `0` reset value, so using the PAC default is fine in this case
         p.swpulse().write_value(Swpulse::default());

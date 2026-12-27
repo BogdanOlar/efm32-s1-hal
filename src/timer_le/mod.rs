@@ -8,12 +8,10 @@ pub mod efemb;
 pub mod pwm;
 
 use crate::{
+    cmu::PeripheralClock,
     gpio::Pin,
     interrupt::{self, typelevel::Interrupt as _},
-    pac::{
-        CMU,
-        letimer::{regs::Ifs, vals},
-    },
+    pac::letimer::{regs::Ifs, vals},
 };
 use core::marker::PhantomData;
 use cortex_m::asm::nop;
@@ -147,13 +145,7 @@ impl<'d, T: Instance> LeTimer<'d, T> {
 
     /// Enable the clock of the timer, and stop it, with all the interrupts disabled, and the pins unrouted
     fn reset(&mut self) {
-        // Enable LE Timer
-        CMU.lfaclken0().modify(|w| w.set_letimer(T::INDEX, true));
-
-        // Sync
-        while CMU.syncbusy().read().lfaclken0() {
-            nop()
-        }
+        PeripheralClock::LeTimer(T::INDEX).enable();
 
         self.stop();
         // make sure the timer is stopped
