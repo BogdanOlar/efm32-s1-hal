@@ -73,3 +73,7 @@ harness = false
 name = "gpio_async"
 harness = false
 required-features = ["efemb"]
+
+[[test]]
+name = "format"
+harness = false

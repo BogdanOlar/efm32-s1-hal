@@ -25,9 +25,52 @@ pub mod timer;
 pub mod timer_le;
 pub mod usart;
 
+/// Same as `embassy_hal_internal::peripherals_definition!`, except for the `defmt::Format` implementation
+///
+/// `Peri` formats its peripheral by calling `Format::format()`, which panics if the implementation is derived (as
+/// `embassy_hal_internal` does), since derived implementations only support being formatted by the `defmt` macros.
+macro_rules! peripherals_definition {
+    ($($(#[$cfg:meta])? $name:ident),* $(,)?) => {
+        /// Types for the peripheral singletons.
+        pub mod peripherals {
+            $(
+                $(#[$cfg])?
+                #[allow(non_camel_case_types)]
+                #[doc = concat!(stringify!($name), " peripheral")]
+                #[derive(Debug)]
+                pub struct $name { _private: () }
+
+                $(#[$cfg])?
+                impl $name {
+                    /// Unsafely create an instance of this peripheral out of thin air.
+                    ///
+                    /// # Safety
+                    ///
+                    /// You must ensure that you're only using one instance of this type at a time.
+                    #[inline]
+                    pub const unsafe fn steal() -> embassy_hal_internal::Peri<'static, Self> {
+                        unsafe { embassy_hal_internal::Peri::new_unchecked(Self { _private: () }) }
+                    }
+                }
+
+                #[cfg(feature = "defmt")]
+                $(#[$cfg])?
+                impl defmt::Format for $name {
+                    fn format(&self, f: defmt::Formatter) {
+                        defmt::write!(f, "{=str}", stringify!($name))
+                    }
+                }
+
+                $(#[$cfg])?
+                embassy_hal_internal::impl_peripheral!($name);
+            )*
+        }
+    };
+}
+
 // Generate the HAL peripheral types. Every pin of the chip has a type, even the pins that the package doesn't bond
 // out, so that the pin tables of the drivers don't depend on the package.
-embassy_hal_internal::peripherals_definition!(
+peripherals_definition!(
     Acmp0, Adc, Idac, Gpio, I2c, Usart0, Usart1, Timer0, Timer1, Gpcrc, Cryotimer, Rtcc, LeTimer0,
     LeUart0, Pcnt, Wdog0, Msc, Fpueh, Ldma, Emu, Cmu, Rmu, Prs, Crypto,
     // GPIO pins
