@@ -9,19 +9,25 @@ use crate::pac::{
     msc,
     wdog::vals::Clksel,
 };
+use core::sync::atomic::{AtomicU32, Ordering};
 use cortex_m::asm::nop;
 
 /// Default HF RCO frequency at Reset, in Hz
 const DEFAULT_HF_RCO_FREQUENCY: u32 = 19_000_000;
 
-/// Default AUX HF RCO frequency at Reset, in Hz
-const DEFAULT_AUX_HF_RCO_FREQUENCY: u32 = 19_000_000;
-
 /// Default LF RCO frequency at Reset, in Hz
 const DEFAULT_LF_RCO_FREQUENCY: u32 = 32_768;
 
 /// Default Ultra LF RCO frequency at Reset, in Hz
-const DEFAULT_ULF_RCO_FREQUENCY: u32 = 1;
+const DEFAULT_ULF_RCO_FREQUENCY: u32 = 1_000;
+
+/// Frequency of the HFXO in Hz, as declared when it was last selected as a clock source
+///
+/// The frequencies of the crystals can't be read from the hardware, so they are remembered for the next [`Cmu`] drivers.
+static HFXO_FREQUENCY: AtomicU32 = AtomicU32::new(40_000_000);
+
+/// Frequency of the LFXO in Hz, as declared when it was last selected as a clock source
+static LFXO_FREQUENCY: AtomicU32 = AtomicU32::new(32_768);
 
 /// CMU driver
 ///
@@ -40,10 +46,13 @@ pub struct Cmu {
 
 impl Cmu {
     /// Create a CMU driver from the peripheral singleton, reading the current clock tree state.
+    ///
+    /// The watchdog and cryotimer clocks are the exception: they are only known once they are configured with this
+    /// driver.
     pub fn new(peri: embassy_hal_internal::Peri<'static, crate::peripherals::Cmu>) -> Self {
         Self {
             _peri: peri,
-            clocks: Clocks::calculate_hf_clocks(DEFAULT_HF_RCO_FREQUENCY),
+            clocks: Clocks::from_registers(),
         }
     }
 
@@ -53,11 +62,20 @@ impl Cmu {
         self.clocks
     }
 
+    /// Update the frequencies after a change of the clock tree
+    fn update_clocks(&mut self) {
+        self.clocks = Clocks {
+            wdog_clk: self.clocks.wdog_clk,
+            cryo_clk: self.clocks.cryo_clk,
+            ..Clocks::from_registers()
+        };
+    }
+
     /// Configure the High Frequency clock source and prescaler.
     pub fn with_hf_clk(mut self, clk_src: HfClockSource, prescaler: HfClockPrescaler) -> Self {
         let prev_hf_clk = CMU.hfclkstatus().read().selected();
 
-        let hf_src_clk_freq = match clk_src {
+        match clk_src {
             HfClockSource::HfXO(freq) => {
                 // Prepare flash and Low Energy peripherals (going to higher frequency)
                 // see `10.3.3 Configuration for Operating Frequencies`
@@ -91,7 +109,7 @@ impl Cmu {
                     }
                 }
 
-                freq
+                HFXO_FREQUENCY.store(freq, Ordering::Relaxed);
             }
             HfClockSource::HfRco => {
                 CMU.oscencmd().write(|w| w.set_hfrcoen(true));
@@ -99,7 +117,6 @@ impl Cmu {
                     nop();
                 }
                 CMU.hfclksel().write(|w| w.set_hf(Hf::Hfrco));
-                DEFAULT_HF_RCO_FREQUENCY
             }
             HfClockSource::LfXO(freq) => {
                 CMU.oscencmd().write(|w| w.set_lfxoen(true));
@@ -107,7 +124,7 @@ impl Cmu {
                     nop();
                 }
                 CMU.hfclksel().write(|w| w.set_hf(Hf::Lfxo));
-                freq
+                LFXO_FREQUENCY.store(freq, Ordering::Relaxed);
             }
             HfClockSource::LfRco => {
                 CMU.oscencmd().write(|w| w.set_lfrcoen(true));
@@ -115,9 +132,8 @@ impl Cmu {
                     nop();
                 }
                 CMU.hfclksel().write(|w| w.set_hf(Hf::Lfrco));
-                DEFAULT_LF_RCO_FREQUENCY
             }
-        };
+        }
 
         let cur_hf_clk = CMU.hfclkstatus().read().selected();
 
@@ -134,23 +150,24 @@ impl Cmu {
         CMU.hfpresc()
             .write(|w| w.set_presc(HfprescPresc::from_bits(prescaler as u8)));
 
-        self.clocks = Clocks::calculate_hf_clocks(hf_src_clk_freq);
+        self.update_clocks();
         self
     }
 
     /// Enable High Frequency Peripheral Clock
-    pub fn with_hf_per_clk(self, prescaler: HfPerClockPrescaler) -> Self {
+    pub fn with_hf_per_clk(mut self, prescaler: HfPerClockPrescaler) -> Self {
         CMU.hfperpresc()
             .write(|w| w.set_presc(HfperprescPresc::from_bits(prescaler.prescaler)));
 
         CMU.ctrl().modify(|w| w.set_hfperclken(true));
 
+        self.update_clocks();
         self
     }
 
     /// Configure the debug clock source.
-    pub fn with_dbg_clk(mut self, clk_src: DbgClockSource) -> Self {
-        let dbg_clk_freq = match clk_src {
+    pub fn with_dbg_clk(self, clk_src: DbgClockSource) -> Self {
+        match clk_src {
             DbgClockSource::AuxHfRco => {
                 if !CMU.status().read().auxhfrcoens() {
                     CMU.oscencmd().write(|w| w.set_auxhfrcoen(true));
@@ -159,15 +176,12 @@ impl Cmu {
                     nop();
                 }
                 CMU.dbgclksel().write(|w| w.set_dbg(Dbg::Auxhfrco));
-                DEFAULT_AUX_HF_RCO_FREQUENCY
             }
             DbgClockSource::HfClk => {
                 CMU.dbgclksel().write(|w| w.set_dbg(Dbg::Hfclk));
-                self.clocks.hf_bus_clk
             }
-        };
+        }
 
-        self.clocks = Clocks::calculate_hf_clocks(dbg_clk_freq);
         self
     }
 
@@ -175,90 +189,76 @@ impl Cmu {
     pub fn with_lfa_clk(mut self, clk_src: LfClockSource) -> Self {
         self.enable_hf_bus_clk_le();
 
-        let lfa_clk_freq = match clk_src {
+        match clk_src {
             LfClockSource::LfXO(freq) => {
                 self.enable_lfxo_clock();
                 CMU.lfaclksel().write(|w| w.set_lfa(Lfa::Lfxo));
-                freq
+                LFXO_FREQUENCY.store(freq, Ordering::Relaxed);
             }
             LfClockSource::LfRco => {
                 self.enable_lfrco_clock();
                 CMU.lfaclksel().write(|w| w.set_lfa(Lfa::Lfrco));
-                DEFAULT_LF_RCO_FREQUENCY
             }
             LfClockSource::UlfRco => {
                 CMU.lfaclksel().write(|w| w.set_lfa(Lfa::Ulfrco));
-                DEFAULT_ULF_RCO_FREQUENCY
             }
-        };
+        }
 
-        self.clocks.lfa_clk = Some(lfa_clk_freq);
+        self.update_clocks();
         self
     }
 
     /// Configure the Low Frequency B clock source.
     pub fn with_lfb_clk(mut self, clk_src: LfBClockSource) -> Self {
-        let lfb_clk_freq = match clk_src {
+        match clk_src {
             LfBClockSource::LfXO(freq) => {
                 self.enable_lfxo_clock();
                 CMU.lfbclksel().write(|w| w.set_lfb(Lfb::Lfxo));
-                freq
+                LFXO_FREQUENCY.store(freq, Ordering::Relaxed);
             }
             LfBClockSource::LfRco => {
                 self.enable_lfrco_clock();
                 CMU.lfbclksel().write(|w| w.set_lfb(Lfb::Lfrco));
-                DEFAULT_LF_RCO_FREQUENCY
             }
             LfBClockSource::UlfRco => {
                 CMU.lfbclksel().write(|w| w.set_lfb(Lfb::Ulfrco));
-                DEFAULT_ULF_RCO_FREQUENCY
             }
             LfBClockSource::HfClkLe(is_div_4) => {
-                let freq = match is_div_4 {
-                    true => {
-                        CMU.hfpresc()
-                            .modify(|w| w.set_hfclklepresc(Hfclklepresc::Div4));
-                        self.clocks.hf_bus_clk / 4
-                    }
-                    false => {
-                        CMU.hfpresc()
-                            .modify(|w| w.set_hfclklepresc(Hfclklepresc::Div2));
-                        self.clocks.hf_bus_clk / 2
-                    }
+                let presc = match is_div_4 {
+                    true => Hfclklepresc::Div4,
+                    false => Hfclklepresc::Div2,
                 };
+                CMU.hfpresc().modify(|w| w.set_hfclklepresc(presc));
                 CMU.lfbclksel().write(|w| w.set_lfb(Lfb::Hfclkle));
-                freq
             }
-        };
+        }
 
         self.enable_hf_bus_clk_le();
 
-        self.clocks.lfb_clk = Some(lfb_clk_freq);
+        self.update_clocks();
         self
     }
 
     /// Configure the Low Frequency E clock source.
     pub fn with_lfe_clk(mut self, clk_src: LfClockSource) -> Self {
-        let lfe_clk_freq = match clk_src {
+        match clk_src {
             LfClockSource::LfXO(freq) => {
                 self.enable_lfxo_clock();
                 CMU.lfeclksel().write(|w| w.set_lfe(Lfe::Lfxo));
-                freq
+                LFXO_FREQUENCY.store(freq, Ordering::Relaxed);
             }
             LfClockSource::LfRco => {
                 self.enable_lfrco_clock();
                 CMU.lfeclksel().write(|w| w.set_lfe(Lfe::Lfrco));
-                DEFAULT_LF_RCO_FREQUENCY
             }
             LfClockSource::UlfRco => {
                 CMU.lfeclksel().write(|w| w.set_lfe(Lfe::Ulfrco));
-                DEFAULT_ULF_RCO_FREQUENCY
             }
-        };
+        }
 
         self.enable_hf_bus_clk_le();
 
-        self.clocks.lfe_clk = Some(lfe_clk_freq);
+        self.update_clocks();
         self
     }
 
@@ -268,6 +268,7 @@ impl Cmu {
             LfClockSource::LfXO(freq) => {
                 self.enable_lfxo_clock();
                 WDOG0.ctrl().modify(|w| w.set_clksel(Clksel::Lfxo));
+                LFXO_FREQUENCY.store(freq, Ordering::Relaxed);
                 freq
             }
             LfClockSource::LfRco => {
@@ -291,6 +292,7 @@ impl Cmu {
             LfClockSource::LfXO(freq) => {
                 self.enable_lfxo_clock();
                 CRYOTIMER.ctrl().modify(|w| w.set_oscsel(Oscsel::Lfxo));
+                LFXO_FREQUENCY.store(freq, Ordering::Relaxed);
                 freq
             }
             LfClockSource::LfRco => {
@@ -416,7 +418,17 @@ impl Clocks {
         self.cryo_clk
     }
 
-    fn calculate_hf_clocks(hf_src_clk: u32) -> Self {
+    /// Calculate the frequencies from the state of the clock tree, except the watchdog and cryotimer clocks
+    fn from_registers() -> Self {
+        let lfxo = LFXO_FREQUENCY.load(Ordering::Relaxed);
+        let hf_src_clk = match CMU.hfclkstatus().read().selected() {
+            Selected::Hfxo => HFXO_FREQUENCY.load(Ordering::Relaxed),
+            Selected::Lfxo => lfxo,
+            Selected::Lfrco => DEFAULT_LF_RCO_FREQUENCY,
+            // The HFRCO is selected after reset
+            _ => DEFAULT_HF_RCO_FREQUENCY,
+        };
+
         let hf_clk_prescaler: u32 = CMU.hfpresc().read().presc().to_bits() as u32;
         let hf_clk_prescaler = hf_clk_prescaler + 1;
         let hf_clk = hf_src_clk / hf_clk_prescaler;
@@ -435,14 +447,37 @@ impl Clocks {
 
         let hf_bus_clk = hf_clk;
 
+        let lfa_clk = match CMU.lfaclksel().read().lfa() {
+            Lfa::Lfrco => Some(DEFAULT_LF_RCO_FREQUENCY),
+            Lfa::Lfxo => Some(lfxo),
+            Lfa::Ulfrco => Some(DEFAULT_ULF_RCO_FREQUENCY),
+            _ => None,
+        };
+        let lfb_clk = match CMU.lfbclksel().read().lfb() {
+            Lfb::Lfrco => Some(DEFAULT_LF_RCO_FREQUENCY),
+            Lfb::Lfxo => Some(lfxo),
+            Lfb::Hfclkle => Some(match CMU.hfpresc().read().hfclklepresc() {
+                Hfclklepresc::Div2 => hf_bus_clk / 2,
+                Hfclklepresc::Div4 => hf_bus_clk / 4,
+            }),
+            Lfb::Ulfrco => Some(DEFAULT_ULF_RCO_FREQUENCY),
+            _ => None,
+        };
+        let lfe_clk = match CMU.lfeclksel().read().lfe() {
+            Lfe::Lfrco => Some(DEFAULT_LF_RCO_FREQUENCY),
+            Lfe::Lfxo => Some(lfxo),
+            Lfe::Ulfrco => Some(DEFAULT_ULF_RCO_FREQUENCY),
+            _ => None,
+        };
+
         Clocks {
             hf_per_clk,
             hf_core_clk,
             hf_exp_clk,
             hf_bus_clk,
-            lfa_clk: None,
-            lfb_clk: None,
-            lfe_clk: None,
+            lfa_clk,
+            lfb_clk,
+            lfe_clk,
             wdog_clk: None,
             cryo_clk: None,
         }
