@@ -19,11 +19,12 @@ mod tests {
         crc::{algos::CRC_32_CKSUM, Crc, CrcDriver},
         dma::descriptor::Descriptor,
         dma::Dma,
+        pac,
         peripherals::{Usart0, Usart1},
         usart::spi::dma::Spi,
-        usart::spi::{Config, SpiParts},
+        usart::spi::{Config, SpiError, SpiParts},
     };
-    use embedded_hal::spi::MODE_2;
+    use embedded_hal::spi::{SpiBus, MODE_2};
 
     /// `Descriptor::MAX_TRANSFER_UNITS` = `0x800` = `2048` bytes
     ///
@@ -823,6 +824,75 @@ mod tests {
             error!("transfer_interleaved: {} iteration(s) failed", failed);
             Err(())
         }
+    }
+
+    /// Length of the untouched areas before and after the buffer of an in-place transfer
+    const IN_PLACE_OFFSET: usize = 10;
+
+    /// Check the buffer of an in-place transfer which was done with an inverted receiver input: `len` inverted bytes of
+    /// [`SRC_BUF`], between two untouched areas
+    fn check_in_place(buf: &[u8], len: usize) {
+        // Start with the last byte: it's the last one written, if the DMA is still running
+        for (i, byte) in buf.iter().enumerate().rev() {
+            let expected = match i.checked_sub(IN_PLACE_OFFSET) {
+                Some(i) if i < len => !SRC_BUF[i],
+                _ => 0,
+            };
+            assert_eq!(*byte, expected, "length {}, index {}", len, i);
+        }
+    }
+
+    /// The buffer has all the received bytes when the blocking in-place transfer returns
+    ///
+    /// In loopback mode, the received bytes would be the same as the ones sent, and hide a transfer which isn't done. The
+    /// receiver input is inverted to avoid that (`RXINV`, RM 16.5.1).
+    #[test]
+    fn transfer_in_place(
+        (mut spi0, mut spi1, _): (Spi<'static, Usart0>, Spi<'static, Usart1>, Crc<u32>),
+    ) {
+        const MAX: usize = Descriptor::MAX_TRANSFER_UNITS;
+        let mut buf = [0; IN_PLACE_OFFSET + 4 * MAX + IN_PLACE_OFFSET];
+
+        pac::USART0.ctrl().modify(|w| w.set_rxinv(true));
+        pac::USART1.ctrl().modify(|w| w.set_rxinv(true));
+
+        for len in [0, 1, 2, 3, MAX, MAX + 1, 4 * MAX, 1, 0] {
+            let spis: [&mut dyn SpiBus<Error = SpiError>; 2] = [&mut spi0, &mut spi1];
+            for spi in spis {
+                buf.fill(0);
+                let words = &mut buf[IN_PLACE_OFFSET..][..len];
+                words.copy_from_slice(&SRC_BUF[..len]);
+
+                assert!(spi.transfer_in_place(words).is_ok());
+                check_in_place(&buf, len);
+            }
+        }
+    }
+
+    /// Dropping an unfinished in-place transfer stops the DMA, so that the buffer can be used again
+    #[test]
+    fn transfer_in_place_drop(
+        (mut spi, _, _): (Spi<'static, Usart0>, Spi<'static, Usart1>, Crc<u32>),
+    ) {
+        const LEN: usize = Descriptor::MAX_TRANSFER_UNITS;
+        let mut buf = [0; LEN];
+        buf.copy_from_slice(&SRC_BUF[..LEN]);
+
+        pac::USART0.ctrl().modify(|w| w.set_rxinv(true));
+
+        // A byte takes 32 clock cycles: SPI clock of 40 MHz / (2 * (1 + 1))
+        let transfer = spi.transfer_in_place_nb(&mut buf);
+        assert!(transfer.is_ok());
+        cortex_m::asm::delay(32 * LEN as u32 / 4);
+        drop(transfer);
+
+        let start = buf;
+        assert_eq!(start[0], !SRC_BUF[0], "the transfer didn't start");
+        assert_eq!(start[LEN - 1], SRC_BUF[LEN - 1], "the transfer is done");
+
+        // Longer than the rest of the transfer
+        cortex_m::asm::delay(32 * LEN as u32 * 2);
+        assert!(buf == start, "the buffer changed after the drop");
     }
 }
 

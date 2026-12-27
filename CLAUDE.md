@@ -157,8 +157,6 @@ singletons exist, but do nothing.
 
 - SPI over DMA: the RX channel must have a **lower number** than the TX channel (`dma.ch1` for TX, `dma.ch0` for RX),
   otherwise transfers can hang (errata USART_E203).
-- **Don't use** the blocking `SpiBus::transfer_in_place` of `usart::spi::dma::Spi`: it returns while the DMA still writes to
-  the buffer. The async version, `transfer`, and `SpiBlocking` are fine.
 - The SPI drivers don't control the chip select: use an `Output`, for example with `embedded-hal-bus`.
 - Timer delays need the timer to be started first.
 - `gpio::exti::mmio::exti_edge_select` can raise the interrupt flag without an edge. `ExtiInput::set_edge` handles that.

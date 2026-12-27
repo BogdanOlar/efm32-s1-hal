@@ -5,7 +5,7 @@ use crate::{
         self, ChReqSel, DmaChannel, DmaResult,
         descriptor::{Descriptor, TransferDescriptor, UnitSize},
         list::{DescList, FinMode, TargetAddr},
-        transfer::{ChannelTransfer, TransferParams},
+        transfer::{ChannelTransfer, NoParams, TransferParams},
     },
     usart::{
         UsartId, UsartInstance,
@@ -115,16 +115,36 @@ impl<'d, T: UsartInstance> Spi<'d, T> {
     ///
     /// The contents of `words` are written to the slave, and the received words are stored into the same `words`
     /// buffer, overwriting it.
-    pub fn transfer_in_place_nb<Word: Copy + 'static>(
-        &mut self,
-        words: &mut [Word],
-    ) -> Result<(), SpiError> {
+    ///
+    /// Dropping the returned [`SpiTransfer`] before it's done cancels the transfer. `words` then holds a mix of received
+    /// words and words which were to be written.
+    pub fn transfer_in_place_nb<'stl, Word: Copy + 'static>(
+        &'stl mut self,
+        words: &'stl mut [Word],
+    ) -> Result<SpiTransfer<'stl, NoParams, RxParam<'stl, Word>>, SpiError> {
         // FIXME: unit is limited to Byte until we convince the Spi to accept other `UnitSize`s
         let unit = UnitSize::Byte;
-        let addr = words.as_ptr().addr();
-        let bytes = core::mem::size_of_val(words);
+        let addr = words.as_mut_ptr().addr();
+        let units = core::mem::size_of_val(words) / unit.byte_count();
 
-        self.transfer_inner(unit, addr, bytes, addr, bytes)
+        // The RX transfer borrows `words` for both directions
+        let rx_params = RxParam { _read: words };
+        let tx_params = NoParams {};
+
+        // Only start DMA transfers if there is something to transfer
+        if units > 0 {
+            let (tx_desc, rx_desc) = self.build_descriptors(unit, addr, units, addr, units)?;
+
+            let rx = self.rx.peripheral_transfer(&rx_desc, false, rx_params)?;
+            let tx = self.tx.peripheral_transfer(&tx_desc, true, tx_params)?;
+            Ok(SpiTransfer::new(tx, rx))
+        } else {
+            // Create a dummy spi transfer which resolves on the first poll with SpiTransfer::try_resolve()
+            Ok(SpiTransfer::new(
+                self.tx.dummy_peripheral_transfer(tx_params)?,
+                self.rx.dummy_peripheral_transfer(rx_params)?,
+            ))
+        }
     }
 
     /// Wait until all operations have completed and the bus is idle.
@@ -204,8 +224,6 @@ impl<'d, T: UsartInstance> Spi<'d, T> {
 
         // Only do the async DMA transfers if there is something to transfer
         if write_units.max(read_units) > 0 {
-            use crate::dma::transfer::NoParams;
-
             let (tx_desc, rx_desc) = self.build_descriptors(unit, addr, bytes, addr, bytes)?;
 
             let (tx_res, rx_res) = embassy_futures::join::join(
@@ -228,30 +246,6 @@ impl<'d, T: UsartInstance> Spi<'d, T> {
             // Zero-sized transfers return OK() immediately without starting DMA
             Ok(())
         }
-    }
-
-    /// Helpher method to start the transfer without involving the read/write slices, just their address and size
-    fn transfer_inner(
-        &mut self,
-        unit: UnitSize,
-        write_addr: usize,
-        write_bytes: usize,
-        read_addr: usize,
-        read_bytes: usize,
-    ) -> Result<(), SpiError> {
-        let write_units = write_bytes / unit.byte_count();
-        let read_units = read_bytes / unit.byte_count();
-
-        // Only start DMA transfers if there is something to transfer
-        if write_units.max(read_units) > 0 {
-            let (tx_desc, rx_desc) =
-                self.build_descriptors(unit, write_addr, write_units, read_addr, read_units)?;
-
-            unsafe { self.rx.raw_transfer(&rx_desc, false) };
-            unsafe { self.tx.raw_transfer(&tx_desc, true) };
-        }
-
-        Ok(())
     }
 
     /// Helper method to create the descriptor list for an SPI transaction
@@ -416,8 +410,8 @@ impl<'d, T: UsartInstance> embedded_hal::spi::SpiBus for Spi<'d, T> {
     }
 
     fn transfer_in_place(&mut self, words: &mut [u8]) -> Result<(), Self::Error> {
-        // FIXME: convert to blocking
-        self.transfer_in_place_nb(words)
+        // The transfer has to be blocking, for the same reason as in `transfer()`
+        Self::flush_blocking(self.transfer_in_place_nb(words)?)
     }
 
     fn flush(&mut self) -> Result<(), Self::Error> {

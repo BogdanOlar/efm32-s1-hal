@@ -23,6 +23,7 @@ mod tests {
     use efm32_hal::{
         crc::{algos::CRC_32_CKSUM, Crc, CrcDriver},
         dma::{descriptor::Descriptor, Dma},
+        pac,
         peripherals::Usart0,
         usart::spi::{dma::Spi, Config, SpiParts},
     };
@@ -32,7 +33,10 @@ mod tests {
     ///
     /// The size of RAM is 32K, and since the tests may use a destination (RX) buffer of size `MAX_RAM_TRANSFERS`, then
     /// the value needs to be smaller than 32K (probably less than that, since the executable also uses some memory)
-    const MAX_RAM_TRANSFERS: usize = 13;
+    ///
+    /// The stack gets what's left. These tests use about 3.4 KB of it, and an overflow isn't always noticed: it first
+    /// overwrites the `defmt` log buffer.
+    const MAX_RAM_TRANSFERS: usize = 12;
     /// This value may need to get adjusted as we add more tests, since it occupies the vast majority of Flash
     const MAX_ROM_TRANSFERS: usize = 80;
     /// Huge ROM (Flash) array
@@ -648,6 +652,34 @@ mod tests {
         } else {
             error!("write_async: {} iteration(s) failed", failed);
             Err(())
+        }
+    }
+
+    /// The buffer has all the received bytes when the async in-place transfer is done
+    ///
+    /// The receiver input is inverted, so that each received byte differs from the one sent (see `spi_dma.rs`)
+    #[test]
+    async fn transfer_in_place_async((mut spi, _): (Spi<'static, Usart0>, Crc<u32>)) {
+        const MAX: usize = Descriptor::MAX_TRANSFER_UNITS;
+        const OFFSET: usize = 10;
+
+        pac::USART0.ctrl().modify(|w| w.set_rxinv(true));
+
+        for len in [0, 1, 2, 3, MAX, MAX + 1, 4 * MAX, 1, 0] {
+            let buf = dst_buf(OFFSET + len + OFFSET);
+            let words = &mut buf[OFFSET..][..len];
+            words.copy_from_slice(&SRC_BUF[..len]);
+
+            assert!(spi.transfer_in_place_async(words).await.is_ok());
+
+            // Start with the last byte: it's the last one written, if the DMA is still running
+            for (i, byte) in buf.iter().enumerate().rev() {
+                let expected = match i.checked_sub(OFFSET) {
+                    Some(i) if i < len => !SRC_BUF[i],
+                    _ => 0,
+                };
+                assert_eq!(*byte, expected, "length {}, index {}", len, i);
+            }
         }
     }
 }
