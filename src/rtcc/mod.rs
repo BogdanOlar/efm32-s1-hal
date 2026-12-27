@@ -11,7 +11,6 @@ pub mod efemb;
 
 pub use crate::pac::rtcc::vals::{CcCtrlCmoa, CcCtrlIcEdge, CcCtrlPrsSel, CntPresc};
 use crate::{
-    SingleCycleRMW,
     interrupt::{self, typelevel::Interrupt as _},
     pac::{
         CMU, RTCC,
@@ -286,12 +285,14 @@ impl<'d> RtTimer<'d> {
 
     /// Enable multiple interrupts
     pub fn enable_interrupts(&mut self, flags: Interrupts) {
-        self.peri.regs().ien().sc_set(flags.into());
+        // Bit access (`sc_set`) doesn't work properly on the low energy peripherals (errata EFR_E201)
+        self.peri.regs().ien().modify(|w| w.0 |= flags.0);
     }
 
     /// Disable multiple interrupts
     pub fn disable_interrupts(&mut self, flags: Interrupts) {
-        self.peri.regs().ien().sc_clear(flags.into());
+        // No bit access, see `enable_interrupts`
+        self.peri.regs().ien().modify(|w| w.0 &= !flags.0);
     }
 
     /// Get enabled interrupts

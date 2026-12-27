@@ -228,8 +228,9 @@ which needs it.
 - A pin trait takes the instance too (`UsartTxPin<T>`, `TimerPin<T, CN>`), since each instance can have its own pins.
 - Check register behaviour in the reference manual **and** the errata, and cite the section in a comment when it isn't
   obvious.
-- Use `sc_set` / `sc_clear` for atomic bit changes, but never on the EMU, RMU and CRYOTIMER, which don't support them. Use
-  `write_value` for the write-only `IFS` and `IFC` registers.
+- Use `sc_set` / `sc_clear` for atomic bit changes, but never on the EMU, RMU and CRYOTIMER, which don't support them, nor on
+  the low energy peripherals (WDOG, PCNT, LEUART, LETIMER, RTCC), because of the errata EFR_E201. Use `write_value` for the
+  write-only `IFS` and `IFC` registers.
 - Every public item has a doc comment, and derives `Debug` and, with the `defmt` feature, `defmt::Format`. The comments
   with `##` in `Cargo.toml` become the feature docs.
 - Log with the macros of `src/fmt.rs`, so that both `defmt` and `log` work.

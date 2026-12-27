@@ -384,12 +384,14 @@ trait SingleCycleRMW {
 
     /// Single cycle bit(s) set
     ///
-    /// **WARNING**: don't use this for **EMU**, **RMU**, and **CRYOTIMER** peripheral registers!
+    /// **WARNING**: don't use this for **EMU**, **RMU**, and **CRYOTIMER** peripheral registers, nor for the ones of the
+    /// low energy peripherals (**WDOG**, **PCNT**, **LEUART**, **LETIMER** and **RTCC**, see the errata EFR_E201)!
     fn sc_set(&self, mask: u32);
 
     /// Single cycle bit(s) clear
     ///
-    /// **WARNING**: don't use this for **EMU**, **RMU**, and **CRYOTIMER** peripheral registers!
+    /// **WARNING**: don't use this for **EMU**, **RMU**, and **CRYOTIMER** peripheral registers, nor for the ones of the
+    /// low energy peripherals (**WDOG**, **PCNT**, **LEUART**, **LETIMER** and **RTCC**, see the errata EFR_E201)!
     fn sc_clear(&self, mask: u32);
 }
 

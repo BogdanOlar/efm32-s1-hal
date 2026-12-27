@@ -194,4 +194,26 @@ mod tests {
         drop(pwm);
         check_released(peri!(p, LETIMER_OUT0));
     }
+    /// Enabling or disabling an interrupt of LETIMER0 leaves the other ones alone
+    #[cfg(not(feature = "efemb"))]
+    #[test]
+    #[timeout(5)]
+    fn letimer_interrupts(p: Peripherals) {
+        use efm32_s1_hal::{
+            cmu::{Cmu, LfClockSource},
+            timer_le::{self, Interrupt, Interrupts, LeTimer},
+        };
+
+        let _clocks = Cmu::new(p.Cmu).with_lfa_clk(LfClockSource::LfRco).freeze();
+        let mut timer = LeTimer::new(p.LeTimer0, Irqs, &timer_le::Config::default());
+
+        timer.enable_interrupt(Interrupt::Comp0);
+        timer.enable_interrupt(Interrupt::Rep1);
+        let both = Interrupts::new(Interrupt::Comp0).with_flag(Interrupt::Rep1);
+        assert_eq!(timer.enabled_interrupts(), both);
+        timer.disable_interrupt(Interrupt::Comp0);
+        assert_eq!(timer.enabled_interrupts(), Interrupts::new(Interrupt::Rep1));
+        timer.disable_interrupt(Interrupt::Rep1);
+        assert_eq!(timer.enabled_interrupts(), Interrupts::default());
+    }
 }
