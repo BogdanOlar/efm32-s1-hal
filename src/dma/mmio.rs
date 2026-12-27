@@ -137,7 +137,7 @@ pub(crate) fn set_reqsel(id: ChannelId, source: ChReqSel) {
 
     ch(id).reqsel().write(|w| {
         w.set_sigsel(sig);
-        w.set_sourcesel(crate::pac::ldma::vals::Ch7ReqselSourcesel::from_bits(
+        w.set_sourcesel(crate::pac::ldma::vals::ChReqselSourcesel::from_bits(
             source,
         ));
     });
@@ -148,12 +148,12 @@ pub(crate) fn ch_link_load(id: ChannelId) {
 }
 
 pub(crate) fn ch_write_descriptor(id: ChannelId, descr: &Descriptor) {
-    ch(id).ctrl().write_value(crate::pac::ldma::regs::Ch7Ctrl(
+    ch(id).ctrl().write_value(crate::pac::ldma::regs::ChCtrl(
         descr.raw[Descriptor::INDEX_CTRL],
     ));
     ch(id).src().write_value(descr.raw[Descriptor::INDEX_SRC]);
     ch(id).dst().write_value(descr.raw[Descriptor::INDEX_DST]);
-    ch(id).link().write_value(crate::pac::ldma::regs::Ch7Link(
+    ch(id).link().write_value(crate::pac::ldma::regs::ChLink(
         descr.raw[Descriptor::INDEX_LINK],
     ));
 }
@@ -173,21 +173,6 @@ pub(crate) fn dma() -> Ldma {
 }
 
 /// Get the register block for a given DMA channel.
-///
-/// The chiptool-generated PAC exposes the LDMA channels as separate `ch0()`..`ch7()` accessors
-/// (they are a clustered block), so this helper maps a runtime [`ChannelId`] to the matching
-/// channel register block.
 pub(crate) fn ch(id: ChannelId) -> crate::pac::ldma::Channel {
-    let dma = dma();
-    match id as u8 {
-        0 => dma.ch0(),
-        1 => dma.ch1(),
-        2 => dma.ch2(),
-        3 => dma.ch3(),
-        4 => dma.ch4(),
-        5 => dma.ch5(),
-        6 => dma.ch6(),
-        7 => dma.ch7(),
-        _ => unreachable!(),
-    }
+    dma().ch(id as usize)
 }
