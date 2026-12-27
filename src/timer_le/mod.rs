@@ -7,12 +7,13 @@
 pub mod efemb;
 pub mod pwm;
 
-pub use crate::pac::letimer::vals::Repmode;
 use crate::{
-    Sealed,
     gpio::Pin,
     interrupt::{self, typelevel::Interrupt as _},
-    pac::{CMU, letimer::regs::Ifs},
+    pac::{
+        CMU,
+        letimer::{regs::Ifs, vals},
+    },
     peripherals,
 };
 use core::marker::PhantomData;
@@ -20,45 +21,46 @@ use cortex_m::asm::nop;
 use embassy_hal_internal::Peri;
 
 /// LeTimer peripheral ID
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[derive(Clone, Copy)]
 #[repr(u8)]
-pub enum LeTimerId {
+enum LeTimerId {
     /// Low Energy Timer 0
     LeTimer0,
 }
 
 impl LeTimerId {
     /// Number of LeTimer peripherals
-    pub const COUNT: usize = 1;
+    #[cfg(feature = "_efemb")]
+    const COUNT: usize = 1;
 }
 
-/// A low-energy timer peripheral instance usable by the HAL timer driver.
-pub trait LeTimerInstance:
-    Sealed + embassy_hal_internal::PeripheralType + Send + Sync + 'static
-{
+trait SealedInstance: embassy_hal_internal::PeripheralType + 'static {
     /// PAC register block of this timer instance
     const REGS: crate::pac::letimer::LeTimer;
     /// Timer peripheral ID
     const ID: LeTimerId;
-    /// Interrupt of this timer instance
-    type Interrupt: interrupt::typelevel::Interrupt;
 
-    /// Returns the chiptool PAC register-block handle for this timer instance.
     fn regs(&self) -> crate::pac::letimer::LeTimer {
         Self::REGS
     }
 
-    /// Timer peripheral ID
     fn id(&self) -> LeTimerId {
         Self::ID
     }
 }
 
-impl Sealed for peripherals::LeTimer0 {}
-impl LeTimerInstance for peripherals::LeTimer0 {
+/// A low-energy timer peripheral instance usable by the HAL timer driver.
+#[allow(private_bounds)]
+pub trait LeTimerInstance: SealedInstance + Send + Sync {
+    /// Interrupt of this timer instance
+    type Interrupt: interrupt::typelevel::Interrupt;
+}
+
+impl SealedInstance for peripherals::LeTimer0 {
     const REGS: crate::pac::letimer::LeTimer = crate::pac::LETIMER0;
     const ID: LeTimerId = LeTimerId::LeTimer0;
+}
+impl LeTimerInstance for peripherals::LeTimer0 {
     type Interrupt = interrupt::typelevel::LETIMER0;
 }
 
@@ -131,7 +133,7 @@ impl<'d, T: LeTimerInstance> LeTimer<'d, T> {
 
         let p = self.peri.regs();
         p.ctrl().write(|w| {
-            w.set_repmode(config.repeat_mode);
+            w.set_repmode(config.repeat_mode.to_pac());
             w.set_comp0top(config.comp0_top);
             w.set_buftop(config.buffered_top);
             w.set_debugrun(config.debug_run);
@@ -333,7 +335,7 @@ impl<'d, T: LeTimerInstance> LeTimer<'d, T> {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Config {
     /// Repeat mode (`REPMODE`)
-    pub repeat_mode: Repmode,
+    pub repeat_mode: RepeatMode,
     /// `COMP0` is used as the top value (reload value for `CNT` on underflow) instead of `0xFFFF` (`COMP0TOP`)
     pub comp0_top: bool,
     /// Load `COMP1` into `COMP0` when `REP0` reaches zero (`BUFTOP`)
@@ -358,7 +360,7 @@ impl Default for Config {
     fn default() -> Self {
         // match the register reset values
         Self {
-            repeat_mode: Repmode::Free,
+            repeat_mode: RepeatMode::Free,
             comp0_top: false,
             buffered_top: false,
             debug_run: false,
@@ -368,6 +370,32 @@ impl Default for Config {
             rep0: 0,
             rep1: 0,
             interrupts: Default::default(),
+        }
+    }
+}
+
+/// Repeat mode
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum RepeatMode {
+    /// Count until the timer is stopped
+    #[default]
+    Free,
+    /// Stop after `REP0` periods
+    OneShot,
+    /// Stop after `REP0` periods, but continue with `REP1` more periods if it was written meanwhile
+    Buffered,
+    /// `REP0` and `REP1` both count the periods. Stop when both are 0.
+    Double,
+}
+
+impl RepeatMode {
+    const fn to_pac(self) -> vals::Repmode {
+        match self {
+            Self::Free => vals::Repmode::Free,
+            Self::OneShot => vals::Repmode::Oneshot,
+            Self::Buffered => vals::Repmode::Buffered,
+            Self::Double => vals::Repmode::Double,
         }
     }
 }

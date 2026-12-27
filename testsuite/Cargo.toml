@@ -73,6 +73,10 @@ name = "gpio"
 harness = false
 
 [[test]]
+name = "prs"
+harness = false
+
+[[test]]
 name = "rtcc"
 harness = false
 

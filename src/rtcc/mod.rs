@@ -9,15 +9,14 @@
 #[cfg(feature = "_efemb")]
 pub mod efemb;
 
-pub use crate::pac::rtcc::vals::{CcCtrlCmoa, CcCtrlIcEdge, CcCtrlPrsSel, CntPresc};
 use crate::{
     interrupt::{self, typelevel::Interrupt as _},
     pac::{
         CMU, RTCC,
         msc::vals::Lockkey,
-        rtcc::{regs::Ifs, vals::CcCtrlMode},
+        rtcc::{regs::Ifs, vals},
     },
-    peripherals,
+    peripherals, prs,
 };
 use cortex_m::asm::nop;
 use embassy_hal_internal::Peri;
@@ -131,7 +130,7 @@ impl<'d> RtTimer<'d> {
         if ctrl.enable() && ctrl.ccv1top() {
             p.cc(ChannelId::Ch1 as usize)
                 .ctrl()
-                .write(|w| w.set_mode(CcCtrlMode::Off));
+                .write(|w| w.set_mode(vals::CcCtrlMode::Off));
             p.ctrl().write(|w| w.set_enable(true));
             let count = p.cnt().read();
             while p.cnt().read() == count {
@@ -149,7 +148,7 @@ impl<'d> RtTimer<'d> {
             w.set_debugrun(config.debug_run);
             w.set_preccv0top(config.precount_ccv0_top);
             w.set_ccv1top(config.ccv1_top);
-            w.set_cntpresc(config.prescaler);
+            w.set_cntpresc(config.prescaler.to_pac());
             w.set_cnttick(config.counter_tick.into());
             w.set_oscfdeten(config.osc_fail_detection);
             w.set_cntmode(CntMode::Normal.into());
@@ -176,14 +175,10 @@ impl<'d> RtTimer<'d> {
         let cc = self.peri.regs().cc(channel as usize);
 
         cc.ctrl().write(|w| {
-            w.set_mode(match config.mode {
-                ChannelMode::Off => CcCtrlMode::Off,
-                ChannelMode::Compare => CcCtrlMode::Outputcompare,
-                ChannelMode::Capture => CcCtrlMode::Inputcapture,
-            });
-            w.set_cmoa(config.output_action);
-            w.set_icedge(config.capture_edge);
-            w.set_prssel(config.capture_prs);
+            w.set_mode(config.mode.to_pac());
+            w.set_cmoa(config.output_action.to_pac());
+            w.set_icedge(config.capture_edge.to_pac());
+            w.set_prssel(vals::CcCtrlPrsSel::from_bits(config.capture_prs as u8));
             w.set_compbase(config.compare_base.into());
             w.set_compmask(config.compare_mask);
         });
@@ -361,7 +356,7 @@ pub struct Config {
     pub debug_run: bool,
     /// Pre-counter tap used to tick the main counter, when [`Config::counter_tick`] is [`CounterTick::Prescaler`]
     /// (`CNTPRESC`)
-    pub prescaler: CntPresc,
+    pub prescaler: Prescaler,
     /// Source of the main counter ticks (`CNTTICK`)
     pub counter_tick: CounterTick,
     /// The pre-counter wraps around when it reaches `CC0_CCV[14:0]` (`PRECCV0TOP`)
@@ -385,7 +380,7 @@ impl Default for Config {
         // match the register reset values
         Self {
             debug_run: false,
-            prescaler: CntPresc::Div1,
+            prescaler: Prescaler::Div1,
             counter_tick: CounterTick::Prescaler,
             precount_ccv0_top: false,
             ccv1_top: false,
@@ -395,6 +390,57 @@ impl Default for Config {
             channels: Default::default(),
             interrupts: Default::default(),
         }
+    }
+}
+
+/// Divider between the `LFECLK` and the ticks of the main counter
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(u8)]
+pub enum Prescaler {
+    /// Divide by 1
+    #[default]
+    Div1,
+    /// Divide by 2
+    Div2,
+    /// Divide by 4
+    Div4,
+    /// Divide by 8
+    Div8,
+    /// Divide by 16
+    Div16,
+    /// Divide by 32
+    Div32,
+    /// Divide by 64
+    Div64,
+    /// Divide by 128
+    Div128,
+    /// Divide by 256
+    Div256,
+    /// Divide by 512
+    Div512,
+    /// Divide by 1024
+    Div1024,
+    /// Divide by 2048
+    Div2048,
+    /// Divide by 4096
+    Div4096,
+    /// Divide by 8192
+    Div8192,
+    /// Divide by 16384
+    Div16384,
+    /// Divide by 32768
+    Div32768,
+}
+
+impl Prescaler {
+    /// Number by which the clock is divided
+    pub const fn divider(self) -> u16 {
+        1 << self as u8
+    }
+
+    const fn to_pac(self) -> vals::CntPresc {
+        vals::CntPresc::from_bits(self as u8)
     }
 }
 
@@ -445,11 +491,11 @@ pub struct ChannelConfig {
     /// Number of least significant bits excluded from the comparison (`COMPMASK`)
     pub compare_mask: u8,
     /// PRS output action on compare match (`CMOA`)
-    pub output_action: CcCtrlCmoa,
+    pub output_action: OutputAction,
     /// Input capture edge (`ICEDGE`)
-    pub capture_edge: CcCtrlIcEdge,
+    pub capture_edge: CaptureEdge,
     /// Input capture PRS channel (`PRSSEL`)
-    pub capture_prs: CcCtrlPrsSel,
+    pub capture_prs: prs::ChannelId,
 }
 
 impl Default for ChannelConfig {
@@ -460,9 +506,9 @@ impl Default for ChannelConfig {
             value: 0,
             compare_base: CompareBase::Cnt,
             compare_mask: 0,
-            output_action: CcCtrlCmoa::Pulse,
-            capture_edge: CcCtrlIcEdge::Rising,
-            capture_prs: CcCtrlPrsSel::Prsch0,
+            output_action: OutputAction::Pulse,
+            capture_edge: CaptureEdge::Rising,
+            capture_prs: prs::ChannelId::Ch0,
         }
     }
 }
@@ -478,6 +524,68 @@ pub enum ChannelMode {
     Compare,
     /// Input capture of the main counter, on a PRS edge
     Capture,
+}
+
+impl ChannelMode {
+    const fn to_pac(self) -> vals::CcCtrlMode {
+        match self {
+            Self::Off => vals::CcCtrlMode::Off,
+            Self::Compare => vals::CcCtrlMode::Outputcompare,
+            Self::Capture => vals::CcCtrlMode::Inputcapture,
+        }
+    }
+}
+
+/// PRS output of a channel on a compare match
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum OutputAction {
+    /// A pulse of one clock cycle
+    #[default]
+    Pulse,
+    /// Toggle the output
+    Toggle,
+    /// Clear the output
+    Clear,
+    /// Set the output
+    Set,
+}
+
+impl OutputAction {
+    const fn to_pac(self) -> vals::CcCtrlCmoa {
+        match self {
+            Self::Pulse => vals::CcCtrlCmoa::Pulse,
+            Self::Toggle => vals::CcCtrlCmoa::Toggle,
+            Self::Clear => vals::CcCtrlCmoa::Clear,
+            Self::Set => vals::CcCtrlCmoa::Set,
+        }
+    }
+}
+
+/// Edges of the PRS channel which are captured
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum CaptureEdge {
+    /// Rising edges
+    #[default]
+    Rising,
+    /// Falling edges
+    Falling,
+    /// Rising and falling edges
+    Both,
+    /// No edge detection: the signal is used as it is
+    None,
+}
+
+impl CaptureEdge {
+    const fn to_pac(self) -> vals::CcCtrlIcEdge {
+        match self {
+            Self::Rising => vals::CcCtrlIcEdge::Rising,
+            Self::Falling => vals::CcCtrlIcEdge::Falling,
+            Self::Both => vals::CcCtrlIcEdge::Both,
+            Self::None => vals::CcCtrlIcEdge::None,
+        }
+    }
 }
 
 /// Compare base of a Capture/Compare channel

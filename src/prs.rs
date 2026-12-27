@@ -1,15 +1,13 @@
 //! Peripheral Reflex System
 
-pub use crate::pac::prs::vals::ChCtrlEdsel;
 use crate::{
-    Sealed,
     cmu::CmuClkOutId,
     gpio::exti::ExtiId,
     pac::{
         CMU,
         prs::{
             regs::{ChCtrl, Ctrl, Routepen, Swlevel, Swpulse},
-            vals::ChCtrlSourcesel,
+            vals::{self, ChCtrlSourcesel},
         },
     },
     peripherals, rtcc, timer,
@@ -17,18 +15,20 @@ use crate::{
 };
 use embassy_hal_internal::Peri;
 
-/// A PRS peripheral instance usable by the HAL Prs driver.
-pub trait PrsInstance: Sealed + embassy_hal_internal::PeripheralType + 'static {
-    /// Returns the chiptool PAC register-block handle for this prs instance.
+trait SealedInstance {
     fn regs(&self) -> crate::pac::prs::Prs;
 }
 
-impl Sealed for peripherals::Prs {}
-impl PrsInstance for peripherals::Prs {
+/// A PRS peripheral instance usable by the HAL Prs driver.
+#[allow(private_bounds)]
+pub trait PrsInstance: SealedInstance + embassy_hal_internal::PeripheralType + 'static {}
+
+impl SealedInstance for peripherals::Prs {
     fn regs(&self) -> crate::pac::prs::Prs {
         crate::pac::PRS
     }
 }
+impl PrsInstance for peripherals::Prs {}
 
 /// Peripheral Reflex System driver
 #[derive(Debug)]
@@ -125,9 +125,9 @@ impl<const CN: u8> Channel<CN> {
     }
 
     /// Select edge detection
-    pub fn set_edge(&mut self, edge_sel: ChCtrlEdsel) {
+    pub fn set_edge(&mut self, edge: Edge) {
         let r = Self::peri().ch_ctrl(CN as usize);
-        r.modify(|w| w.set_edsel(edge_sel));
+        r.modify(|w| w.set_edsel(edge.to_pac()));
     }
 
     /// Set the channel source (producer)
@@ -260,8 +260,34 @@ impl<const CN: u8> Channel<CN> {
     }
 }
 
+/// Edge detection of a PRS channel, which replaces the signal with pulses of one `HFCLK` cycle
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Edge {
+    /// No edge detection: the signal is used as it is
+    #[default]
+    None,
+    /// A pulse for each rising edge
+    Rising,
+    /// A pulse for each falling edge
+    Falling,
+    /// A pulse for each edge
+    Both,
+}
+
+impl Edge {
+    const fn to_pac(self) -> vals::ChCtrlEdsel {
+        match self {
+            Self::None => vals::ChCtrlEdsel::Off,
+            Self::Rising => vals::ChCtrlEdsel::Posedge,
+            Self::Falling => vals::ChCtrlEdsel::Negedge,
+            Self::Both => vals::ChCtrlEdsel::Bothedges,
+        }
+    }
+}
+
 /// PRS channel ID
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(u8)]
 pub enum ChannelId {

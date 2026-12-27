@@ -13,25 +13,21 @@ pub mod delay;
 pub mod efemb;
 pub mod pwm;
 
-pub use crate::pac::timer::vals::{
-    CcCtrlCmoa, CcCtrlIcEdge, CcCtrlIcEvCtrl, CcCtrlMode, CcCtrlPrsSel, CcLoc, Clksel, CtrlMode,
-};
 use crate::{
-    Sealed, SingleCycleRMW,
+    SingleCycleRMW,
     fmt::Format,
-    gpio::Pin,
+    gpio::{Input, Pin, Pull},
     interrupt::{self, typelevel::Interrupt as _},
-    pac::timer::{regs::Ifs, vals::Presc},
+    pac::timer::{regs::Ifs, vals},
     peripherals, prs,
 };
 use core::marker::PhantomData;
 use embassy_hal_internal::Peri;
 
 /// Timer peripheral ID
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[derive(Clone, Copy)]
 #[repr(u8)]
-pub enum TimerId {
+enum TimerId {
     /// Timer0 peripheral
     Timer0,
     /// Timer1 peripheral
@@ -40,15 +36,28 @@ pub enum TimerId {
 
 impl TimerId {
     /// Number of Timer peripherals
-    pub const COUNT: usize = 2;
+    #[cfg(feature = "_efemb")]
+    const COUNT: usize = 2;
 }
 
-/// A timer peripheral instance usable by the HAL timer driver.
-pub trait TimerInstance: Sealed + embassy_hal_internal::PeripheralType + 'static {
+trait SealedInstance: embassy_hal_internal::PeripheralType + 'static {
     /// PAC register block of this timer instance
     const REGS: crate::pac::timer::Timer;
     /// Timer peripheral ID
     const ID: TimerId;
+
+    fn regs(&self) -> crate::pac::timer::Timer {
+        Self::REGS
+    }
+
+    fn id(&self) -> TimerId {
+        Self::ID
+    }
+}
+
+/// A timer peripheral instance usable by the HAL timer driver.
+#[allow(private_bounds)]
+pub trait TimerInstance: SealedInstance {
     /// Interrupt of this timer instance
     type Interrupt: interrupt::typelevel::Interrupt;
     /// Capture/Compare channels of this timer instance: [`Channels3`] or [`Channels4`]
@@ -57,31 +66,23 @@ pub trait TimerInstance: Sealed + embassy_hal_internal::PeripheralType + 'static
     /// PWM channels of this timer instance: [`pwm::Channels3`] or [`pwm::Channels4`]
     #[allow(private_bounds)]
     type PwmChannels<'d>: SealedChannels<'d, Self> + Format;
-
-    /// Returns the chiptool PAC register-block handle for this timer instance.
-    fn regs(&self) -> crate::pac::timer::Timer {
-        Self::REGS
-    }
-
-    /// Timer peripheral ID
-    fn id(&self) -> TimerId {
-        Self::ID
-    }
 }
 
-impl Sealed for peripherals::Timer0 {}
-impl TimerInstance for peripherals::Timer0 {
+impl SealedInstance for peripherals::Timer0 {
     const REGS: crate::pac::timer::Timer = crate::pac::TIMER0;
     const ID: TimerId = TimerId::Timer0;
+}
+impl TimerInstance for peripherals::Timer0 {
     type Interrupt = interrupt::typelevel::TIMER0;
     type Channels<'d> = Channels3<'d, Self>;
     type PwmChannels<'d> = pwm::Channels3<'d, Self>;
 }
 
-impl Sealed for peripherals::Timer1 {}
-impl TimerInstance for peripherals::Timer1 {
+impl SealedInstance for peripherals::Timer1 {
     const REGS: crate::pac::timer::Timer = crate::pac::TIMER1;
     const ID: TimerId = TimerId::Timer1;
+}
+impl TimerInstance for peripherals::Timer1 {
     type Interrupt = interrupt::typelevel::TIMER1;
     type Channels<'d> = Channels4<'d, Self>;
     type PwmChannels<'d> = pwm::Channels4<'d, Self>;
@@ -179,11 +180,11 @@ impl<'d, T: TimerInstance> Timer<'d, T> {
 
         let p = instance.peri.regs();
         p.ctrl().write(|w| {
-            w.set_mode(config.mode);
+            w.set_mode(config.mode.to_pac());
             w.set_sync(config.synchronized);
             w.set_osmen(config.one_shot);
-            w.set_clksel(config.clock);
-            w.set_presc(config.prescaler.presc());
+            w.set_clksel(config.clock.to_pac());
+            w.set_presc(config.prescaler.to_pac());
         });
         p.cnt().write(|w| w.set_cnt(config.count));
         p.top().write(|w| w.set_top(config.top));
@@ -369,10 +370,13 @@ impl From<Interrupts> for u32 {
 }
 
 /// Timer channel
+///
+/// Dropping it disconnects its input pin.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Channel<'d, T: TimerInstance, const CN: u8> {
     peri: Peri<'d, T>,
+    input_pin: Option<Input<'d>>,
 }
 
 impl<'d, T: TimerInstance, const CN: u8> Channel<'d, T, CN> {
@@ -380,34 +384,65 @@ impl<'d, T: TimerInstance, const CN: u8> Channel<'d, T, CN> {
     fn new(parent_peri: &Peri<'d, T>) -> Self {
         let mut channel = Self {
             peri: unsafe { parent_peri.clone_unchecked() },
+            input_pin: None,
         };
-        channel.set_config(&CcConfig::default());
+        channel.set_config(&ChannelConfig::default());
         channel
     }
 
     /// Set channel config
-    pub fn set_config(&mut self, config: &CcConfig) {
-        self.peri.regs().cc(CN as usize).ctrl().write(|w| {
-            w.set_mode(config.mode);
-            w.set_icedge(config.ic_edge_select);
-            w.set_icevctrl(config.ic_event_control);
+    pub fn set_config(&mut self, config: &ChannelConfig) {
+        self.regs().ctrl().write(|w| {
+            w.set_mode(config.mode.to_pac());
+            w.set_icedge(config.capture_edge.to_pac());
+            w.set_icevctrl(config.capture_event.to_pac());
+            if let ChannelInput::Prs(channel) = config.input {
+                w.set_insel(true);
+                w.set_prssel(vals::CcCtrlPrsSel::from_bits(channel as u8));
+            }
         });
-        match config.input_sel {
-            CcInputSel::Pin(loc) => {
-                self.peri.regs().cc(CN as usize).ctrl().modify(|w| {
-                    w.set_insel(false);
-                });
-                self.peri
-                    .regs()
-                    .routeloc0()
-                    .modify(|w| w.set_cc_loc(CN as usize, loc));
-            }
-            CcInputSel::Prs(prs_channel_id) => {
-                self.peri.regs().cc(CN as usize).ctrl().modify(|w| {
-                    w.set_insel(true);
-                    w.set_prssel(CcCtrlPrsSel::from_bits(prs_channel_id as u8));
-                });
-            }
+    }
+
+    /// Use `pin` as the input of the channel, if [`ChannelConfig::input`] is [`ChannelInput::Pin`]
+    ///
+    /// The pin is configured as an input. It replaces the previous one, which is disconnected.
+    pub fn set_input_pin(&mut self, pin: Peri<'d, impl TimerPin<T, CN>>, pull: Pull) {
+        let p = self.peri.regs();
+        let loc = vals::CcLoc::from_bits(pin.loc());
+        self.input_pin = Some(Input::new(pin, pull));
+        // These registers are shared with the other channels. The EFM32PG1B also captures from pins which aren't
+        // enabled in `ROUTEPEN`, but the field is documented as needed for inputs (RM 18.5.12).
+        critical_section::with(|_| {
+            p.routeloc0().modify(|w| w.set_cc_loc(CN as usize, loc));
+            p.routepen().modify(|w| w.set_cc_pen(CN as usize, true));
+        });
+    }
+
+    /// Get the oldest captured value which wasn't read yet, in the mode [`ChannelMode::Capture`]
+    pub fn capture(&mut self) -> u16 {
+        self.regs().ccv().read().ccv()
+    }
+
+    /// Get the compare value (`CCV`)
+    pub fn compare(&self) -> u16 {
+        self.regs().ccv().read().ccv()
+    }
+
+    /// Set the compare value (`CCV`)
+    pub fn set_compare(&mut self, value: u16) {
+        self.regs().ccv().write(|w| w.set_ccv(value));
+    }
+
+    fn regs(&self) -> crate::pac::timer::Channel {
+        self.peri.regs().cc(CN as usize)
+    }
+}
+
+impl<'d, T: TimerInstance, const CN: u8> Drop for Channel<'d, T, CN> {
+    fn drop(&mut self) {
+        if self.input_pin.take().is_some() {
+            let p = self.peri.regs();
+            critical_section::with(|_| p.routepen().modify(|w| w.set_cc_pen(CN as usize, false)));
         }
     }
 }
@@ -452,14 +487,14 @@ channels!(Channels4, Channel, 4: ch0 0, ch1 1, ch2 2, ch3 3);
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Config {
-    /// Counting mode for the Timer (`MODE`)
-    pub mode: CtrlMode,
+    /// Counting mode (`MODE`)
+    pub mode: Mode,
     /// Timer is started/stopped/reloaded by start/stop/reload commands in the other timers
     pub synchronized: bool,
     /// One-shot counter mode enabled
     pub one_shot: bool,
     /// Clock source for the timer (`CLKSEL`)
-    pub clock: Clksel,
+    pub clock: ClockSource,
     /// Prescaler of the `HFPERCLK` (`PRESC`)
     pub prescaler: Prescaler,
     /// Initial counter value (`CNT`)
@@ -473,15 +508,64 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            mode: CtrlMode::Up,
+            mode: Mode::Up,
             synchronized: false,
             one_shot: false,
-            clock: Clksel::Preschfperclk,
+            clock: ClockSource::HfPerClk,
             prescaler: Prescaler::Div1,
             count: Default::default(),
             // match the register default (makes sense since `count` defaults to `0` and `mode` to `Up`)
             top: u16::MAX,
             interrupts: Default::default(),
+        }
+    }
+}
+
+/// Counting mode
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Mode {
+    /// Count up to the top value, then start again from 0
+    #[default]
+    Up,
+    /// Count down to 0, then start again from the top value
+    Down,
+    /// Count up to the top value, then down to 0
+    UpDown,
+    /// Count the steps of a quadrature encoder, on the inputs of the channels 0 and 1
+    Quadrature,
+}
+
+impl Mode {
+    const fn to_pac(self) -> vals::CtrlMode {
+        match self {
+            Self::Up => vals::CtrlMode::Up,
+            Self::Down => vals::CtrlMode::Down,
+            Self::UpDown => vals::CtrlMode::Updown,
+            Self::Quadrature => vals::CtrlMode::Qdec,
+        }
+    }
+}
+
+/// Clock source of a timer
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum ClockSource {
+    /// `HFPERCLK`, divided by the [`Prescaler`]
+    #[default]
+    HfPerClk,
+    /// Edges on the input of channel 1
+    Channel1,
+    /// Overflows (or underflows, if it counts down) of the timer with the previous number
+    PreviousTimer,
+}
+
+impl ClockSource {
+    const fn to_pac(self) -> vals::Clksel {
+        match self {
+            Self::HfPerClk => vals::Clksel::Preschfperclk,
+            Self::Channel1 => vals::Clksel::Cc1,
+            Self::PreviousTimer => vals::Clksel::Timerouf,
         }
     }
 }
@@ -537,9 +621,8 @@ impl Prescaler {
         1 << self as u8
     }
 
-    /// `TIMERn_CTRL.PRESC` value
-    const fn presc(self) -> Presc {
-        Presc::from_bits(self as u8)
+    const fn to_pac(self) -> vals::Presc {
+        vals::Presc::from_bits(self as u8)
     }
 }
 
@@ -560,43 +643,105 @@ pub enum ChannelId {
 }
 
 /// Timer Compare/Capture channel config
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct CcConfig {
-    /// channel mode
-    pub mode: CcCtrlMode,
-    /// channel input select
-    pub input_sel: CcInputSel,
-    /// Input Capture Edge Select
-    pub ic_edge_select: CcCtrlIcEdge,
-    /// Input Capture Event Control
-    pub ic_event_control: CcCtrlIcEvCtrl,
+pub struct ChannelConfig {
+    /// Channel mode (`MODE`)
+    pub mode: ChannelMode,
+    /// Input of the channel (`INSEL`)
+    pub input: ChannelInput,
+    /// Edges of the input which are captured (`ICEDGE`)
+    pub capture_edge: CaptureEdge,
+    /// Captures which raise the interrupt flag, and send a pulse on the PRS (`ICEVCTRL`)
+    pub capture_event: CaptureEvent,
 }
 
-impl Default for CcConfig {
-    fn default() -> Self {
-        Self {
-            mode: CcCtrlMode::Off,
-            input_sel: Default::default(),
-            ic_edge_select: CcCtrlIcEdge::Rising,
-            ic_event_control: CcCtrlIcEvCtrl::Everyedge,
+/// Capture/Compare channel mode
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum ChannelMode {
+    /// Channel turned off
+    #[default]
+    Off,
+    /// Input capture: an edge of the input stores the value of the counter
+    Capture,
+    /// Output compare: the counter is compared to the value of the channel
+    Compare,
+    /// Pulse width modulation. See [`pwm::Pwm`] for a PWM on a pin.
+    Pwm,
+}
+
+impl ChannelMode {
+    const fn to_pac(self) -> vals::CcCtrlMode {
+        match self {
+            Self::Off => vals::CcCtrlMode::Off,
+            Self::Capture => vals::CcCtrlMode::Inputcapture,
+            Self::Compare => vals::CcCtrlMode::Outputcompare,
+            Self::Pwm => vals::CcCtrlMode::Pwm,
         }
     }
 }
 
-/// Timer Capture/Compare channel input selection
-#[derive(Debug, Clone, Copy)]
+/// Input of a Capture/Compare channel
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum CcInputSel {
-    /// TIMERnCCx pin is selected
-    Pin(CcLoc),
-    /// PRS input (selected by PRSSEL) is selected
+pub enum ChannelInput {
+    /// The pin given to [`Channel::set_input_pin`]
+    #[default]
+    Pin,
+    /// A PRS channel
     Prs(prs::ChannelId),
 }
 
-impl Default for CcInputSel {
-    fn default() -> Self {
-        Self::Pin(CcLoc::Loc0)
+/// Edges of the input which are captured
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum CaptureEdge {
+    /// Rising edges
+    #[default]
+    Rising,
+    /// Falling edges
+    Falling,
+    /// Rising and falling edges
+    Both,
+    /// No edge detection: the signal is used as it is
+    None,
+}
+
+impl CaptureEdge {
+    const fn to_pac(self) -> vals::CcCtrlIcEdge {
+        match self {
+            Self::Rising => vals::CcCtrlIcEdge::Rising,
+            Self::Falling => vals::CcCtrlIcEdge::Falling,
+            Self::Both => vals::CcCtrlIcEdge::Both,
+            Self::None => vals::CcCtrlIcEdge::None,
+        }
+    }
+}
+
+/// Captures which raise the interrupt flag, and send a pulse on the PRS
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum CaptureEvent {
+    /// Every capture
+    #[default]
+    EveryEdge,
+    /// Every second capture
+    EverySecondEdge,
+    /// Captures of rising edges, for [`CaptureEdge::Both`]
+    Rising,
+    /// Captures of falling edges, for [`CaptureEdge::Both`]
+    Falling,
+}
+
+impl CaptureEvent {
+    const fn to_pac(self) -> vals::CcCtrlIcEvCtrl {
+        match self {
+            Self::EveryEdge => vals::CcCtrlIcEvCtrl::Everyedge,
+            Self::EverySecondEdge => vals::CcCtrlIcEvCtrl::Everysecondedge,
+            Self::Rising => vals::CcCtrlIcEvCtrl::Rising,
+            Self::Falling => vals::CcCtrlIcEvCtrl::Falling,
+        }
     }
 }
 
@@ -609,7 +754,7 @@ impl Default for CcInputSel {
 )]
 pub trait TimerPin<T: TimerInstance, const CN: u8>: Pin {
     /// `TIMERn_ROUTELOC0` value which selects this pin
-    fn loc(&self) -> CcLoc;
+    fn loc(&self) -> u8;
 }
 
 /// Implement [`TimerPin`] for a pin, at a location of a timer channel
@@ -617,150 +762,150 @@ pub trait TimerPin<T: TimerInstance, const CN: u8>: Pin {
 /// (timer, timer_channel, loc, pin), or without the timer if all the timers which have the channel use the same pins
 macro_rules! impl_timer_channel_loc {
     // Only TIMER1 has a channel 3
-    (3, $loc:expr, $pin:ident) => {
+    (3, $loc:literal, $pin:ident) => {
         impl_timer_channel_loc!(Timer1, 3, $loc, $pin);
     };
-    ($channel:literal, $loc:expr, $pin:ident) => {
+    ($channel:literal, $loc:literal, $pin:ident) => {
         impl_timer_channel_loc!(Timer0, $channel, $loc, $pin);
         impl_timer_channel_loc!(Timer1, $channel, $loc, $pin);
     };
-    ($timer:ident, $channel:literal, $loc:expr, $pin:ident) => {
+    ($timer:ident, $channel:literal, $loc:literal, $pin:ident) => {
         impl TimerPin<peripherals::$timer, $channel> for peripherals::$pin {
-            fn loc(&self) -> CcLoc {
+            fn loc(&self) -> u8 {
                 $loc
             }
         }
     };
 }
 
-impl_timer_channel_loc!(0, CcLoc::Loc0, PA0);
-impl_timer_channel_loc!(0, CcLoc::Loc1, PA1);
-impl_timer_channel_loc!(0, CcLoc::Loc2, PA2);
-impl_timer_channel_loc!(0, CcLoc::Loc3, PA3);
-impl_timer_channel_loc!(0, CcLoc::Loc4, PA4);
-impl_timer_channel_loc!(0, CcLoc::Loc5, PA5);
-impl_timer_channel_loc!(0, CcLoc::Loc6, PB11);
-impl_timer_channel_loc!(0, CcLoc::Loc7, PB12);
-impl_timer_channel_loc!(0, CcLoc::Loc8, PB13);
-impl_timer_channel_loc!(0, CcLoc::Loc9, PB14);
-impl_timer_channel_loc!(0, CcLoc::Loc10, PB15);
-impl_timer_channel_loc!(0, CcLoc::Loc11, PC6);
-impl_timer_channel_loc!(0, CcLoc::Loc12, PC7);
-impl_timer_channel_loc!(0, CcLoc::Loc13, PC8);
-impl_timer_channel_loc!(0, CcLoc::Loc14, PC9);
-impl_timer_channel_loc!(0, CcLoc::Loc15, PC10);
-impl_timer_channel_loc!(0, CcLoc::Loc16, PC11);
-impl_timer_channel_loc!(0, CcLoc::Loc17, PD9);
-impl_timer_channel_loc!(0, CcLoc::Loc18, PD10);
-impl_timer_channel_loc!(0, CcLoc::Loc19, PD11);
-impl_timer_channel_loc!(0, CcLoc::Loc20, PD12);
-impl_timer_channel_loc!(0, CcLoc::Loc21, PD13);
-impl_timer_channel_loc!(0, CcLoc::Loc22, PD14);
-impl_timer_channel_loc!(0, CcLoc::Loc23, PD15);
-impl_timer_channel_loc!(0, CcLoc::Loc24, PF0);
-impl_timer_channel_loc!(0, CcLoc::Loc25, PF1);
-impl_timer_channel_loc!(0, CcLoc::Loc26, PF2);
-impl_timer_channel_loc!(0, CcLoc::Loc27, PF3);
-impl_timer_channel_loc!(0, CcLoc::Loc28, PF4);
-impl_timer_channel_loc!(0, CcLoc::Loc29, PF5);
-impl_timer_channel_loc!(0, CcLoc::Loc30, PF6);
-impl_timer_channel_loc!(0, CcLoc::Loc31, PF7);
+impl_timer_channel_loc!(0, 0, PA0);
+impl_timer_channel_loc!(0, 1, PA1);
+impl_timer_channel_loc!(0, 2, PA2);
+impl_timer_channel_loc!(0, 3, PA3);
+impl_timer_channel_loc!(0, 4, PA4);
+impl_timer_channel_loc!(0, 5, PA5);
+impl_timer_channel_loc!(0, 6, PB11);
+impl_timer_channel_loc!(0, 7, PB12);
+impl_timer_channel_loc!(0, 8, PB13);
+impl_timer_channel_loc!(0, 9, PB14);
+impl_timer_channel_loc!(0, 10, PB15);
+impl_timer_channel_loc!(0, 11, PC6);
+impl_timer_channel_loc!(0, 12, PC7);
+impl_timer_channel_loc!(0, 13, PC8);
+impl_timer_channel_loc!(0, 14, PC9);
+impl_timer_channel_loc!(0, 15, PC10);
+impl_timer_channel_loc!(0, 16, PC11);
+impl_timer_channel_loc!(0, 17, PD9);
+impl_timer_channel_loc!(0, 18, PD10);
+impl_timer_channel_loc!(0, 19, PD11);
+impl_timer_channel_loc!(0, 20, PD12);
+impl_timer_channel_loc!(0, 21, PD13);
+impl_timer_channel_loc!(0, 22, PD14);
+impl_timer_channel_loc!(0, 23, PD15);
+impl_timer_channel_loc!(0, 24, PF0);
+impl_timer_channel_loc!(0, 25, PF1);
+impl_timer_channel_loc!(0, 26, PF2);
+impl_timer_channel_loc!(0, 27, PF3);
+impl_timer_channel_loc!(0, 28, PF4);
+impl_timer_channel_loc!(0, 29, PF5);
+impl_timer_channel_loc!(0, 30, PF6);
+impl_timer_channel_loc!(0, 31, PF7);
 
-impl_timer_channel_loc!(1, CcLoc::Loc0, PA1);
-impl_timer_channel_loc!(1, CcLoc::Loc1, PA2);
-impl_timer_channel_loc!(1, CcLoc::Loc2, PA3);
-impl_timer_channel_loc!(1, CcLoc::Loc3, PA4);
-impl_timer_channel_loc!(1, CcLoc::Loc4, PA5);
-impl_timer_channel_loc!(1, CcLoc::Loc5, PB11);
-impl_timer_channel_loc!(1, CcLoc::Loc6, PB12);
-impl_timer_channel_loc!(1, CcLoc::Loc7, PB13);
-impl_timer_channel_loc!(1, CcLoc::Loc8, PB14);
-impl_timer_channel_loc!(1, CcLoc::Loc9, PB15);
-impl_timer_channel_loc!(1, CcLoc::Loc10, PC6);
-impl_timer_channel_loc!(1, CcLoc::Loc11, PC7);
-impl_timer_channel_loc!(1, CcLoc::Loc12, PC8);
-impl_timer_channel_loc!(1, CcLoc::Loc13, PC9);
-impl_timer_channel_loc!(1, CcLoc::Loc14, PC10);
-impl_timer_channel_loc!(1, CcLoc::Loc15, PC11);
-impl_timer_channel_loc!(1, CcLoc::Loc16, PD9);
-impl_timer_channel_loc!(1, CcLoc::Loc17, PD10);
-impl_timer_channel_loc!(1, CcLoc::Loc18, PD11);
-impl_timer_channel_loc!(1, CcLoc::Loc19, PD12);
-impl_timer_channel_loc!(1, CcLoc::Loc20, PD13);
-impl_timer_channel_loc!(1, CcLoc::Loc21, PD14);
-impl_timer_channel_loc!(1, CcLoc::Loc22, PD15);
-impl_timer_channel_loc!(1, CcLoc::Loc23, PF0);
-impl_timer_channel_loc!(1, CcLoc::Loc24, PF1);
-impl_timer_channel_loc!(1, CcLoc::Loc25, PF2);
-impl_timer_channel_loc!(1, CcLoc::Loc26, PF3);
-impl_timer_channel_loc!(1, CcLoc::Loc27, PF4);
-impl_timer_channel_loc!(1, CcLoc::Loc28, PF5);
-impl_timer_channel_loc!(1, CcLoc::Loc29, PF6);
-impl_timer_channel_loc!(1, CcLoc::Loc30, PF7);
-impl_timer_channel_loc!(1, CcLoc::Loc31, PA0);
+impl_timer_channel_loc!(1, 0, PA1);
+impl_timer_channel_loc!(1, 1, PA2);
+impl_timer_channel_loc!(1, 2, PA3);
+impl_timer_channel_loc!(1, 3, PA4);
+impl_timer_channel_loc!(1, 4, PA5);
+impl_timer_channel_loc!(1, 5, PB11);
+impl_timer_channel_loc!(1, 6, PB12);
+impl_timer_channel_loc!(1, 7, PB13);
+impl_timer_channel_loc!(1, 8, PB14);
+impl_timer_channel_loc!(1, 9, PB15);
+impl_timer_channel_loc!(1, 10, PC6);
+impl_timer_channel_loc!(1, 11, PC7);
+impl_timer_channel_loc!(1, 12, PC8);
+impl_timer_channel_loc!(1, 13, PC9);
+impl_timer_channel_loc!(1, 14, PC10);
+impl_timer_channel_loc!(1, 15, PC11);
+impl_timer_channel_loc!(1, 16, PD9);
+impl_timer_channel_loc!(1, 17, PD10);
+impl_timer_channel_loc!(1, 18, PD11);
+impl_timer_channel_loc!(1, 19, PD12);
+impl_timer_channel_loc!(1, 20, PD13);
+impl_timer_channel_loc!(1, 21, PD14);
+impl_timer_channel_loc!(1, 22, PD15);
+impl_timer_channel_loc!(1, 23, PF0);
+impl_timer_channel_loc!(1, 24, PF1);
+impl_timer_channel_loc!(1, 25, PF2);
+impl_timer_channel_loc!(1, 26, PF3);
+impl_timer_channel_loc!(1, 27, PF4);
+impl_timer_channel_loc!(1, 28, PF5);
+impl_timer_channel_loc!(1, 29, PF6);
+impl_timer_channel_loc!(1, 30, PF7);
+impl_timer_channel_loc!(1, 31, PA0);
 
-impl_timer_channel_loc!(2, CcLoc::Loc0, PA2);
-impl_timer_channel_loc!(2, CcLoc::Loc1, PA3);
-impl_timer_channel_loc!(2, CcLoc::Loc2, PA4);
-impl_timer_channel_loc!(2, CcLoc::Loc3, PA5);
-impl_timer_channel_loc!(2, CcLoc::Loc4, PB11);
-impl_timer_channel_loc!(2, CcLoc::Loc5, PB12);
-impl_timer_channel_loc!(2, CcLoc::Loc6, PB13);
-impl_timer_channel_loc!(2, CcLoc::Loc7, PB14);
-impl_timer_channel_loc!(2, CcLoc::Loc8, PB15);
-impl_timer_channel_loc!(2, CcLoc::Loc9, PC6);
-impl_timer_channel_loc!(2, CcLoc::Loc10, PC7);
-impl_timer_channel_loc!(2, CcLoc::Loc11, PC8);
-impl_timer_channel_loc!(2, CcLoc::Loc12, PC9);
-impl_timer_channel_loc!(2, CcLoc::Loc13, PC10);
-impl_timer_channel_loc!(2, CcLoc::Loc14, PC11);
-impl_timer_channel_loc!(2, CcLoc::Loc15, PD9);
-impl_timer_channel_loc!(2, CcLoc::Loc16, PD10);
-impl_timer_channel_loc!(2, CcLoc::Loc17, PD11);
-impl_timer_channel_loc!(2, CcLoc::Loc18, PD12);
-impl_timer_channel_loc!(2, CcLoc::Loc19, PD13);
-impl_timer_channel_loc!(2, CcLoc::Loc20, PD14);
-impl_timer_channel_loc!(2, CcLoc::Loc21, PD15);
-impl_timer_channel_loc!(2, CcLoc::Loc22, PF0);
-impl_timer_channel_loc!(2, CcLoc::Loc23, PF1);
-impl_timer_channel_loc!(2, CcLoc::Loc24, PF2);
-impl_timer_channel_loc!(2, CcLoc::Loc25, PF3);
-impl_timer_channel_loc!(2, CcLoc::Loc26, PF4);
-impl_timer_channel_loc!(2, CcLoc::Loc27, PF5);
-impl_timer_channel_loc!(2, CcLoc::Loc28, PF6);
-impl_timer_channel_loc!(2, CcLoc::Loc29, PF7);
-impl_timer_channel_loc!(2, CcLoc::Loc30, PA0);
-impl_timer_channel_loc!(2, CcLoc::Loc31, PA1);
+impl_timer_channel_loc!(2, 0, PA2);
+impl_timer_channel_loc!(2, 1, PA3);
+impl_timer_channel_loc!(2, 2, PA4);
+impl_timer_channel_loc!(2, 3, PA5);
+impl_timer_channel_loc!(2, 4, PB11);
+impl_timer_channel_loc!(2, 5, PB12);
+impl_timer_channel_loc!(2, 6, PB13);
+impl_timer_channel_loc!(2, 7, PB14);
+impl_timer_channel_loc!(2, 8, PB15);
+impl_timer_channel_loc!(2, 9, PC6);
+impl_timer_channel_loc!(2, 10, PC7);
+impl_timer_channel_loc!(2, 11, PC8);
+impl_timer_channel_loc!(2, 12, PC9);
+impl_timer_channel_loc!(2, 13, PC10);
+impl_timer_channel_loc!(2, 14, PC11);
+impl_timer_channel_loc!(2, 15, PD9);
+impl_timer_channel_loc!(2, 16, PD10);
+impl_timer_channel_loc!(2, 17, PD11);
+impl_timer_channel_loc!(2, 18, PD12);
+impl_timer_channel_loc!(2, 19, PD13);
+impl_timer_channel_loc!(2, 20, PD14);
+impl_timer_channel_loc!(2, 21, PD15);
+impl_timer_channel_loc!(2, 22, PF0);
+impl_timer_channel_loc!(2, 23, PF1);
+impl_timer_channel_loc!(2, 24, PF2);
+impl_timer_channel_loc!(2, 25, PF3);
+impl_timer_channel_loc!(2, 26, PF4);
+impl_timer_channel_loc!(2, 27, PF5);
+impl_timer_channel_loc!(2, 28, PF6);
+impl_timer_channel_loc!(2, 29, PF7);
+impl_timer_channel_loc!(2, 30, PA0);
+impl_timer_channel_loc!(2, 31, PA1);
 
-impl_timer_channel_loc!(3, CcLoc::Loc0, PA3);
-impl_timer_channel_loc!(3, CcLoc::Loc1, PA4);
-impl_timer_channel_loc!(3, CcLoc::Loc2, PA5);
-impl_timer_channel_loc!(3, CcLoc::Loc3, PB11);
-impl_timer_channel_loc!(3, CcLoc::Loc4, PB12);
-impl_timer_channel_loc!(3, CcLoc::Loc5, PB13);
-impl_timer_channel_loc!(3, CcLoc::Loc6, PB14);
-impl_timer_channel_loc!(3, CcLoc::Loc7, PB15);
-impl_timer_channel_loc!(3, CcLoc::Loc8, PC6);
-impl_timer_channel_loc!(3, CcLoc::Loc9, PC7);
-impl_timer_channel_loc!(3, CcLoc::Loc10, PC8);
-impl_timer_channel_loc!(3, CcLoc::Loc11, PC9);
-impl_timer_channel_loc!(3, CcLoc::Loc12, PC10);
-impl_timer_channel_loc!(3, CcLoc::Loc13, PC11);
-impl_timer_channel_loc!(3, CcLoc::Loc14, PD9);
-impl_timer_channel_loc!(3, CcLoc::Loc15, PD10);
-impl_timer_channel_loc!(3, CcLoc::Loc16, PD11);
-impl_timer_channel_loc!(3, CcLoc::Loc17, PD12);
-impl_timer_channel_loc!(3, CcLoc::Loc18, PD13);
-impl_timer_channel_loc!(3, CcLoc::Loc19, PD14);
-impl_timer_channel_loc!(3, CcLoc::Loc20, PD15);
-impl_timer_channel_loc!(3, CcLoc::Loc21, PF0);
-impl_timer_channel_loc!(3, CcLoc::Loc22, PF1);
-impl_timer_channel_loc!(3, CcLoc::Loc23, PF2);
-impl_timer_channel_loc!(3, CcLoc::Loc24, PF3);
-impl_timer_channel_loc!(3, CcLoc::Loc25, PF4);
-impl_timer_channel_loc!(3, CcLoc::Loc26, PF5);
-impl_timer_channel_loc!(3, CcLoc::Loc27, PF6);
-impl_timer_channel_loc!(3, CcLoc::Loc28, PF7);
-impl_timer_channel_loc!(3, CcLoc::Loc29, PA0);
-impl_timer_channel_loc!(3, CcLoc::Loc30, PA1);
-impl_timer_channel_loc!(3, CcLoc::Loc31, PA2);
+impl_timer_channel_loc!(3, 0, PA3);
+impl_timer_channel_loc!(3, 1, PA4);
+impl_timer_channel_loc!(3, 2, PA5);
+impl_timer_channel_loc!(3, 3, PB11);
+impl_timer_channel_loc!(3, 4, PB12);
+impl_timer_channel_loc!(3, 5, PB13);
+impl_timer_channel_loc!(3, 6, PB14);
+impl_timer_channel_loc!(3, 7, PB15);
+impl_timer_channel_loc!(3, 8, PC6);
+impl_timer_channel_loc!(3, 9, PC7);
+impl_timer_channel_loc!(3, 10, PC8);
+impl_timer_channel_loc!(3, 11, PC9);
+impl_timer_channel_loc!(3, 12, PC10);
+impl_timer_channel_loc!(3, 13, PC11);
+impl_timer_channel_loc!(3, 14, PD9);
+impl_timer_channel_loc!(3, 15, PD10);
+impl_timer_channel_loc!(3, 16, PD11);
+impl_timer_channel_loc!(3, 17, PD12);
+impl_timer_channel_loc!(3, 18, PD13);
+impl_timer_channel_loc!(3, 19, PD14);
+impl_timer_channel_loc!(3, 20, PD15);
+impl_timer_channel_loc!(3, 21, PF0);
+impl_timer_channel_loc!(3, 22, PF1);
+impl_timer_channel_loc!(3, 23, PF2);
+impl_timer_channel_loc!(3, 24, PF3);
+impl_timer_channel_loc!(3, 25, PF4);
+impl_timer_channel_loc!(3, 26, PF5);
+impl_timer_channel_loc!(3, 27, PF6);
+impl_timer_channel_loc!(3, 28, PF7);
+impl_timer_channel_loc!(3, 29, PA0);
+impl_timer_channel_loc!(3, 30, PA1);
+impl_timer_channel_loc!(3, 31, PA2);

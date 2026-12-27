@@ -61,7 +61,7 @@ pub(crate) mod time_driver {
     use crate::{
         pac::interrupt,
         timer_le::{
-            ChannelId, Config, Interrupt, Interrupts, LeTimer, LeTimerInstance, Repmode,
+            ChannelId, Config, Interrupt, Interrupts, LeTimer, LeTimerInstance, RepeatMode,
         },
     };
     use core::{
@@ -114,7 +114,7 @@ pub(crate) mod time_driver {
             let mut timer = self.timer();
             timer.set_config(&Config {
                 // The half-period scheme needs the counter to wrap at `0xFFFF` and keep running
-                repeat_mode: Repmode::Free,
+                repeat_mode: RepeatMode::Free,
                 comp0_top: false,
                 buffered_top: false,
                 // Start at tick count `1`, so the first underflow only happens after a full count-down, when the tick

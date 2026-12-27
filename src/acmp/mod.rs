@@ -4,7 +4,7 @@
 pub mod efemb;
 
 use crate::{
-    Sealed, SingleCycleRMW,
+    SingleCycleRMW,
     interrupt::{self, typelevel::Interrupt as _},
     pac::acmp::{
         regs::Ifs,
@@ -16,43 +16,46 @@ use core::marker::PhantomData;
 use embassy_hal_internal::Peri;
 
 /// Acmp peripheral ID
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[derive(Clone, Copy)]
 #[repr(u8)]
-pub enum AcmpId {
+enum AcmpId {
     /// Acmp0 peripheral
     Acmp0,
 }
 
 impl AcmpId {
     /// Acmp peripheral count
-    pub const COUNT: usize = 1;
+    #[cfg(feature = "_efemb")]
+    const COUNT: usize = 1;
 }
 
-/// An analog comparator peripheral instance usable by the HAL Acmp driver.
-pub trait AcmpInstance: Sealed + embassy_hal_internal::PeripheralType + 'static {
+trait SealedInstance: embassy_hal_internal::PeripheralType + 'static {
     /// PAC register block of this Acmp instance
     const REGS: crate::pac::acmp::Acmp;
     /// Acmp peripheral ID
     const ID: AcmpId;
-    /// Interrupt of this Acmp instance
-    type Interrupt: interrupt::typelevel::Interrupt;
 
-    /// Returns the chiptool PAC register-block handle for this Acmp instance.
     fn regs(&self) -> crate::pac::acmp::Acmp {
         Self::REGS
     }
 
-    /// Acmp peripheral ID
     fn id(&self) -> AcmpId {
         Self::ID
     }
 }
 
-impl Sealed for peripherals::Acmp0 {}
-impl AcmpInstance for peripherals::Acmp0 {
+/// An analog comparator peripheral instance usable by the HAL Acmp driver.
+#[allow(private_bounds)]
+pub trait AcmpInstance: SealedInstance {
+    /// Interrupt of this Acmp instance
+    type Interrupt: interrupt::typelevel::Interrupt;
+}
+
+impl SealedInstance for peripherals::Acmp0 {
     const REGS: crate::pac::acmp::Acmp = crate::pac::ACMP0;
     const ID: AcmpId = AcmpId::Acmp0;
+}
+impl AcmpInstance for peripherals::Acmp0 {
     type Interrupt = interrupt::typelevel::ACMP0;
 }
 

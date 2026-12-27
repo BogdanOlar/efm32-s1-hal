@@ -51,61 +51,20 @@ mod tests {
     use efm32_s1_hal::{
         gpio::{
             exti::{mmio, ExtiEdge, ExtiId, ExtiInput},
-            Drive, Flex, Input, Level, OutputOpenDrain, Pin, Pull,
+            Drive, Flex, Input, Level, OutputOpenDrain, Pull,
         },
-        pac, Peri, Peripherals,
+        Peripherals,
     };
-    use testsuite::peri;
+    use testsuite::{
+        peri,
+        pin::{settle, PinId},
+    };
     #[cfg(feature = "efemb")]
     use {
         defmt::unwrap,
         embassy_futures::join::join,
         embassy_time::{with_timeout, Duration, Instant, Timer},
     };
-
-    /// Wait for the level of a pin to settle (at least 100 us), since the pull resistors are weak
-    fn settle() {
-        cortex_m::asm::delay(4_000);
-    }
-
-    /// Access to the registers of a pin which is owned by a driver
-    #[derive(Clone, Copy)]
-    struct PinId {
-        port: usize,
-        pin: u8,
-    }
-
-    impl PinId {
-        fn of(pin: &Peri<'_, impl Pin>) -> Self {
-            Self {
-                port: pin.port() as usize,
-                pin: pin.pin(),
-            }
-        }
-
-        /// Pull the pin to `level`: in the `INPUTPULL*` modes, `DOUT` selects the pull direction
-        fn pull(self, level: Level) {
-            critical_section::with(|_| {
-                pac::GPIO.port(self.port).dout().modify(|w| {
-                    let mask = 1 << self.pin;
-                    w.set_dout(match level {
-                        Level::High => w.dout() | mask,
-                        Level::Low => w.dout() & !mask,
-                    })
-                });
-            });
-        }
-
-        /// `MODE` field of the pin, 0 if it's disconnected
-        fn mode(self) -> u32 {
-            let port = pac::GPIO.port(self.port);
-            let modes = match self.pin {
-                ..8 => port.model().read().0,
-                8.. => port.modeh().read().0,
-            };
-            (modes >> ((self.pin % 8) * 4)) & 0xF
-        }
-    }
 
     /// Number of interrupts raised by an external interrupt
     fn count(exti: ExtiId) -> u32 {

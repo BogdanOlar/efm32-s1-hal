@@ -110,7 +110,7 @@ pub(crate) mod time_driver {
             let mut timer = self.timer();
             timer.set_config(&Config {
                 // The tick rate is set by the `LFECLK` frequency (see `crate::init()`)
-                prescaler: crate::rtcc::CntPresc::Div1,
+                prescaler: crate::rtcc::Prescaler::Div1,
                 // The half-period scheme needs the counter to wrap at `0xFFFF_FFFF`
                 ccv1_top: false,
                 count: 0,

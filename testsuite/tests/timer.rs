@@ -20,16 +20,19 @@ mod tests {
     use defmt::{assert, assert_eq, unwrap};
     use efm32_s1_hal::{
         cmu::Cmu,
+        gpio::{Level, Pull},
         timer::{
-            pwm::{self, Prescaler, Pwm, Ticks},
-            CcConfig, CcCtrlMode, Config, FrequencyError, Interrupt, Timer, TimerInstance,
+            pwm::{Prescaler, Pwm, Ticks},
+            CaptureEdge, CaptureEvent, ChannelConfig, ChannelMode, Config, FrequencyError,
+            Interrupt, Timer, TimerInstance,
         },
         Peripherals,
     };
     use embedded_hal::pwm::SetDutyCycle;
     use testsuite::{
+        chip::TIMER_3CH_REGS,
         peri,
-        pin::{check_released, is_high},
+        pin::{check_released, is_high, settle, PinId},
     };
 
     /// PWM frequency of the tests which don't measure it, in Hz
@@ -120,9 +123,7 @@ mod tests {
     #[test]
     #[timeout(5)]
     fn pwm_drop(mut p: Peripherals) {
-        fn is_running<T: TimerInstance>(_counter: &pwm::Counter<T>) -> bool {
-            T::REGS.status().read().running()
-        }
+        let is_running = || TIMER_3CH_REGS.status().read().running();
 
         let clocks = Cmu::new(p.Cmu).freeze();
         let period = clocks.hf_core_clk() / FREQUENCY;
@@ -132,7 +133,7 @@ mod tests {
             FREQUENCY
         ));
         let is_high = is_high(&peri!(p, TIMER_3CH_CC1));
-        assert!(!is_running(&pwm.counter));
+        assert!(!is_running());
 
         // SAFETY: only used after the output on this pin is dropped
         let first_pin = unsafe { peri!(p, TIMER_3CH_CC0).clone_unchecked() };
@@ -144,16 +145,16 @@ mod tests {
                 .ch1
                 .into_output(peri!(p, TIMER_3CH_CC1).reborrow()),
         ];
-        assert!(is_running(&pwm.counter));
+        assert!(is_running());
 
         unwrap!(first.set_duty_cycle_fully_on().ok());
         drop(first);
-        assert!(is_running(&pwm.counter));
+        assert!(is_running());
         check_pwm("TIMER_3CH_CC1", &mut second, [&is_high], period);
         check_released(first_pin);
 
         drop(second);
-        assert!(!is_running(&pwm.counter));
+        assert!(!is_running());
         check_released(peri!(p, TIMER_3CH_CC1));
     }
 
@@ -337,8 +338,8 @@ mod tests {
                 top: TOP,
                 ..Default::default()
             };
-            let compare = CcConfig {
-                mode: CcCtrlMode::Outputcompare,
+            let compare = ChannelConfig {
+                mode: ChannelMode::Compare,
                 ..Default::default()
             };
             $({
@@ -358,6 +359,86 @@ mod tests {
     fn channel_config(mut p: Peripherals) {
         check_config!(p, TIMER_3CH: ch0 0, ch1 1, ch2 2);
         check_config!(p, TIMER_4CH: ch0 0, ch1 1, ch2 2, ch3 3);
+    }
+
+    /// A compare value above the top value never matches
+    #[test]
+    #[timeout(5)]
+    fn compare_value(mut p: Peripherals) {
+        for (value, matches) in [(TOP / 2, true), (TOP, true), (TOP + 1, false)] {
+            let config = Config {
+                top: TOP,
+                ..Default::default()
+            };
+            let mut timer = Timer::new(peri!(p, TIMER_3CH).reborrow(), Irqs, &config);
+            timer.channels.ch1.set_config(&ChannelConfig {
+                mode: ChannelMode::Compare,
+                ..Default::default()
+            });
+            timer.channels.ch1.set_compare(value);
+            assert_eq!(timer.channels.ch1.compare(), value);
+            assert_eq!(compare_matches(timer), [false, matches, false, false]);
+        }
+    }
+
+    /// Capture the selected edges of an unconnected pin, which are created with its pull resistor
+    macro_rules! check_capture {
+        ($p:ident, $timer:ident: $($channel:ident $flag:ident $pin:ident),+) => {
+            $({
+                let line = PinId::of(&peri!($p, $pin));
+                let mut timer =
+                    Timer::new(peri!($p, $timer).reborrow(), Irqs, &Config::default());
+                timer.channels.$channel.set_input_pin(peri!($p, $pin).reborrow(), Pull::Down);
+                timer.start();
+                settle();
+
+                for (capture_edge, capture_event, rising, falling) in [
+                    (CaptureEdge::Rising, CaptureEvent::EveryEdge, true, false),
+                    (CaptureEdge::Falling, CaptureEvent::EveryEdge, false, true),
+                    (CaptureEdge::Both, CaptureEvent::EveryEdge, true, true),
+                    (CaptureEdge::Both, CaptureEvent::Rising, true, false),
+                    (CaptureEdge::Both, CaptureEvent::Falling, false, true),
+                ] {
+                    timer.channels.$channel.set_config(&ChannelConfig {
+                        mode: ChannelMode::Capture,
+                        capture_edge,
+                        capture_event,
+                        ..Default::default()
+                    });
+                    for (level, expected) in [(Level::High, rising), (Level::Low, falling)] {
+                        timer.clear_interrupt(Interrupt::$flag);
+                        let before = timer.count();
+                        line.pull(level);
+                        settle();
+                        let elapsed = timer.count().wrapping_sub(before);
+                        assert_eq!(
+                            timer.get_interrupt(Interrupt::$flag),
+                            expected,
+                            "{} {} {}: {}",
+                            stringify!($channel),
+                            capture_edge,
+                            capture_event,
+                            level
+                        );
+                        if expected && capture_event == CaptureEvent::EveryEdge {
+                            let captured = timer.channels.$channel.capture().wrapping_sub(before);
+                            assert!(captured <= elapsed, "{} of {}", captured, elapsed);
+                        }
+                    }
+                }
+
+                drop(timer);
+                assert_eq!(line.mode(), 0);
+                check_released(peri!($p, $pin).reborrow());
+            })+
+        };
+    }
+
+    #[test]
+    #[timeout(5)]
+    fn capture_pin(mut p: Peripherals) {
+        check_capture!(p, TIMER_3CH: ch0 Cc0 TIMER_3CH_CC0, ch1 Cc1 TIMER_3CH_CC1);
+        check_capture!(p, TIMER_4CH: ch2 Cc2 TIMER_4CH_CC2, ch3 Cc3 TIMER_4CH_CC3);
     }
 
     /// Both outputs of LETIMER0 have the same duty cycle, which stays the same if the frequency changes
@@ -460,5 +541,44 @@ mod tests {
         assert_eq!(timer.enabled_interrupts(), Interrupts::new(Interrupt::Rep1));
         timer.disable_interrupt(Interrupt::Rep1);
         assert_eq!(timer.enabled_interrupts(), Interrupts::default());
+    }
+
+    /// Each repeat mode stops LETIMER0 after another number of periods, given 2 (`REP0`) and 8 (`REP1`)
+    #[cfg(not(feature = "efemb"))]
+    #[test]
+    #[timeout(5)]
+    fn letimer_repeat_modes(mut p: Peripherals) {
+        use efm32_s1_hal::{
+            cmu::LfClockSource,
+            timer_le::{self, LeTimer, RepeatMode},
+        };
+
+        let clocks = Cmu::new(p.Cmu).with_lfa_clk(LfClockSource::LfRco).freeze();
+        let ms = clocks.hf_core_clk() / 1_000;
+        // Whether the timer is still running after 1, 5, 9 and 20 periods
+        for (repeat_mode, running) in [
+            (RepeatMode::Free, [true, true, true, true]),
+            (RepeatMode::OneShot, [true, false, false, false]),
+            (RepeatMode::Buffered, [true, true, true, false]),
+            (RepeatMode::Double, [true, true, false, false]),
+        ] {
+            let config = timer_le::Config {
+                repeat_mode,
+                comp0_top: true,
+                comp0: 32,
+                count: 32,
+                rep0: 2,
+                rep1: 8,
+                ..Default::default()
+            };
+            let mut timer = LeTimer::new(p.LeTimer0.reborrow(), Irqs, &config);
+            timer.start();
+            let start = DWT::cycle_count();
+            let measured = [1, 5, 9, 20].map(|periods| {
+                while DWT::cycle_count().wrapping_sub(start) < periods * ms {}
+                timer.is_running()
+            });
+            assert_eq!(measured, running, "{}", repeat_mode);
+        }
     }
 }

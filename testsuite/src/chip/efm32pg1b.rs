@@ -45,6 +45,8 @@ pub const SPI0_REGS: pac::usart::Usart = pac::USART0;
 pub type Spi1 = peripherals::Usart1;
 /// Registers of `peri!(p, SPI1)`
 pub const SPI1_REGS: pac::usart::Usart = pac::USART1;
+/// Registers of `peri!(p, TIMER_3CH)`
+pub const TIMER_3CH_REGS: pac::timer::Timer = pac::TIMER0;
 
 /// Frequency of the internal high frequency oscillator after reset
 pub const HFRCO: u32 = 19_000_000;

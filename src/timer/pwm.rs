@@ -10,11 +10,12 @@
 //! pwm.counter.set_frequency(2_000)?;
 //! ```
 
-use super::{CcCtrlMode, SealedChannels, TimerInstance, TimerPin, channels, div_round, scale_duty};
 pub use super::{FrequencyError, Prescaler};
+use super::{SealedChannels, TimerInstance, TimerPin, channels, div_round, scale_duty};
 use crate::{
     cmu::Clocks,
     gpio::{Drive, Flex},
+    pac::timer::vals::{CcCtrlMode, CcLoc},
 };
 use core::convert::Infallible;
 use embassy_hal_internal::Peri;
@@ -145,7 +146,7 @@ impl<'d, T: TimerInstance> Counter<'d, T> {
                 p.top().write(|w| w.set_top(ticks - 1));
             }
             p.topb().write(|w| w.set_topb(ticks - 1));
-            p.ctrl().modify(|w| w.set_presc(prescaler.presc()));
+            p.ctrl().modify(|w| w.set_presc(prescaler.to_pac()));
         });
     }
 }
@@ -216,7 +217,7 @@ impl<'d, T: TimerInstance, const CN: u8> Channel<'d, T, CN> {
     pub fn into_output(self, pin: Peri<'d, impl TimerPin<T, CN>>) -> Output<'d, T> {
         let p = self.peri.regs();
         let channel = CN as usize;
-        let loc = pin.loc();
+        let loc = CcLoc::from_bits(pin.loc());
 
         critical_section::with(|_| {
             // Writing the compare value also discards the one in the buffer, so the buffer comes last
