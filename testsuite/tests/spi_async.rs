@@ -25,7 +25,7 @@ mod tests {
         dma::{descriptor::Descriptor, Dma},
         pac,
         peripherals::Usart0,
-        usart::spi::{dma::Spi, Config, SpiParts},
+        usart::spi::{dma::Spi, Config, SpiError, SpiParts},
     };
     use embedded_hal::spi::MODE_2;
 
@@ -36,7 +36,7 @@ mod tests {
     ///
     /// The stack gets what's left. These tests use about 3.4 KB of it, and an overflow isn't always noticed: it first
     /// overwrites the `defmt` log buffer.
-    const MAX_RAM_TRANSFERS: usize = 12;
+    const MAX_RAM_TRANSFERS: usize = 11;
     /// This value may need to get adjusted as we add more tests, since it occupies the vast majority of Flash
     const MAX_ROM_TRANSFERS: usize = 80;
     /// Huge ROM (Flash) array
@@ -681,6 +681,19 @@ mod tests {
                 assert_eq!(*byte, expected, "length {}, index {}", len, i);
             }
         }
+    }
+
+    /// An error of the RX channel is reported as an RX error
+    #[test]
+    #[timeout(5)]
+    async fn rx_error((mut spi, _): (Spi<'static, Usart0>, Crc<u32>)) {
+        // There is no memory at this address, so the RX channel fails with a bus error, while the TX channel sends all of
+        // its bytes.
+        // SAFETY: the CPU never accesses the slice, and the DMA can't change anything there
+        let read = unsafe { core::slice::from_raw_parts_mut(0x3000_0000 as *mut u8, 16) };
+
+        let res = spi.transfer_async(read, &SRC_BUF[..16]).await;
+        assert!(matches!(res, Err(SpiError::Rx)), "got {:?}", res);
     }
 }
 

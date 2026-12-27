@@ -182,7 +182,7 @@ impl<'d, T: UsartInstance> Spi<'d, T> {
             let (tx_desc, rx_desc) =
                 self.build_descriptors(unit, write_addr, write_units, read_addr, read_units)?;
 
-            let (tx_res, rx_res) = embassy_futures::join::join(
+            let (rx_res, tx_res) = embassy_futures::join::join(
                 self.rx
                     .transfer_async(&rx_desc, false, RxParam { _read: read }),
                 self.tx
@@ -190,15 +190,7 @@ impl<'d, T: UsartInstance> Spi<'d, T> {
             )
             .await;
 
-            if tx_res.is_ok() && rx_res.is_ok() {
-                Ok(())
-            } else if tx_res.is_err() && rx_res.is_err() {
-                Err(SpiError::TxRx)
-            } else if tx_res.is_err() {
-                Err(SpiError::Tx)
-            } else {
-                Err(SpiError::Rx)
-            }
+            transfer_result(tx_res, rx_res)
         } else {
             // Zero-sized transfers return OK() immediately without starting DMA
             Ok(())
@@ -226,22 +218,14 @@ impl<'d, T: UsartInstance> Spi<'d, T> {
         if write_units.max(read_units) > 0 {
             let (tx_desc, rx_desc) = self.build_descriptors(unit, addr, bytes, addr, bytes)?;
 
-            let (tx_res, rx_res) = embassy_futures::join::join(
+            let (rx_res, tx_res) = embassy_futures::join::join(
                 self.rx
                     .transfer_async(&rx_desc, false, RxParam { _read: words }),
                 self.tx.transfer_async(&tx_desc, true, NoParams {}),
             )
             .await;
 
-            if tx_res.is_ok() && rx_res.is_ok() {
-                Ok(())
-            } else if tx_res.is_err() && rx_res.is_err() {
-                Err(SpiError::TxRx)
-            } else if tx_res.is_err() {
-                Err(SpiError::Tx)
-            } else {
-                Err(SpiError::Rx)
-            }
+            transfer_result(tx_res, rx_res)
         } else {
             // Zero-sized transfers return OK() immediately without starting DMA
             Ok(())
@@ -444,6 +428,16 @@ impl<'d, T: UsartInstance> embedded_hal_async::spi::SpiBus for Spi<'d, T> {
     }
 }
 
+/// Result of an SPI transfer, from the results of its TX and RX channels
+fn transfer_result(tx: DmaResult, rx: DmaResult) -> Result<(), SpiError> {
+    match (tx, rx) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(_), Ok(())) => Err(SpiError::Tx),
+        (Ok(()), Err(_)) => Err(SpiError::Rx),
+        (Err(_), Err(_)) => Err(SpiError::TxRx),
+    }
+}
+
 /// Spi transfer token
 ///
 /// Ensures that the Spi driver and the transfer buffers cannot be used while the transfer is still active.
@@ -481,17 +475,7 @@ impl<'stl, TXP: TransferParams<'stl>, RXP: TransferParams<'stl>> SpiTransfer<'st
         if let (Some(tx_res), Some(rx_res)) = (self.tx_res, self.rx_res) {
             self.cancel();
 
-            let res = if tx_res.is_ok() && rx_res.is_ok() {
-                Ok(())
-            } else if tx_res.is_err() && rx_res.is_err() {
-                Err(SpiError::TxRx)
-            } else if tx_res.is_err() {
-                Err(SpiError::Tx)
-            } else {
-                Err(SpiError::Rx)
-            };
-
-            Some(res)
+            Some(transfer_result(tx_res, rx_res))
         } else {
             None
         }
