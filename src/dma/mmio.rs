@@ -64,8 +64,9 @@ pub(crate) fn reqdis_clear(id: ChannelId) {
     dma().reqdis().sc_clear(1 << id as u8);
 }
 
+/// Clear the requests which the channel has registered
 pub(crate) fn reqclear_set(id: ChannelId) {
-    dma().reqclear().sc_set(1 << id as u8);
+    dma().reqclear().write(|w| w.set_reqclear(1 << id as u8));
 }
 
 pub(crate) fn ch_busy(id: ChannelId) -> bool {

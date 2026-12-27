@@ -524,6 +524,9 @@ impl Channel {
         self.clear_interrupt_flags();
         self.set_enabled(false);
         self.set_done(false);
+        // A disabled channel keeps a request which it has already registered (RM 7.6.12). The next transfer would start with
+        // it, and read a byte which isn't there.
+        mmio::reqclear_set(self.id);
     }
 }
 
