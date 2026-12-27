@@ -7,8 +7,10 @@ fn main() {
     // Put the `memory.x` of the chip in the output directory and add it to the linker search path.
     let memory_x = if env::var_os("CARGO_FEATURE_EFM32PG1B").is_some() {
         include_bytes!("memory/efm32pg1b.x").as_slice()
+    } else if env::var_os("CARGO_FEATURE_EFM32GG11").is_some() {
+        include_bytes!("memory/efm32gg11.x").as_slice()
     } else {
-        panic!("Select the chip (`efm32pg1b`) or the board (`slstk3401a`) with a Cargo feature");
+        panic!("Select the chip (such as `efm32pg1b`) or the board (such as `slstk3401a`) with a Cargo feature");
     };
     let out = &PathBuf::from(env::var_os("OUT_DIR").unwrap());
     File::create(out.join("memory.x"))

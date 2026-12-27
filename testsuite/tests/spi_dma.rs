@@ -13,14 +13,17 @@ mod tests {
     use defmt::{assert, unwrap};
     use efm32_s1_hal::{
         dma::Dma,
-        usart::spi::{dma::Spi, Error, Parts},
+        usart::{
+            spi::{dma::Spi, Error, Parts},
+            Instance,
+        },
         Peripherals,
     };
     use embedded_hal::spi::SpiBus;
     use testsuite::{
         buf::Buf,
         chip::{self, Spi0, Spi1},
-        peri,
+        for_each_usart, peri,
         pin::{check_released, is_high},
         spi::{self, BLOCK, PATTERN},
     };
@@ -121,6 +124,22 @@ mod tests {
         // Longer than the rest of the transfer
         cortex_m::asm::delay(32 * LEN as u32 * 2);
         assert!(buf == start, "the buffer changed after the drop");
+    }
+
+    /// Each USART has its own registers, clock and DMA requests
+    #[test]
+    #[timeout(5)]
+    fn all_usarts(spis: Spis) {
+        fn check<T: Instance>(parts: Parts<'static, T>) {
+            // SAFETY: the previous driver, which used the DMA, is dropped
+            let dma = Dma::init(unsafe { Peripherals::steal() }.Ldma, Irqs);
+            spi::check_write_read(&mut Spi::new(parts, &spi::config(), dma.ch1, dma.ch0));
+        }
+
+        drop(spis);
+        // SAFETY: the drivers which used the peripherals are dropped
+        let p = unsafe { Peripherals::steal() };
+        for_each_usart!(p, check);
     }
 
     #[test]

@@ -189,13 +189,16 @@ cargo doc --features efm32pg1b,defmt,qfn48,use_debug_pins_as_gpio,efemb-timdrv-l
 cargo test-pg1                                             # all the blocking tests, on the SLSTK3401A kit
 cargo test-pg1 --features efemb                            # adds the async tests
 cargo test-pg1 --test gpio -- exti_edges                   # a single test
+cargo test-gg11                                            # same options, on the SLSTK3701A kit
 cargo test -p testsuite --features efm32pg1b               # only the chip tests, on any EFM32PG1B board
 cargo test -p testsuite --features efm32pg1b,efemb         # same, with the async tests
 ```
 
-`cargo test-pg1` is an alias for `cargo test -p testsuite --features slstk3401a`. The `PROBE_RS_CHIP` environment
-variable selects the chip to flash (default: `EFM32PG1B200F256IM48`), and `PROBE_RS_PROBE` the debug probe, if there is
-more than one.
+`cargo test-pg1` is an alias for `cargo test -p testsuite --features slstk3401a`. These environment variables replace the
+settings of `.cargo/config.toml`: `PROBE_RS_CHIP` is the chip to flash (default: `EFM32PG1B200F256IM48`), and `PROBE_RS_SPEED`
+the speed of the debug probe in kHz (default: 10000). Set `PROBE_RS_PROBE` to select the debug probe, if there is more than
+one. To run only the chip tests on an EFM32GG11B board, set at least `PROBE_RS_CHIP`, for example to `EFM32GG11B820F2048GL192`,
+and use the feature `efm32gg11`.
 
 A plain `cargo test` in the root doesn't work, since the HAL crate has no host tests. Without a board, add `--no-run` to
 check that the tests build. Run the full tests with and without `efemb`: some tests only exist without it. After a change
@@ -257,8 +260,8 @@ which needs it.
   the internal oscillator. They name the peripherals and pins with `peri!(p, SPI0_CLK)`, so that they can run on other
   chips. **Board tests** need the hardware of a development kit, such as a crystal or a sensor. Write a chip test if you
   can.
-- Features select the tests: one per chip (`efm32pg1b`), one per board (`slstk3401a`, which selects its chip), and `efemb`
-  for the async ones.
+- Features select the tests: one per chip (`efm32pg1b`, `efm32gg11`), one per board (`slstk3401a`, `slstk3701a`, which select
+  their chip), and `efemb` for the async ones.
 - A new chip needs a file in `src/chip/` and in `memory/` of the testsuite, and a new board one in `src/board/`, each with
   its feature.
 - Tests must run **unattended**: no buttons, no jumpers, no expected output for somebody to read. Use loopback modes,
@@ -269,4 +272,5 @@ which needs it.
 - Keep large buffers out of the futures of async tests, which would overflow the RAM.
 - A bug fix comes with a test which fails without it.
 - Each test runs after a reset, and gets the peripherals from the `#[init]` function.
-- On the EFM32PG1B, `PD10` and `PD11` must be left unconnected, and the SPI tests drive `PC6`, `PC8` and `PD9`.
+- On the EFM32PG1B, `PD10` and `PD11` must be left unconnected, and the SPI tests drive `PC6`, `PC8` and `PD9`. The pins of
+  the EFM32GG11B are in `testsuite/src/chip/efm32gg11.rs`.

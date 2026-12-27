@@ -40,15 +40,23 @@ mod tests {
         let line = PinId::of(&peri!(p, PIN_EVEN));
         let exti = ExtiInput::new(peri!(p, PIN_EVEN), peri!(p, EXTI_EVEN), Pull::Down, Irqs);
         settle();
-        // One channel from each half, since those are different sources for the channels which use them
+        // The channels are in groups of 8, which are different sources for the channels which use them
         let mut channels = Prs::new(p.Prs).split();
         channels.ch2.set_source(ChSource::Gpio(exti.id()));
         channels.ch9.set_source(ChSource::Prs(channels.ch2.id()));
-        channels.ch4.set_source(ChSource::Prs(channels.ch9.id()));
+        peri!(channels, PRS_LAST).set_source(ChSource::Prs(channels.ch9.id()));
+        channels
+            .ch4
+            .set_source(ChSource::Prs(peri!(channels, PRS_LAST).id()));
 
         let mut timer = Timer::new(peri!(p, TIMER_3CH), Irqs, &timer::Config::default());
         timer.start();
-        let inputs = [channels.ch2.id(), channels.ch9.id(), channels.ch4.id()];
+        let inputs = [
+            channels.ch2.id(),
+            channels.ch9.id(),
+            peri!(channels, PRS_LAST).id(),
+            channels.ch4.id(),
+        ];
         for (edge, rising, falling) in [
             (prs::Edge::None, true, false),
             (prs::Edge::Rising, true, false),
@@ -94,7 +102,7 @@ mod tests {
         let line = PinId::of(&peri!(p, PIN_EVEN));
         let exti = ExtiInput::new(peri!(p, PIN_EVEN), peri!(p, EXTI_EVEN), Pull::Down, Irqs);
         let mut channels = Prs::new(p.Prs).split();
-        channels.ch10.set_source(ChSource::Gpio(exti.id()));
+        peri!(channels, PRS_LAST).set_source(ChSource::Gpio(exti.id()));
 
         let mut timer = RtTimer::new(p.Rtcc, Irqs, &rtcc::Config::default());
         timer.start();
@@ -112,7 +120,7 @@ mod tests {
                 &rtcc::ChannelConfig {
                     mode: rtcc::ChannelMode::Capture,
                     capture_edge,
-                    capture_prs: channels.ch10.id(),
+                    capture_prs: peri!(channels, PRS_LAST).id(),
                     ..Default::default()
                 },
             );

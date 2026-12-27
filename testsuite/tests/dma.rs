@@ -19,7 +19,7 @@ mod tests {
     };
     use testsuite::{
         buf::{Buf, Pattern},
-        chip,
+        chip, peri,
     };
 
     /// Largest number of units (bytes, half-words or words) moved by one descriptor
@@ -177,18 +177,18 @@ mod tests {
         }
     }
 
-    /// Two channels at the same time
+    /// The first and the last channel at the same time
     #[test]
     #[timeout(5)]
     fn parallel(mut dma: Dma) {
         const LEN: usize = 2 * BLOCK + 1;
         let mut buf = Buf::<{ 2 * LEN }>::new();
 
-        let (dst0, dst4) = buf.clear().split_at_mut(LEN);
+        let (dst0, dst1) = buf.clear().split_at_mut(LEN);
         let transfer0 = unwrap!(dma.ch0.memory_transfer(&PATTERN[..LEN], dst0));
-        let transfer4 = unwrap!(dma.ch4.memory_transfer(&PATTERN[1..][..LEN], dst4));
+        let transfer1 = unwrap!(peri!(dma, DMA_LAST).memory_transfer(&PATTERN[1..][..LEN], dst1));
         unwrap!(wait(transfer0));
-        unwrap!(wait(transfer4));
+        unwrap!(wait(transfer1));
         buf.check("parallel", 0..2 * LEN, |i| match i.checked_sub(LEN) {
             None => PATTERN[i],
             Some(i) => PATTERN[1 + i],

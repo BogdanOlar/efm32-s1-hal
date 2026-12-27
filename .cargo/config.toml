@@ -2,11 +2,10 @@
 target = "thumbv7em-none-eabihf"
 
 [target.thumbv7em-none-eabihf]
-# The chip comes from `PROBE_RS_CHIP`. With more than one board connected, set `PROBE_RS_PROBE` as well.
+# The chip and the speed come from the variables below. With more than one board connected, set `PROBE_RS_PROBE` as well.
 runner = [
   "probe-rs",
   "run",
-  "--speed", "10000",
   "--log-format",
   "{{t}%italic%dimmed} {L:severity:italic} {s}\n{╰╴{m} @ {ff}:{l}%italic%dimmed}"
 ]
@@ -14,7 +13,15 @@ runner = [
 [env]
 DEFMT_LOG="trace"
 PROBE_RS_CHIP="EFM32PG1B200F256IM48"
+# In kHz
+PROBE_RS_SPEED="10000"
 
 [alias]
 # On-device tests for the SLSTK3401A kit (EFM32PG1B). Add `--features efemb` for the async tests.
 test-pg1 = ["test", "-p", "testsuite", "--features", "slstk3401a"]
+# Same for the SLSTK3701A kit (EFM32GG11B), whose debug probe is slower
+test-gg11 = [
+  "test", "-p", "testsuite", "--features", "slstk3701a",
+  "--config", "env.PROBE_RS_CHIP='EFM32GG11B820F2048GL192'",
+  "--config", "env.PROBE_RS_SPEED='2500'",
+]

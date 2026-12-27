@@ -17,10 +17,12 @@ pub mod spi;
 pub mod time;
 
 #[cfg_attr(feature = "efm32pg1b", path = "chip/efm32pg1b.rs")]
+#[cfg_attr(feature = "efm32gg11", path = "chip/efm32gg11.rs")]
 pub mod chip;
 
 #[cfg(feature = "_board")]
 #[cfg_attr(feature = "slstk3401a", path = "board/slstk3401a.rs")]
+#[cfg_attr(feature = "slstk3701a", path = "board/slstk3701a.rs")]
 pub mod board;
 
 // The time is 0 until `efm32_s1_hal::init()` starts the embassy time driver

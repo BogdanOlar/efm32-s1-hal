@@ -17,11 +17,12 @@ mod tests {
         timer::{
             delay::Delay,
             pwm::{Prescaler, Pwm, Ticks},
+            Instance,
         },
-        Peripherals,
+        Peri, Peripherals,
     };
     use embedded_hal::delay::DelayNs;
-    use testsuite::chip::HFRCO;
+    use testsuite::{chip::HFRCO, for_each_timer};
 
     #[init]
     fn init() -> Peripherals {
@@ -92,23 +93,24 @@ mod tests {
     /// Delays are never shorter than requested, and longer only by a few timer ticks and the driver's overhead
     ///
     /// They are measured in core clock cycles, which come from the same oscillator as the timer's clock.
-    #[test]
-    #[timeout(20)]
-    fn timer_delay(mut p: Peripherals) {
+    fn check_delay<T: Instance>(mut timer: Peri<'_, T>) {
         /// Core clock cycles
         const OVERHEAD: u32 = 400;
 
+        // SAFETY: nothing else uses the `Cmu` during this test
+        let cmu = unsafe { Peripherals::steal() }.Cmu;
+
         for divider in [1, 2, 5, 64, 512] {
             // SAFETY: only one `Cmu` exists at a time
-            let clocks = Cmu::new(unsafe { p.Cmu.clone_unchecked() })
+            let clocks = Cmu::new(unsafe { cmu.clone_unchecked() })
                 .with_hf_per_clk(unwrap!(HfPerClockPrescaler::try_from_divider(divider).ok()))
                 .freeze();
             let divider = u32::from(divider);
             let cycles_per_us = clocks.hf_core_clk() / 1_000_000;
 
             // The configuration of the previous driver doesn't matter
-            Pwm::new(p.Timer0.reborrow(), &clocks, Prescaler::Div8, Ticks::MIN);
-            let mut delay = Delay::new(p.Timer0.reborrow(), &clocks);
+            Pwm::new(timer.reborrow(), &clocks, Prescaler::Div8, Ticks::MIN);
+            let mut delay = Delay::new(timer.reborrow(), &clocks);
 
             // Start the short delays at different moments of a timer tick
             for (us, phases) in [(1, 8), (20, 8), (1_000, 8), (10_000, 1), (100_000, 1)] {
@@ -138,5 +140,12 @@ mod tests {
             delay.delay_ns(0);
             assert!(DWT::cycle_count().wrapping_sub(start) < OVERHEAD);
         }
+    }
+
+    /// Each timer has its own registers and clock
+    #[test]
+    #[timeout(20)]
+    fn timer_delay(p: Peripherals) {
+        for_each_timer!(p, check_delay);
     }
 }

@@ -38,6 +38,28 @@ macro_rules! peri {
     ($p:ident, TIMER_4CH_CC3) => { $p.PD11 };
     ($p:ident, LETIMER_OUT0) => { $p.PD10 };
     ($p:ident, LETIMER_OUT1) => { $p.PD11 };
+    // The last channels
+    ($p:ident, DMA_LAST) => { $p.ch7 };
+    ($p:ident, PRS_LAST) => { $p.ch11 };
+}
+
+/// Call `$check` with the parts of an SPI for each USART
+#[macro_export]
+macro_rules! for_each_usart {
+    ($p:ident, $check:ident) => {{
+        use efm32_s1_hal::usart::spi::Parts;
+        $check(Parts::new($p.Usart0, $p.PC8, $p.PC6, $p.PC7));
+        $check(Parts::new($p.Usart1, $p.PD9, $p.PD10, $p.PD11));
+    }};
+}
+
+/// Call `$check` with each timer
+#[macro_export]
+macro_rules! for_each_timer {
+    ($p:ident, $check:ident) => {{
+        $check($p.Timer0);
+        $check($p.Timer1);
+    }};
 }
 
 /// Type of `peri!(p, SPI0)`
