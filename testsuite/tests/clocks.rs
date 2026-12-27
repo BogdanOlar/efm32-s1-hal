@@ -5,13 +5,8 @@
 #![no_std]
 #![no_main]
 
-efm32_s1_hal::bind_interrupts!(struct Irqs {
-    TIMER0 => efm32_s1_hal::timer::InterruptHandler<efm32_s1_hal::peripherals::Timer0>;
-});
-
 #[embedded_test::tests]
 mod tests {
-    use crate::Irqs;
     use cortex_m::{asm, peripheral::DWT};
     use defmt::{assert, assert_eq, unwrap};
     use efm32_s1_hal::{
@@ -19,8 +14,7 @@ mod tests {
             ClockConfig, Cmu, DbgClockSource, HfClockPrescaler, HfClockSource, HfPerClockPrescaler,
             LfBClockSource, LfClockSource,
         },
-        pac::timer::vals::CtrlMode,
-        timer::{Config, Presc, Timer},
+        timer::{delay::Delay, pwm::Pwm},
         Peripherals,
     };
     use embedded_hal::delay::DelayNs;
@@ -101,64 +95,45 @@ mod tests {
         /// Core clock cycles
         const OVERHEAD: u32 = 400;
 
-        let clocks = Cmu::new(p.Cmu).freeze();
-        let cycles_per_us = clocks.hf_core_clk() / 1_000_000;
-        for (presc, divider) in [
-            (Presc::Div1, 1),
-            (Presc::Div2, 2),
-            (Presc::Div64, 64),
-            (Presc::Div1024, 1024),
-        ] {
-            for (mode, top) in [
-                (CtrlMode::Up, u16::MAX),
-                (CtrlMode::Up, 999),
-                (CtrlMode::Down, u16::MAX),
-                (CtrlMode::Down, 999),
-            ] {
-                let mut timer = Timer::new(
-                    p.Timer0.reborrow(),
-                    Irqs,
-                    &Config {
-                        mode,
-                        presc,
-                        top,
-                        ..Default::default()
-                    },
-                );
-                timer.start();
-                let mut delay = timer.channels.ch0.into_delay(&clocks);
+        for divider in [1, 2, 5, 64, 512] {
+            // SAFETY: only one `Cmu` exists at a time
+            let clocks = Cmu::new(unsafe { p.Cmu.clone_unchecked() })
+                .with_hf_per_clk(unwrap!(HfPerClockPrescaler::try_from_divider(divider).ok()))
+                .freeze();
+            let divider = u32::from(divider);
+            let cycles_per_us = clocks.hf_core_clk() / 1_000_000;
 
-                // Start the short delays at different moments of a timer tick
-                for (us, phases) in [(1, 8), (20, 8), (1_000, 8), (10_000, 1), (100_000, 1)] {
-                    for phase in 0..phases {
-                        asm::delay(divider * phase / phases);
-                        let start = DWT::cycle_count();
-                        delay.delay_us(us);
-                        let cycles = DWT::cycle_count().wrapping_sub(start);
+            // The configuration of the previous driver doesn't matter
+            unwrap!(Pwm::new(p.Timer0.reborrow(), &clocks, 100));
+            let mut delay = Delay::new(p.Timer0.reborrow(), &clocks);
 
-                        let min = us * cycles_per_us;
-                        let max = min + 2 * divider + OVERHEAD;
-                        assert!(
-                            (min..=max).contains(&cycles),
-                            "{} us, prescaler {}, top {}: {} cycles, not in {}..={}",
-                            us,
-                            divider,
-                            top,
-                            cycles,
-                            min,
-                            max
-                        );
-                    }
+            // Start the short delays at different moments of a timer tick
+            for (us, phases) in [(1, 8), (20, 8), (1_000, 8), (10_000, 1), (100_000, 1)] {
+                for phase in 0..phases {
+                    asm::delay(divider * phase / phases);
+                    let start = DWT::cycle_count();
+                    delay.delay_us(us);
+                    let cycles = DWT::cycle_count().wrapping_sub(start);
+
+                    // Accessing the registers of the timer takes about 10 cycles of its clock
+                    let min = us * cycles_per_us;
+                    let max = min + 12 * divider + OVERHEAD;
+                    assert!(
+                        (min..=max).contains(&cycles),
+                        "{} us, HFPERCLK divider {}: {} cycles, not in {}..={}",
+                        us,
+                        divider,
+                        cycles,
+                        min,
+                        max
+                    );
                 }
             }
-        }
 
-        // No delay at all
-        let mut timer = Timer::new(p.Timer0, Irqs, &Config::default());
-        timer.start();
-        let mut delay = timer.channels.ch0.into_delay(&clocks);
-        let start = DWT::cycle_count();
-        delay.delay_ns(0);
-        assert!(DWT::cycle_count().wrapping_sub(start) < OVERHEAD);
+            // No delay at all
+            let start = DWT::cycle_count();
+            delay.delay_ns(0);
+            assert!(DWT::cycle_count().wrapping_sub(start) < OVERHEAD);
+        }
     }
 }

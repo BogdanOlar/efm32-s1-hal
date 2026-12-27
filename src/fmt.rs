@@ -271,3 +271,15 @@ impl<'a> defmt::Format for Bytes<'a> {
         defmt::write!(fmt, "{:02x}", self.0)
     }
 }
+
+/// `Debug`, and also `defmt::Format` with the `defmt` feature. Implemented by all the types which have them.
+#[cfg(feature = "defmt")]
+pub(crate) trait Format: core::fmt::Debug + defmt::Format {}
+#[cfg(feature = "defmt")]
+impl<T: core::fmt::Debug + defmt::Format> Format for T {}
+
+/// `Debug`, and also `defmt::Format` with the `defmt` feature. Implemented by all the types which have them.
+#[cfg(not(feature = "defmt"))]
+pub(crate) trait Format: core::fmt::Debug {}
+#[cfg(not(feature = "defmt"))]
+impl<T: core::fmt::Debug> Format for T {}

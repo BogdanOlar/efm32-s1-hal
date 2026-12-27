@@ -18,7 +18,7 @@ efm32_s1_hal::bind_interrupts!(struct Irqs {
 #[embedded_test::tests]
 mod tests {
     use crate::Irqs;
-    use defmt::info;
+    use defmt::{info, unwrap};
     use efm32_s1_hal::{
         acmp::{self, Acmp},
         cmu::{Cmu, LfClockSource},
@@ -26,7 +26,7 @@ mod tests {
         gpio::{Gpio, Input, Pull},
         prs::Prs,
         rtcc::{self, RtTimer},
-        timer::{self, Timer},
+        timer::{self, delay::Delay, pwm::Pwm, Timer},
         usart::spi::{dma::Spi, Config, SpiParts},
         Peripherals,
     };
@@ -52,15 +52,19 @@ mod tests {
 
     #[test]
     #[timeout(5)]
-    fn timers(p: Peripherals) {
+    fn timers(mut p: Peripherals) {
         let cmu = Cmu::new(p.Cmu).with_lfe_clk(LfClockSource::LfRco);
         info!("{}", cmu);
         let clocks = cmu.freeze();
 
-        let timer = Timer::new(p.Timer0, Irqs, &timer::Config::default());
-        info!("{}", timer);
-        info!("{}", timer.channels.ch0.into_delay(&clocks));
-        info!("{}", timer.channels.ch1.into_pwm(peri!(p, PIN_EVEN)));
+        info!(
+            "{}",
+            Timer::new(p.Timer0.reborrow(), Irqs, &timer::Config::default())
+        );
+        info!("{}", Delay::new(p.Timer0.reborrow(), &clocks));
+        let pwm = unwrap!(Pwm::new(peri!(p, TIMER_3CH), &clocks, 1_000));
+        info!("{}", pwm);
+        info!("{}", pwm.channels.ch0.into_output(peri!(p, TIMER_3CH_CC0)));
 
         info!("{}", RtTimer::new(p.Rtcc, Irqs, &rtcc::Config::default()));
     }
@@ -68,13 +72,17 @@ mod tests {
     #[cfg(not(feature = "efemb"))]
     #[test]
     #[timeout(5)]
-    fn letimer(p: Peripherals) {
-        use efm32_s1_hal::timer_le::{self, LeTimer};
+    fn letimer(mut p: Peripherals) {
+        use efm32_s1_hal::timer_le::{self, pwm::LePwm, LeTimer};
 
-        let _clocks = Cmu::new(p.Cmu).with_lfa_clk(LfClockSource::LfRco).freeze();
+        let clocks = Cmu::new(p.Cmu).with_lfa_clk(LfClockSource::LfRco).freeze();
         info!(
             "{}",
-            LeTimer::new(p.LeTimer0, Irqs, &timer_le::Config::default())
+            LeTimer::new(p.LeTimer0.reborrow(), Irqs, &timer_le::Config::default())
+        );
+        info!(
+            "{}",
+            unwrap!(LePwm::new(p.LeTimer0, &clocks, 100)).with_out0(peri!(p, LETIMER_OUT0))
         );
     }
 

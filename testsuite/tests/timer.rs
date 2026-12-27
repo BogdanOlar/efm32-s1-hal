@@ -1,4 +1,4 @@
-//! Timer tests: configuration and PWM of all the channels, and PWM of LETIMER0
+//! Timer tests: configuration of the channels, and PWM with all the timers
 //!
 //! The delays are tested in `clocks.rs`.
 
@@ -16,9 +16,14 @@ efm32_s1_hal::bind_interrupts!(struct Irqs {
 #[embedded_test::tests]
 mod tests {
     use crate::Irqs;
+    use cortex_m::{asm, peripheral::DWT};
     use defmt::{assert, assert_eq, unwrap};
     use efm32_s1_hal::{
-        timer::{CcConfig, CcCtrlMode, Config, Interrupt, Timer, TimerInstance},
+        cmu::Cmu,
+        timer::{
+            pwm::{Pwm, PwmCounter},
+            CcConfig, CcCtrlMode, Config, FrequencyError, Interrupt, Timer, TimerInstance,
+        },
         Peripherals,
     };
     use embedded_hal::pwm::SetDutyCycle;
@@ -27,58 +32,72 @@ mod tests {
         pin::{check_released, is_high},
     };
 
-    /// Top value of the timers, for a PWM period of 1000 peripheral clock cycles
-    const TOP: u16 = 999;
+    /// PWM frequency of the tests which don't measure it, in Hz
+    const FREQUENCY: u32 = 20_000;
 
     #[init]
     fn init() -> Peripherals {
+        testsuite::enable_cycle_counter();
         testsuite::init()
     }
 
-    /// The level of the pin follows the duty cycle
-    fn check_pwm(name: &str, mut pwm: impl SetDutyCycle, is_high: impl Fn() -> bool) {
-        const SAMPLES: u32 = 20_000;
+    /// The levels of the pins follow the duty cycle. They are sampled during at least 40 periods.
+    fn check_pwm<const N: usize>(
+        name: &str,
+        pwm: &mut impl SetDutyCycle,
+        is_high: [&dyn Fn() -> bool; N],
+        period_cycles: u32,
+    ) {
+        const SAMPLES: u32 = 4_000;
 
         let max = pwm.max_duty_cycle();
-        assert_eq!(max, TOP + 1);
-        for duty in [0, max / 4, max / 2, max] {
+        for duty in [0, max / 4, max / 2, max - max / 4, max] {
             unwrap!(pwm.set_duty_cycle(duty).ok());
             // The new duty cycle starts with the next period
-            cortex_m::asm::delay(4 * TOP as u32);
+            asm::delay(3 * period_cycles);
 
-            let high = (0..SAMPLES).filter(|_| is_high()).count() as u32;
-            let expected = SAMPLES * duty as u32 / max as u32;
+            let mut high = [0; N];
+            for _ in 0..SAMPLES {
+                asm::delay(period_cycles / 97);
+                for (high, is_high) in high.iter_mut().zip(is_high) {
+                    *high += u32::from(is_high());
+                }
+            }
+
+            let expected = SAMPLES * u32::from(duty) / u32::from(max);
             // Constant levels are exact
-            let tolerance = match duty {
-                0 => 0,
-                _ if duty == max => 0,
-                _ => SAMPLES / 50,
+            let tolerance = if duty == 0 || duty == max {
+                0
+            } else {
+                SAMPLES / 40
             };
-            assert!(
-                high.abs_diff(expected) <= tolerance,
-                "{}, duty {}/{}: high in {} of {} samples",
-                name,
-                duty,
-                max,
-                high,
-                SAMPLES
-            );
+            for (n, high) in high.into_iter().enumerate() {
+                assert!(
+                    high.abs_diff(expected) <= tolerance,
+                    "{} pin {}, duty {}/{}: high in {} of {} samples",
+                    name,
+                    n,
+                    duty,
+                    max,
+                    high,
+                    SAMPLES
+                );
+            }
         }
     }
 
     /// Check the PWM of the given channels, each on its own pin, which is released at the end
     macro_rules! check_channels {
         ($p:ident, $timer:ident: $($channel:ident $pin:ident),+) => {
-            let config = Config {
-                top: TOP,
-                ..Default::default()
-            };
+            let clocks = Cmu::new($p.Cmu).freeze();
+            let period = clocks.hf_core_clk() / FREQUENCY;
             $({
-                let mut timer = Timer::new(peri!($p, $timer).reborrow(), Irqs, &config);
-                timer.start();
+                let pwm = unwrap!(Pwm::new(peri!($p, $timer).reborrow(), &clocks, FREQUENCY));
                 let pin = peri!($p, $pin).reborrow();
                 let is_high = is_high(&pin);
-                check_pwm(stringify!($pin), timer.channels.$channel.into_pwm(pin), is_high);
+                let mut output = pwm.channels.$channel.into_output(pin);
+                check_pwm(stringify!($pin), &mut output, [&is_high], period);
+                drop(output);
                 check_released(peri!($p, $pin).reborrow());
             })+
         };
@@ -97,32 +116,144 @@ mod tests {
             ch3 TIMER_4CH_CC3);
     }
 
-    /// Dropping the PWM of a channel doesn't stop the one of another channel
+    /// Dropping an output doesn't change the other ones, and dropping the last one stops the timer
     #[test]
     #[timeout(5)]
-    fn pwm_drop_one(mut p: Peripherals) {
-        let config = Config {
-            top: TOP,
-            ..Default::default()
-        };
-        let mut timer = Timer::new(peri!(p, TIMER_3CH), Irqs, &config);
-        timer.start();
+    fn pwm_drop(mut p: Peripherals) {
+        fn is_running<T: TimerInstance>(_counter: &PwmCounter<T>) -> bool {
+            T::REGS.status().read().running()
+        }
+
+        let clocks = Cmu::new(p.Cmu).freeze();
+        let period = clocks.hf_core_clk() / FREQUENCY;
+        let pwm = unwrap!(Pwm::new(peri!(p, TIMER_3CH), &clocks, FREQUENCY));
         let is_high = is_high(&peri!(p, TIMER_3CH_CC1));
-        let mut pwm0 = timer
-            .channels
-            .ch0
-            .into_pwm(peri!(p, TIMER_3CH_CC0).reborrow());
-        let pwm1 = timer.channels.ch1.into_pwm(peri!(p, TIMER_3CH_CC1));
-        unwrap!(pwm0.set_duty_cycle_fully_on().ok());
-        drop(pwm0);
-        check_pwm("TIMER_3CH_CC1", pwm1, is_high);
-        check_released(peri!(p, TIMER_3CH_CC0));
+        assert!(!is_running(&pwm.counter));
+
+        // SAFETY: only used after the output on this pin is dropped
+        let first_pin = unsafe { peri!(p, TIMER_3CH_CC0).clone_unchecked() };
+
+        // The outputs have the same type, whatever their channel
+        let [mut first, mut second] = [
+            pwm.channels.ch0.into_output(peri!(p, TIMER_3CH_CC0)),
+            pwm.channels
+                .ch1
+                .into_output(peri!(p, TIMER_3CH_CC1).reborrow()),
+        ];
+        assert!(is_running(&pwm.counter));
+
+        unwrap!(first.set_duty_cycle_fully_on().ok());
+        drop(first);
+        assert!(is_running(&pwm.counter));
+        check_pwm("TIMER_3CH_CC1", &mut second, [&is_high], period);
+        check_released(first_pin);
+
+        drop(second);
+        assert!(!is_running(&pwm.counter));
+        check_released(peri!(p, TIMER_3CH_CC1));
     }
+
+    /// Measure the period and the pulse length of a PWM, both in core clock cycles
+    fn measure(is_high: impl Fn() -> bool, periods: u32) -> (u32, u32) {
+        let wait_for = |level| {
+            while is_high() != level {}
+            DWT::cycle_count()
+        };
+
+        // Skip the periods which started before the last change
+        for _ in 0..3 {
+            wait_for(false);
+            wait_for(true);
+        }
+        wait_for(false);
+        let start = wait_for(true);
+        let mut end = start;
+        let mut high = 0;
+        for _ in 0..periods {
+            high += wait_for(false).wrapping_sub(end);
+            end = wait_for(true);
+        }
+        (end.wrapping_sub(start) / periods, high / periods)
+    }
+
+    /// The frequency is the requested one with all kinds of prescalers, and changing it keeps the duty cycles
+    #[test]
+    #[timeout(10)]
+    fn pwm_frequency(p: Peripherals) {
+        /// Uncertainty of the measured times, in core clock cycles
+        const TOLERANCE: u32 = 40;
+
+        let clocks = Cmu::new(p.Cmu).freeze();
+        let clock = clocks.hf_core_clk();
+        let mut pwm = unwrap!(Pwm::new(peri!(p, TIMER_3CH), &clocks, FREQUENCY));
+        let quarter_is_high = is_high(&peri!(p, TIMER_3CH_CC0));
+        let full_is_high = is_high(&peri!(p, TIMER_3CH_CC1));
+        let mut quarter = pwm.channels.ch0.into_output(peri!(p, TIMER_3CH_CC0));
+        let mut full = pwm.channels.ch1.into_output(peri!(p, TIMER_3CH_CC1));
+        unwrap!(quarter.set_duty_cycle_percent(25).ok());
+        unwrap!(full.set_duty_cycle_fully_on().ok());
+
+        for (frequency, periods) in [
+            (FREQUENCY, 100),
+            (1_000, 20),
+            (5, 1),
+            (50_000, 100),
+            (300, 5),
+            (3_000, 20),
+        ] {
+            unwrap!(pwm.counter.set_frequency(frequency));
+            assert!(pwm.counter.frequency().abs_diff(frequency) <= frequency / 500);
+
+            let (period, high) = measure(&quarter_is_high, periods);
+            let expected = clock / frequency;
+            assert!(
+                period.abs_diff(expected) <= expected / 500 + TOLERANCE,
+                "{} Hz: period of {} cycles, not {}",
+                frequency,
+                period,
+                expected
+            );
+            assert!(
+                high.abs_diff(expected / 4) <= expected / 500 + TOLERANCE,
+                "{} Hz: high for {} of {} cycles",
+                frequency,
+                high,
+                expected
+            );
+
+            assert_eq!(quarter.max_duty_cycle(), full.max_duty_cycle());
+            for _ in 0..1_000 {
+                assert!(full_is_high(), "{} Hz: low at 100 %", frequency);
+            }
+        }
+    }
+
+    #[test]
+    #[timeout(5)]
+    fn pwm_frequency_limits(mut p: Peripherals) {
+        let clocks = Cmu::new(p.Cmu).freeze();
+        let clock = clocks.hf_per_clk();
+
+        for frequency in [0, clock / 2 + 1, clock, u32::MAX] {
+            let pwm = Pwm::new(peri!(p, TIMER_3CH).reborrow(), &clocks, frequency);
+            assert_eq!(pwm.err(), Some(FrequencyError), "{} Hz", frequency);
+        }
+
+        // A period of two ticks is the shortest one. An error changes nothing.
+        let mut pwm = unwrap!(Pwm::new(peri!(p, TIMER_3CH), &clocks, clock / 2));
+        assert_eq!(pwm.counter.set_frequency(0), Err(FrequencyError));
+        assert_eq!(pwm.counter.frequency(), clock / 2);
+        unwrap!(pwm.counter.set_frequency(1));
+        assert_eq!(pwm.counter.frequency(), 1);
+    }
+
+    /// Top value of the timers in the tests of their configuration
+    const TOP: u16 = 999;
 
     /// Run the timer for a few periods, and return which channels had a compare match
     fn compare_matches<T: TimerInstance>(mut timer: Timer<'_, T>) -> [bool; 4] {
         timer.start();
-        cortex_m::asm::delay(4 * TOP as u32);
+        asm::delay(4 * u32::from(TOP));
         [
             Interrupt::Cc0,
             Interrupt::Cc1,
@@ -161,46 +292,84 @@ mod tests {
         check_config!(p, TIMER_3CH: ch0 0, ch1 1, ch2 2);
         check_config!(p, TIMER_4CH: ch0 0, ch1 1, ch2 2, ch3 3);
     }
-    /// The PWM of LETIMER0 has a fixed duty cycle of 50 %, and a period of 1000 clock cycles
+
+    /// Both outputs of LETIMER0 have the same duty cycle, which stays the same if the frequency changes
     #[cfg(not(feature = "efemb"))]
     #[test]
-    #[timeout(5)]
+    #[timeout(10)]
     fn letimer_pwm(mut p: Peripherals) {
-        use efm32_s1_hal::{
-            cmu::{Cmu, LfClockSource},
-            timer_le::{self, LeTimer},
-        };
+        use efm32_s1_hal::{cmu::LfClockSource, timer_le::pwm::LePwm};
 
         let clocks = Cmu::new(p.Cmu).with_lfa_clk(LfClockSource::LfRco).freeze();
-        let is_high = is_high(&peri!(p, LETIMER_OUT0));
-        let timer = LeTimer::new(p.LeTimer0, Irqs, &timer_le::Config::default());
-        let pwm = timer.into_ch0_pwm(peri!(p, LETIMER_OUT0).reborrow());
+        let is_high0 = is_high(&peri!(p, LETIMER_OUT0));
+        let is_high1 = is_high(&peri!(p, LETIMER_OUT1));
+        let is_high: [&dyn Fn() -> bool; 2] = [&is_high0, &is_high1];
+        let mut pwm = unwrap!(LePwm::new(p.LeTimer0, &clocks, 500))
+            .with_out0(peri!(p, LETIMER_OUT0).reborrow())
+            .with_out1(peri!(p, LETIMER_OUT1).reborrow());
+        check_pwm("LETIMER", &mut pwm, is_high, clocks.hf_core_clk() / 500);
 
-        // 10 samples per millisecond, during 10 periods
-        const SAMPLES: usize = 3_050;
-        let high = (0..SAMPLES)
-            .filter(|_| {
-                cortex_m::asm::delay(clocks.hf_core_clk() / 10_000);
-                is_high()
-            })
-            .count();
-        assert!(
-            high.abs_diff(SAMPLES / 2) < SAMPLES / 20,
-            "high in {} of {} samples",
-            high,
-            SAMPLES
-        );
+        unwrap!(pwm.set_duty_cycle_percent(25).ok());
+        for (frequency, periods) in [(100, 20), (4, 1), (1_000, 100)] {
+            unwrap!(pwm.set_frequency(frequency));
+            // The period is a whole number of ticks, and the oscillator isn't exact
+            let expected = clocks.hf_core_clk() / pwm.frequency();
+            assert!(pwm.frequency().abs_diff(frequency) <= frequency / 50);
+            for is_high in is_high {
+                let (period, high) = measure(is_high, periods);
+                assert!(
+                    period.abs_diff(expected) <= expected / 20,
+                    "{} Hz: period of {} cycles, not {}",
+                    frequency,
+                    period,
+                    expected
+                );
+                assert!(
+                    high.abs_diff(expected / 4) <= expected / 20,
+                    "{} Hz: high for {} of {} cycles",
+                    frequency,
+                    high,
+                    expected
+                );
+            }
+        }
 
         drop(pwm);
         check_released(peri!(p, LETIMER_OUT0));
+        check_released(peri!(p, LETIMER_OUT1));
     }
+
+    #[cfg(not(feature = "efemb"))]
+    #[test]
+    #[timeout(5)]
+    fn letimer_pwm_frequency_limits(mut p: Peripherals) {
+        use efm32_s1_hal::{cmu::LfClockSource, timer_le::pwm::LePwm};
+
+        // The clock is off
+        let cmu = unsafe { p.Cmu.clone_unchecked() };
+        let pwm = LePwm::new(p.LeTimer0.reborrow(), &Cmu::new(cmu).freeze(), 100);
+        assert_eq!(pwm.err(), Some(FrequencyError));
+
+        let clocks = Cmu::new(p.Cmu).with_lfa_clk(LfClockSource::LfRco).freeze();
+        for frequency in [0, 16_385, 32_768, u32::MAX] {
+            let pwm = LePwm::new(p.LeTimer0.reborrow(), &clocks, frequency);
+            assert_eq!(pwm.err(), Some(FrequencyError), "{} Hz", frequency);
+        }
+
+        let mut pwm = unwrap!(LePwm::new(p.LeTimer0, &clocks, 16_384));
+        assert_eq!(pwm.set_frequency(0), Err(FrequencyError));
+        assert_eq!(pwm.frequency(), 16_384);
+        unwrap!(pwm.set_frequency(1));
+        assert_eq!(pwm.frequency(), 1);
+    }
+
     /// Enabling or disabling an interrupt of LETIMER0 leaves the other ones alone
     #[cfg(not(feature = "efemb"))]
     #[test]
     #[timeout(5)]
     fn letimer_interrupts(p: Peripherals) {
         use efm32_s1_hal::{
-            cmu::{Cmu, LfClockSource},
+            cmu::LfClockSource,
             timer_le::{self, Interrupt, Interrupts, LeTimer},
         };
 

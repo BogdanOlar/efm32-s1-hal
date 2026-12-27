@@ -1,8 +1,17 @@
 //! Timer/Counter
 //!
+//! Each driver takes the whole timer:
+//!
+//! | Driver           | Use                                                                         |
+//! |------------------|-----------------------------------------------------------------------------|
+//! | [`Timer`]        | Counting time or events, with interrupts, and channels for capture/compare  |
+//! | [`pwm::Pwm`]     | PWM outputs, one per channel, which implement `SetDutyCycle`                |
+//! | [`delay::Delay`] | Blocking delays, which implement `DelayNs`                                  |
 
+pub mod delay;
 #[cfg(feature = "_efemb")]
 pub mod efemb;
+pub mod pwm;
 
 pub use crate::pac::timer::vals::{
     CcCtrlCmoa, CcCtrlIcEdge, CcCtrlIcEvCtrl, CcCtrlMode, CcCtrlPrsSel, CcLoc, Clksel, CtrlMode,
@@ -10,18 +19,15 @@ pub use crate::pac::timer::vals::{
 };
 use crate::{
     Sealed, SingleCycleRMW,
-    cmu::Clocks,
-    gpio::{Drive, Flex, Pin},
+    fmt::Format,
+    gpio::Pin,
     interrupt::{self, typelevel::Interrupt as _},
     pac::timer::regs::Ifs,
     peripherals, prs,
 };
-use core::{convert::Infallible, marker::PhantomData};
+use core::marker::PhantomData;
 use embassy_hal_internal::Peri;
-use embedded_hal::{
-    delay::DelayNs,
-    pwm::{ErrorType, SetDutyCycle},
-};
+use pwm::PwmChannel;
 
 /// Timer peripheral ID
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
@@ -48,13 +54,11 @@ pub trait TimerInstance: Sealed + embassy_hal_internal::PeripheralType + 'static
     /// Interrupt of this timer instance
     type Interrupt: interrupt::typelevel::Interrupt;
     /// Capture/Compare channels of this timer instance: [`Channels3`] or [`Channels4`]
-    #[cfg(not(feature = "defmt"))]
     #[allow(private_bounds)]
-    type Channels<'d>: SealedChannels<'d, Self> + core::fmt::Debug;
-    /// Capture/Compare channels of this timer instance: [`Channels3`] or [`Channels4`]
-    #[cfg(feature = "defmt")]
+    type Channels<'d>: SealedChannels<'d, Self> + Format;
+    /// PWM channels of this timer instance: [`PwmChannels3`] or [`PwmChannels4`]
     #[allow(private_bounds)]
-    type Channels<'d>: SealedChannels<'d, Self> + core::fmt::Debug + defmt::Format;
+    type PwmChannels<'d>: SealedChannels<'d, Self> + Format;
 
     /// Returns the chiptool PAC register-block handle for this timer instance.
     fn regs(&self) -> crate::pac::timer::Timer {
@@ -73,6 +77,7 @@ impl TimerInstance for peripherals::Timer0 {
     const ID: TimerId = TimerId::Timer0;
     type Interrupt = interrupt::typelevel::TIMER0;
     type Channels<'d> = Channels3<'d, Self>;
+    type PwmChannels<'d> = PwmChannels3<'d, Self>;
 }
 
 impl Sealed for peripherals::Timer1 {}
@@ -81,7 +86,48 @@ impl TimerInstance for peripherals::Timer1 {
     const ID: TimerId = TimerId::Timer1;
     type Interrupt = interrupt::typelevel::TIMER1;
     type Channels<'d> = Channels4<'d, Self>;
+    type PwmChannels<'d> = PwmChannels4<'d, Self>;
 }
+
+/// Enable the clock of the timer, and stop it, with the reset values in the registers which don't belong to a channel:
+/// it counts all the 16 bits up, without a prescaler
+///
+/// The interrupt is disabled in the NVIC.
+fn reset<T: TimerInstance>(peri: &Peri<'_, T>) {
+    let p = peri.regs();
+
+    T::Interrupt::disable();
+    crate::pac::CMU
+        .hfperclken0()
+        .modify(|w| w.set_timer(peri.id() as usize, true));
+
+    p.cmd().write(|w| w.set_stop(true));
+    p.ien().write_value(Default::default());
+    p.ifc().write_value(Ifs(Interrupts::ALL.into()));
+    p.routepen().write_value(Default::default());
+    p.ctrl().write_value(Default::default());
+    p.cnt().write_value(Default::default());
+    // Its default value in the PAC is 0, unlike its reset value
+    p.top().write(|w| w.set_top(u16::MAX));
+}
+
+/// Rounded division, between the clock of a timer, its frequency and its period. `None` if the `divisor` is 0.
+pub(crate) fn div_round(clock: u32, divisor: u64) -> Option<u64> {
+    (u64::from(clock) + divisor / 2).checked_div(divisor)
+}
+
+/// Compare value with the same duty cycle for another period, both in ticks
+pub(crate) fn scale_duty(duty: u16, old_period: u16, new_period: u16) -> u16 {
+    // The duty cycle is at most 100 %, so that the result fits
+    let duty = u32::from(duty.min(old_period)) * u32::from(new_period);
+    div_round(duty, old_period.into()).unwrap_or(0) as u16
+}
+
+/// The frequency can't be reached: it's 0, more than half the frequency of the timer's clock, or too low for this
+/// clock. If the clock is off, no frequency can be reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct FrequencyError;
 
 /// Timer interrupt handler, to be bound to the timer's interrupt (`TIMER0` or `TIMER1`) with
 /// [`crate::bind_interrupts!`]
@@ -108,7 +154,7 @@ impl<T: TimerInstance> interrupt::typelevel::Handler<T::Interrupt> for Interrupt
     }
 }
 
-/// Timer
+/// Timer, which counts time or events
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Timer<'d, T: TimerInstance> {
@@ -121,30 +167,19 @@ impl<'d, T: TimerInstance> Timer<'d, T> {
     /// New Timer driver
     ///
     /// The timer's interrupt must be bound to [`InterruptHandler`] with [`crate::bind_interrupts!`], and is enabled in
-    /// the NVIC. The Capture/Compare channels are off, until they are configured with [`Channel::set_config`] or converted.
+    /// the NVIC. The Capture/Compare channels are off, until they are configured with [`Channel::set_config`].
     pub fn new(
         peri: Peri<'d, T>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
         config: &Config,
     ) -> Self {
-        let p = peri.regs();
-
-        T::Interrupt::disable();
-
-        // Enable the timer peripheral clock for this instance.
-        crate::pac::CMU
-            .hfperclken0()
-            .modify(|w| w.set_timer(peri.id() as usize, true));
-
-        p.cmd().write(|w| w.set_stop(true));
-
+        reset(&peri);
         let mut instance = Self {
             channels: T::Channels::new(&peri),
             peri,
         };
-        instance.disable_interrupts(Interrupts::ALL);
-        instance.clear_interrupts(Interrupts::ALL);
 
+        let p = instance.peri.regs();
         p.ctrl().write(|w| {
             w.set_mode(config.mode);
             w.set_sync(config.synchronized);
@@ -377,51 +412,6 @@ impl<'d, T: TimerInstance, const CN: u8> Channel<'d, T, CN> {
             }
         }
     }
-
-    /// Convert timer channel to a PWM output on `pin`
-    ///
-    /// The pin is configured as a push-pull output, and disconnected when the [`ChannelPwm`] is dropped.
-    pub fn into_pwm(self, pin: Peri<'d, impl TimerPin<T, CN>>) -> ChannelPwm<'d, T, CN> {
-        let p = self.peri.regs();
-        let loc = pin.loc();
-        let mut pin = Flex::new(pin);
-        pin.set_as_output(Drive::Primary);
-
-        // FIXME: PWM - Set the resolution of the counter to MAX - 1 because if the timer is going to be split into
-        // channels and any of them is used as PWM, we need to allow the PWM channel to set its compare value to TOP + 1
-        // in order to achieve 100% duty cycle
-
-        p.routeloc0()
-            .modify(|w| w.set_cc_loc(CN as usize, loc));
-        p.cc(CN as usize).ctrl().write(|w| {
-            w.set_icedge(CcCtrlIcEdge::Both);
-            w.set_cmoa(CcCtrlCmoa::Toggle);
-            w.set_mode(CcCtrlMode::Pwm)
-        });
-        p.routepen().modify(|w| w.set_cc_pen(CN as usize, true));
-
-        ChannelPwm {
-            peri: self.peri,
-            pin,
-        }
-    }
-
-    /// Convert timer channel to a Delay
-    ///
-    /// The timer must be clocked by the (prescaled) `HFPERCLK` ([`Config::clock`]), and must be running during the
-    /// delays. The channel is turned off, since only the counter is used.
-    pub fn into_delay(self, clocks: &Clocks) -> ChannelDelay<'d, T, CN> {
-        let p = self.peri.regs();
-
-        p.cc(CN as usize)
-            .ctrl()
-            .write(|w| w.set_mode(CcCtrlMode::Off));
-
-        ChannelDelay {
-            peri: self.peri,
-            hf_per_clk: clocks.hf_per_clk(),
-        }
-    }
 }
 
 /// All the Capture/Compare channels of a timer
@@ -430,52 +420,33 @@ trait SealedChannels<'d, T: TimerInstance> {
     fn new(peri: &Peri<'d, T>) -> Self;
 }
 
-/// Capture/Compare channels of a timer which has 3
-#[derive(Debug)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Channels3<'d, T: TimerInstance> {
-    /// Capture/Compare channel 0
-    pub ch0: Channel<'d, T, 0>,
-    /// Capture/Compare channel 1
-    pub ch1: Channel<'d, T, 1>,
-    /// Capture/Compare channel 2
-    pub ch2: Channel<'d, T, 2>,
-}
-
-impl<'d, T: TimerInstance> SealedChannels<'d, T> for Channels3<'d, T> {
-    fn new(peri: &Peri<'d, T>) -> Self {
-        Self {
-            ch0: Channel::new(peri),
-            ch1: Channel::new(peri),
-            ch2: Channel::new(peri),
+/// Define the channels of the timers which have `$count` of them
+macro_rules! channels {
+    ($name:ident, $channel:ident, $count:literal: $($field:ident $cn:literal),+) => {
+        #[doc = concat!("Channels of a timer which has ", $count, " of them")]
+        #[derive(Debug)]
+        #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+        pub struct $name<'d, T: TimerInstance> {
+            $(
+                #[doc = concat!("Channel ", $cn)]
+                pub $field: $channel<'d, T, $cn>,
+            )+
         }
-    }
-}
 
-/// Capture/Compare channels of a timer which has 4
-#[derive(Debug)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Channels4<'d, T: TimerInstance> {
-    /// Capture/Compare channel 0
-    pub ch0: Channel<'d, T, 0>,
-    /// Capture/Compare channel 1
-    pub ch1: Channel<'d, T, 1>,
-    /// Capture/Compare channel 2
-    pub ch2: Channel<'d, T, 2>,
-    /// Capture/Compare channel 3
-    pub ch3: Channel<'d, T, 3>,
-}
-
-impl<'d, T: TimerInstance> SealedChannels<'d, T> for Channels4<'d, T> {
-    fn new(peri: &Peri<'d, T>) -> Self {
-        Self {
-            ch0: Channel::new(peri),
-            ch1: Channel::new(peri),
-            ch2: Channel::new(peri),
-            ch3: Channel::new(peri),
+        impl<'d, T: TimerInstance> SealedChannels<'d, T> for $name<'d, T> {
+            fn new(peri: &Peri<'d, T>) -> Self {
+                Self {
+                    $($field: $channel::new(peri)),+
+                }
+            }
         }
-    }
+    };
 }
+
+channels!(Channels3, Channel, 3: ch0 0, ch1 1, ch2 2);
+channels!(Channels4, Channel, 4: ch0 0, ch1 1, ch2 2, ch3 3);
+channels!(PwmChannels3, PwmChannel, 3: ch0 0, ch1 1, ch2 2);
+channels!(PwmChannels4, PwmChannel, 4: ch0 0, ch1 1, ch2 2, ch3 3);
 
 /// Timer driver config
 ///
@@ -572,103 +543,6 @@ impl Default for CcInputSel {
     fn default() -> Self {
         Self::Pin(CcLoc::Loc0)
     }
-}
-
-/// Specialize the timer channel to be used for delays
-///
-/// Delays are at least as long as requested. They get longer if the counter isn't read at least once per counter period,
-/// i.e. if interrupts take too long, or if the timer has a very small `top` value.
-#[derive(Debug)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct ChannelDelay<'d, T: TimerInstance, const CN: u8> {
-    peri: Peri<'d, T>,
-    /// Frequency of the timer clock before the timer's prescaler, in Hz
-    hf_per_clk: u32,
-}
-
-impl<'d, T: TimerInstance, const CN: u8> DelayNs for ChannelDelay<'d, T, CN> {
-    fn delay_ns(&mut self, ns: u32) {
-        if ns == 0 {
-            return;
-        }
-
-        let p = self.peri.regs();
-        // Read the counter first, so that the calculations below are part of the delay
-        let mut previous = p.cnt().read().cnt() as u32;
-
-        let period = p.top().read().top() as u32 + 1;
-        let ctrl = p.ctrl().read();
-        let mode = ctrl.mode();
-        // The prescaler divides by `2^PRESC`
-        let ns_hz_per_tick = 1_000_000_000_u64 << ctrl.presc().to_bits();
-        let ticks = (ns as u64 * self.hf_per_clk as u64).div_ceil(ns_hz_per_tick);
-        // The current tick has already started, so it doesn't count
-        let mut ticks_left = ticks as u32 + 1;
-
-        // Accumulate the ticks elapsed between reads of the counter, instead of waiting for a compare match, which would
-        // be missed if the counter got past the compare value before it was written
-        loop {
-            let count = p.cnt().read().cnt() as u32;
-            let elapsed = match mode {
-                CtrlMode::Up if count >= previous => count - previous,
-                CtrlMode::Up => count + period - previous,
-                CtrlMode::Down if count <= previous => previous - count,
-                CtrlMode::Down => previous + period - count,
-                // The direction changes at both ends, where a few ticks may be missed
-                _ => count.abs_diff(previous),
-            };
-            if elapsed >= ticks_left {
-                break;
-            }
-            ticks_left -= elapsed;
-            previous = count;
-        }
-    }
-}
-
-/// PWM
-///
-/// Dropping it turns the channel off, and disconnects the pin.
-#[derive(Debug)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct ChannelPwm<'d, T: TimerInstance, const CN: u8> {
-    peri: Peri<'d, T>,
-    pin: Flex<'d>,
-}
-
-impl<'d, T: TimerInstance, const CN: u8> Drop for ChannelPwm<'d, T, CN> {
-    fn drop(&mut self) {
-        // Disconnect the pin first, so that it doesn't glitch to its GPIO output level when it isn't routed any more
-        self.pin.set_as_disconnected();
-
-        let p = self.peri.regs();
-        // The other channels of the timer can be in use, so only change the bit of this one (`CCnPEN` is bit n)
-        p.routepen().sc_clear(1 << CN);
-        p.cc(CN as usize)
-            .ctrl()
-            .write(|w| w.set_mode(CcCtrlMode::Off));
-    }
-}
-
-impl<'d, T: TimerInstance, const CN: u8> SetDutyCycle for ChannelPwm<'d, T, CN> {
-    fn max_duty_cycle(&self) -> u16 {
-        // A 100% duty cycle is obtained by setting the channel Capture/Compare value to `top + 1`
-        self.peri.regs().top().read().top().saturating_add(1)
-    }
-
-    fn set_duty_cycle(&mut self, duty: u16) -> Result<(), Self::Error> {
-        self.peri
-            .regs()
-            .cc(CN as usize)
-            .ccvb()
-            .write(|w| w.set_ccvb(duty));
-
-        Ok(())
-    }
-}
-
-impl<'d, T: TimerInstance, const CN: u8> ErrorType for ChannelPwm<'d, T, CN> {
-    type Error = Infallible;
 }
 
 /// Pins which can be routed to the Capture/Compare channel `CN` of the timer `T`

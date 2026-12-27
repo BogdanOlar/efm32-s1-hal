@@ -1,21 +1,18 @@
 //! Low Energy Timer
 //!
+//! [`LeTimer`] counts time, with interrupts. [`pwm::LePwm`] is a PWM output on up to two pins. Each of them takes the
+//! whole timer.
 
 #[cfg(feature = "_efemb")]
 pub mod efemb;
+pub mod pwm;
 
 pub use crate::pac::letimer::vals::Repmode;
 use crate::{
     Sealed,
-    gpio::{Drive, Flex, Pin},
+    gpio::Pin,
     interrupt::{self, typelevel::Interrupt as _},
-    pac::{
-        CMU,
-        letimer::{
-            regs::Ifs,
-            vals::{Out0loc, Ufoa0},
-        },
-    },
+    pac::{CMU, letimer::regs::Ifs},
     peripherals,
 };
 use core::marker::PhantomData;
@@ -129,25 +126,10 @@ impl<'d, T: LeTimerInstance> LeTimer<'d, T> {
     ///
     /// The timer's interrupt is disabled in the NVIC while the timer is configured, and enabled afterwards.
     pub fn set_config(&mut self, config: &Config) {
-        let p = self.peri.regs();
-
         T::Interrupt::disable();
+        self.reset();
 
-        // Enable LE Timer
-        CMU.lfaclken0()
-            .modify(|w| w.set_letimer(self.peri.id() as usize, true));
-
-        // Sync
-        while CMU.syncbusy().read().lfaclken0() {
-            nop()
-        }
-
-        self.stop();
-        // make sure the timer is stopped
-        self.wait_for_sync();
-        self.disable_interrupts(Interrupts::ALL);
-        self.clear_interrupts(Interrupts::ALL);
-
+        let p = self.peri.regs();
         p.ctrl().write(|w| {
             w.set_repmode(config.repeat_mode);
             w.set_comp0top(config.comp0_top);
@@ -165,6 +147,26 @@ impl<'d, T: LeTimerInstance> LeTimer<'d, T> {
         // SAFETY: the interrupt is bound to `InterruptHandler` (checked by the `Binding` given to `LeTimer::new()`), or
         // handled by the embassy time driver
         unsafe { T::Interrupt::enable() };
+    }
+
+    /// Enable the clock of the timer, and stop it, with all the interrupts disabled, and the pins unrouted
+    fn reset(&mut self) {
+        // Enable LE Timer
+        CMU.lfaclken0()
+            .modify(|w| w.set_letimer(self.peri.id() as usize, true));
+
+        // Sync
+        while CMU.syncbusy().read().lfaclken0() {
+            nop()
+        }
+
+        self.stop();
+        // make sure the timer is stopped
+        self.wait_for_sync();
+        self.disable_interrupts(Interrupts::ALL);
+        self.clear_interrupts(Interrupts::ALL);
+        self.peri.regs().routepen().write_value(Default::default());
+        self.peri.regs().cnt().write_value(Default::default());
     }
 
     /// Start Timer
@@ -324,38 +326,6 @@ impl<'d, T: LeTimerInstance> LeTimer<'d, T> {
             nop()
         }
     }
-
-    /// Convert timer to a PWM output on `pin`
-    ///
-    /// The pin is configured as a push-pull output, and disconnected when the [`LeTimerPwm`] is dropped.
-    pub fn into_ch0_pwm(self, pin: Peri<'d, impl LeTimerPin<T, 0>>) -> LeTimerPwm<'d, T, 0> {
-        let le_timer = self.peri.regs();
-        let loc = pin.loc();
-        let mut pin = Flex::new(pin);
-        pin.set_as_output(Drive::Primary);
-
-        le_timer.rep0().write(|w| w.set_rep0(1));
-        le_timer.comp0().write(|w| w.set_comp0(1000));
-        le_timer.comp1().write(|w| w.set_comp1(500));
-        le_timer.routepen().write(|w| w.set_out0pen(true));
-        le_timer
-            .routeloc0()
-            .write(|w| w.set_out0loc(Out0loc::from_bits(loc)));
-        le_timer.ctrl().write(|w| {
-            w.set_comp0top(true);
-            w.set_ufoa0(Ufoa0::Pwm)
-        });
-
-        // start timer
-        le_timer.cmd().write(|w| w.set_start(true));
-
-        // Sync
-        while le_timer.syncbusy().read().cmd() {
-            nop()
-        }
-
-        LeTimerPwm { timer: self, pin }
-    }
 }
 
 /// LeTimer driver config
@@ -472,29 +442,6 @@ impl Interrupts {
 impl From<Interrupts> for u32 {
     fn from(value: Interrupts) -> Self {
         value.0
-    }
-}
-
-/// Low Energy Timer PWM
-///
-/// Dropping it stops the timer, and disconnects the pin.
-#[derive(Debug)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct LeTimerPwm<'d, T: LeTimerInstance, const CN: u8> {
-    timer: LeTimer<'d, T>,
-    pin: Flex<'d>,
-}
-
-impl<'d, T: LeTimerInstance, const CN: u8> Drop for LeTimerPwm<'d, T, CN> {
-    fn drop(&mut self) {
-        // Disconnect the pin first, so that it doesn't glitch to its GPIO output level when it isn't routed any more
-        self.pin.set_as_disconnected();
-        self.timer
-            .peri
-            .regs()
-            .routepen()
-            .write_value(Default::default());
-        self.timer.stop();
     }
 }
 
