@@ -14,12 +14,14 @@ mod tests {
     use efm32_s1_hal::{
         dma::Dma,
         usart::spi::{dma::Spi, SpiError, SpiParts},
+        Peripherals,
     };
     use embedded_hal::spi::SpiBus;
     use testsuite::{
         buf::Buf,
         chip::{self, Spi0, Spi1},
         peri,
+        pin::{check_released, is_high},
         spi::{self, BLOCK, PATTERN},
     };
 
@@ -155,5 +157,18 @@ mod tests {
     async fn rx_error_async((mut spi, _): Spis) {
         let result = spi.transfer_async(unmapped_buf(), &PATTERN[..16]).await;
         assert!(matches!(result, Err(SpiError::Rx)), "got {}", result);
+    }
+    /// The pins can be used for something else after dropping the driver
+    #[test]
+    #[timeout(5)]
+    fn drop_releases_pins((spi0, _): Spis) {
+        // SAFETY: only the pins of the driver are used, after it's dropped
+        let p = unsafe { Peripherals::steal() };
+        // CLK is high between the transfers
+        assert!(is_high(&peri!(p, SPI0_CLK))());
+        drop(spi0);
+        check_released(peri!(p, SPI0_CLK));
+        check_released(peri!(p, SPI0_TX));
+        check_released(peri!(p, SPI0_RX));
     }
 }

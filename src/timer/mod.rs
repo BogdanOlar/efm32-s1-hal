@@ -402,7 +402,7 @@ impl<'d, T: TimerInstance, const CN: u8> Channel<'d, T, CN> {
 
         ChannelPwm {
             peri: self.peri,
-            _pin: pin,
+            pin,
         }
     }
 
@@ -627,11 +627,27 @@ impl<'d, T: TimerInstance, const CN: u8> DelayNs for ChannelDelay<'d, T, CN> {
 }
 
 /// PWM
+///
+/// Dropping it turns the channel off, and disconnects the pin.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct ChannelPwm<'d, T: TimerInstance, const CN: u8> {
     peri: Peri<'d, T>,
-    _pin: Flex<'d>,
+    pin: Flex<'d>,
+}
+
+impl<'d, T: TimerInstance, const CN: u8> Drop for ChannelPwm<'d, T, CN> {
+    fn drop(&mut self) {
+        // Disconnect the pin first, so that it doesn't glitch to its GPIO output level when it isn't routed any more
+        self.pin.set_as_disconnected();
+
+        let p = self.peri.regs();
+        // The other channels of the timer can be in use, so only change the bit of this one (`CCnPEN` is bit n)
+        p.routepen().sc_clear(1 << CN);
+        p.cc(CN as usize)
+            .ctrl()
+            .write(|w| w.set_mode(CcCtrlMode::Off));
+    }
 }
 
 impl<'d, T: TimerInstance, const CN: u8> SetDutyCycle for ChannelPwm<'d, T, CN> {

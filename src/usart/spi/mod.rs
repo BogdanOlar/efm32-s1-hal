@@ -134,18 +134,29 @@ fn wait_until(condition: impl Fn() -> bool, error: SpiError) -> Result<(), SpiEr
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 struct SpiLowLevel<'d, T: UsartInstance> {
     peri: Peri<'d, T>,
-    _pin_clk: Flex<'d>,
-    _pin_tx: Flex<'d>,
-    _pin_rx: Flex<'d>,
+    pin_clk: Flex<'d>,
+    pin_tx: Flex<'d>,
+    pin_rx: Flex<'d>,
+}
+
+impl<'d, T: UsartInstance> Drop for SpiLowLevel<'d, T> {
+    fn drop(&mut self) {
+        // Disconnect the pins first, so that they don't glitch to their GPIO output level when they aren't routed any
+        // more, which could be a clock edge
+        self.pin_clk.set_as_disconnected();
+        self.pin_tx.set_as_disconnected();
+        self.pin_rx.set_as_disconnected();
+        self.reset();
+    }
 }
 
 impl<'d, T: UsartInstance> SpiLowLevel<'d, T> {
     pub(crate) fn new(pins: SpiParts<'d, T>, config: &Config) -> Self {
         let mut instance = Self {
             peri: pins.peri,
-            _pin_clk: pins.pin_clk,
-            _pin_tx: pins.pin_tx,
-            _pin_rx: pins.pin_rx,
+            pin_clk: pins.pin_clk,
+            pin_tx: pins.pin_tx,
+            pin_rx: pins.pin_rx,
         };
         let p = instance.peri.regs();
 
@@ -375,8 +386,8 @@ impl<'d, T: UsartInstance> SpiParts<'d, T> {
     /// configured as push-pull outputs, and RX as an input. SPI operating parameters (mode, baudrate, ...) are
     /// supplied separately via [`Config`] to [`dma::Spi::new`].
     ///
-    /// Dropping the driver disconnects the pins. Pass `p.PC6.reborrow()` (etc.) instead of `p.PC6` to use the pins
-    /// again after the driver is dropped.
+    /// Dropping the driver disconnects the pins, without waiting for the bytes which are still being sent: flush them
+    /// first. Pass `p.PC6.reborrow()` (etc.) instead of `p.PC6` to use the pins again after the driver is dropped.
     pub fn new(
         peri: Peri<'d, T>,
         pin_clk: Peri<'d, impl UsartClkPin<T>>,

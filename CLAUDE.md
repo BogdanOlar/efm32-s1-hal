@@ -131,8 +131,8 @@ be bound. Features which start with `_` are private.
 ### Concepts
 
 - **Ownership:** `init()` returns the `Peripherals` singletons (`Peri<'static, T>`), once. Drivers take theirs by value.
-  Pass `p.PF4.reborrow()` instead of `p.PF4` to get it back when the driver is dropped. Dropping a GPIO driver
-  disconnects its pin.
+  Pass `p.PF4.reborrow()` instead of `p.PF4` to get it back when the driver is dropped. Dropping a driver
+  disconnects its pins.
 - **Interrupts:** drivers which use an interrupt take a proof that it is bound, made with `bind_interrupts!`. A missing
   binding is a compile error. Your own `Handler` can be bound to the same interrupt, but list it **before** the HAL's
   handler, which clears the flags of the enabled interrupts. Flags of disabled interrupts are left alone, for polling.

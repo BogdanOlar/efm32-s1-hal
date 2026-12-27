@@ -326,7 +326,7 @@ impl<'d, T: LeTimerInstance> LeTimer<'d, T> {
     /// Convert timer to a PWM output on `pin`
     ///
     /// The pin is configured as a push-pull output, and disconnected when the [`LeTimerPwm`] is dropped.
-    pub fn into_ch0_pwm(self, pin: Peri<'d, impl LeTimerPin<T, 0>>) -> LeTimerPwm<'d, 0> {
+    pub fn into_ch0_pwm(self, pin: Peri<'d, impl LeTimerPin<T, 0>>) -> LeTimerPwm<'d, T, 0> {
         let le_timer = self.peri.regs();
         let loc = pin.loc();
         let mut pin = Flex::new(pin);
@@ -352,7 +352,7 @@ impl<'d, T: LeTimerInstance> LeTimer<'d, T> {
             nop()
         }
 
-        LeTimerPwm { _pin: pin }
+        LeTimerPwm { timer: self, pin }
     }
 }
 
@@ -474,8 +474,26 @@ impl From<Interrupts> for u32 {
 }
 
 /// Low Energy Timer PWM
-pub struct LeTimerPwm<'d, const CN: u8> {
-    _pin: Flex<'d>,
+///
+/// Dropping it stops the timer, and disconnects the pin.
+#[derive(Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct LeTimerPwm<'d, T: LeTimerInstance, const CN: u8> {
+    timer: LeTimer<'d, T>,
+    pin: Flex<'d>,
+}
+
+impl<'d, T: LeTimerInstance, const CN: u8> Drop for LeTimerPwm<'d, T, CN> {
+    fn drop(&mut self) {
+        // Disconnect the pin first, so that it doesn't glitch to its GPIO output level when it isn't routed any more
+        self.pin.set_as_disconnected();
+        self.timer
+            .peri
+            .regs()
+            .routepen()
+            .write_value(Default::default());
+        self.timer.stop();
+    }
 }
 
 /// Pins which can be routed to the output `CN` of the LE timer `T`

@@ -11,13 +11,14 @@ mod tests {
         cmu::{Cmu, HfPerClockPrescaler},
         peripherals,
         usart::spi::{BitOrder, Config, SpiBlocking, SpiParts},
-        Peri,
+        Peri, Peripherals,
     };
     use embedded_hal::spi::{SpiBus, MODE_0, MODE_1, MODE_2, MODE_3};
     use testsuite::{
         buf::Buf,
         chip::{self, Spi0},
         peri,
+        pin::{check_released, is_high},
         spi::{self, PATTERN},
     };
 
@@ -115,5 +116,18 @@ mod tests {
                 }
             }
         }
+    }
+    /// The pins can be used for something else after dropping the driver
+    #[test]
+    #[timeout(5)]
+    fn drop_releases_pins((spi, _): SpiAndCmu) {
+        // SAFETY: only the pins of the driver are used, after it's dropped
+        let p = unsafe { Peripherals::steal() };
+        // CLK is high between the transfers
+        assert!(is_high(&peri!(p, SPI0_CLK))());
+        drop(spi);
+        check_released(peri!(p, SPI0_CLK));
+        check_released(peri!(p, SPI0_TX));
+        check_released(peri!(p, SPI0_RX));
     }
 }

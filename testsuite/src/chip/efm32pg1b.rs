@@ -33,6 +33,7 @@ macro_rules! peri {
     ($p:ident, TIMER_4CH_CC1) => { $p.PD11 };
     ($p:ident, TIMER_4CH_CC2) => { $p.PD10 };
     ($p:ident, TIMER_4CH_CC3) => { $p.PD11 };
+    ($p:ident, LETIMER_OUT0) => { $p.PD10 };
 }
 
 /// Type of `peri!(p, SPI0)`
