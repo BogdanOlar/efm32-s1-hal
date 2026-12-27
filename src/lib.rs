@@ -348,25 +348,6 @@ const _: () = {
     );
 };
 
-/// Convenience module which exports the most used types for each module
-pub mod prelude {
-    pub use crate::{
-        cmu::{ClockConfig, Cmu, HfClockPrescaler, HfClockSource, LfClockSource},
-        gpio::{
-            DataInCtrl, Drive, DriveStrength, Flex, Gpio, GpioError, Input, Level, Output,
-            OutputOpenDrain, Pull,
-        },
-        usart::spi::{BitOrder, Config, SpiError, SpiParts, dma::Spi},
-    };
-    pub use efm32_s1_pac as pac;
-    pub use embedded_hal::{
-        delay::DelayNs,
-        digital::{InputPin, OutputPin, PinState, StatefulOutputPin},
-        pwm::SetDutyCycle,
-        spi::{self, SpiBus},
-    };
-}
-
 /// Peripheral single-cycle read-modify-write
 ///
 /// The EFM32 Gecko supports bit set and bit clear access to all peripherals except those listed in

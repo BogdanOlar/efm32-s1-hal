@@ -26,6 +26,7 @@ cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
 cortex-m-rt = "0.7"
 defmt = "1.2"
 defmt-rtt = "1.3"
+embedded-hal = "1.0"
 panic-probe = { version = "1.0", features = ["print-defmt"] }
 ```
 
@@ -47,7 +48,8 @@ parts.
 #![no_main]
 
 use defmt_rtt as _;
-use efm32_s1_hal::{cmu::Cmu, prelude::*, timer::delay::Delay};
+use efm32_s1_hal::{cmu::Cmu, gpio::{Drive, Level, Output}, timer::delay::Delay};
+use embedded_hal::delay::DelayNs;
 use panic_probe as _;
 
 #[cortex_m_rt::entry]
@@ -77,7 +79,7 @@ Needs one of the `efemb-timdrv-*` features, plus `embassy-executor` (features `p
 #![no_main]
 
 use defmt_rtt as _;
-use efm32_s1_hal::{cmu::ClockConfig, gpio::exti::{self, ExtiInput}, prelude::*};
+use efm32_s1_hal::{cmu::ClockConfig, gpio::{Drive, Level, Output, Pull, exti::{self, ExtiInput}}};
 use embassy_time::{Duration, with_timeout};
 use panic_probe as _;
 
@@ -221,6 +223,13 @@ which needs it.
 ### Conventions
 
 - Follow the Embassy HALs (`embassy-stm32`, `embassy-nrf`, `embassy-rp`) for the shape of an API.
+- `new` is the constructor which can't fail, unless every way to create the driver can. The others are named after what they
+  take: `Pwm::new_with_frequency`. Rather than returning an error for a wrong value, take a type which can't hold one, and
+  which the user creates: `pwm::Ticks`. Don't panic.
+- Users never need the PAC for what the HAL covers: the public API takes and returns types of the HAL, and each module exports
+  all the types which its functions need, also the ones from another module.
+- Users write the module name, so a type name doesn't repeat it: `timer::Config`, not `TimerConfig`. There is no prelude.
+- The older modules don't follow these rules everywhere yet. New code has to.
 - A driver stores its `Peri<'d, T>`, and is generic over a sealed `XInstance` trait if there can be more than one instance.
 - A pin trait takes the instance too (`UsartTxPin<T>`, `TimerPin<T, CN>`), since each instance can have its own pins.
 - Check register behaviour in the reference manual **and** the errata, and cite the section in a comment when it isn't

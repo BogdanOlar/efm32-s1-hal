@@ -12,7 +12,7 @@
 //! the pins are dropped:
 //!
 //! ```rust,no_run
-//! use efm32_s1_hal::{gpio::debug, prelude::*};
+//! use efm32_s1_hal::gpio::{Drive, Input, Level, Output, Pull, debug};
 //!
 //! let p = efm32_s1_hal::init(Default::default());
 //!
