@@ -412,19 +412,20 @@ impl<'d, T: TimerInstance, const CN: u8> Channel<'d, T, CN> {
         }
     }
 
-    /// Convert timer to a Delay
+    /// Convert timer channel to a Delay
+    ///
+    /// The timer must be clocked by the (prescaled) `HFPERCLK` ([`Config::clock`]), and must be running during the
+    /// delays. The channel is turned off, since only the counter is used.
     pub fn into_delay(self, clocks: &Clocks) -> ChannelDelay<'d, T, CN> {
         let p = self.peri.regs();
-        let timer_div: u8 = p.ctrl().read().presc().to_bits();
-        let timer_freq = clocks.hf_per_clk() / (timer_div + 1) as u32;
 
         p.cc(CN as usize)
             .ctrl()
-            .write(|w| w.set_mode(CcCtrlMode::Outputcompare));
+            .write(|w| w.set_mode(CcCtrlMode::Off));
 
         ChannelDelay {
             peri: self.peri,
-            timer_freq,
+            hf_per_clk: clocks.hf_per_clk(),
         }
     }
 }
@@ -580,47 +581,53 @@ impl Default for CcInputSel {
 }
 
 /// Specialize the timer channel to be used for delays
+///
+/// Delays are at least as long as requested. They get longer if the counter isn't read at least once per counter period,
+/// i.e. if interrupts take too long, or if the timer has a very small `top` value.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct ChannelDelay<'d, T: TimerInstance, const CN: u8> {
     peri: Peri<'d, T>,
-    timer_freq: u32,
+    /// Frequency of the timer clock before the timer's prescaler, in Hz
+    hf_per_clk: u32,
 }
 
 impl<'d, T: TimerInstance, const CN: u8> DelayNs for ChannelDelay<'d, T, CN> {
     fn delay_ns(&mut self, ns: u32) {
-        let microsecs = ns / 1000;
+        if ns == 0 {
+            return;
+        }
 
-        // FIXME: converting ns to us is just a band-aid in order to avoid the delay duration being smaller than this
-        //        code can handle. Worst case scenario is if the timer frequency is the same as the core frequency,
-        //        in which case wanting to wait for a few nanoseconds may take longer than expected because the code
-        //        below needs to calculate a Compare value which may have already elapsed by the time it's written to
-        //        the compare field of the CC channel.
-        //        A better accuracy may be obtained if we implement `DelayNs` for `Timer` instead of `TimerChannelDelay`
-        //        since we can control when the timer starts.
-        if microsecs > 0 {
-            let p = self.peri.regs();
-            let ticks_left = self.timer_freq as u64 * microsecs as u64 / 1_000_000_u64;
-            let reload_max = p.top().read().top() as u32;
-            let reference_count = p.cnt().read().cnt() as u32;
+        let p = self.peri.regs();
+        // Read the counter first, so that the calculations below are part of the delay
+        let mut previous = p.cnt().read().cnt() as u32;
 
-            let mut ticks_left = ticks_left as u32;
-            let mut reload = ticks_left.min(reload_max);
-            let mut compare = (reference_count + reload) % reload_max;
+        let period = p.top().read().top() as u32 + 1;
+        let ctrl = p.ctrl().read();
+        let mode = ctrl.mode();
+        // The prescaler divides by `2^PRESC`
+        let ns_hz_per_tick = 1_000_000_000_u64 << ctrl.presc().to_bits();
+        let ticks = (ns as u64 * self.hf_per_clk as u64).div_ceil(ns_hz_per_tick);
+        // The current tick has already started, so it doesn't count
+        let mut ticks_left = ticks as u32 + 1;
 
-            while ticks_left > 0 {
-                p.ifc().write(|w| w.set_cc(CN as usize, true));
-                p.cc(CN as usize).ccv().write(|w| w.set_ccv(compare as u16));
-                // The CC flag is polled below: keep its interrupt disabled, or the timer's handler
-                // clears the flag first
-
-                // calculate next loop's values _before_ waiting so that the jitter between loops is minimal
-                ticks_left -= reload;
-                reload = ticks_left.min(reload_max);
-                compare = (reference_count + reload) % reload_max;
-
-                while !p.if_().read().cc(CN as usize) {}
+        // Accumulate the ticks elapsed between reads of the counter, instead of waiting for a compare match, which would
+        // be missed if the counter got past the compare value before it was written
+        loop {
+            let count = p.cnt().read().cnt() as u32;
+            let elapsed = match mode {
+                CtrlMode::Up if count >= previous => count - previous,
+                CtrlMode::Up => count + period - previous,
+                CtrlMode::Down if count <= previous => previous - count,
+                CtrlMode::Down => previous + period - count,
+                // The direction changes at both ends, where a few ticks may be missed
+                _ => count.abs_diff(previous),
+            };
+            if elapsed >= ticks_left {
+                break;
             }
+            ticks_left -= elapsed;
+            previous = count;
         }
     }
 }
