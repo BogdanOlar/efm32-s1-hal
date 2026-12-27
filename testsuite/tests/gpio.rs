@@ -7,7 +7,7 @@
 #![no_main]
 
 use core::sync::atomic::{AtomicU32, Ordering};
-use efm32_hal::{
+use efm32_s1_hal::{
     gpio::exti::{self, ExtiId},
     interrupt::typelevel::{Handler, GPIO_EVEN, GPIO_ODD},
 };
@@ -38,7 +38,7 @@ impl Handler<GPIO_ODD> for CountingHandler {
     }
 }
 
-efm32_hal::bind_interrupts!(struct Irqs {
+efm32_s1_hal::bind_interrupts!(struct Irqs {
     GPIO_EVEN => CountingHandler, exti::InterruptHandler;
     GPIO_ODD => CountingHandler, exti::InterruptHandler;
 });
@@ -48,7 +48,7 @@ mod tests {
     use crate::{Irqs, COUNTS};
     use core::sync::atomic::Ordering;
     use defmt::{assert, assert_eq};
-    use efm32_hal::{
+    use efm32_s1_hal::{
         gpio::{
             exti::{mmio, ExtiEdge, ExtiId, ExtiInput},
             Drive, Flex, Input, Level, OutputOpenDrain, Pin, Pull,

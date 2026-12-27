@@ -636,9 +636,9 @@ impl<'d, T: UsartInstance> SpiBus<u8> for SpiBlocking<'d, T> {
 ///
 /// Note: if you try to create an `Spi` instance and get a compiler error like
 /// ```text
-///     the trait `efm32_hal::spi::UsartClkPin` is not implemented for
-///     `efm32_hal::gpio::Pin<'D', 8, efm32_hal::gpio::Input>`, which is required by
-///     `efm32_hal::usart::spi::Spi::new<efm32_hal::crate::pac::USART1, _, _, _>`
+///     the trait `efm32_s1_hal::spi::UsartClkPin` is not implemented for
+///     `efm32_s1_hal::gpio::Pin<'D', 8, efm32_s1_hal::gpio::Input>`, which is required by
+///     `efm32_s1_hal::usart::spi::Spi::new<efm32_s1_hal::crate::pac::USART1, _, _, _>`
 /// ```
 ///
 /// then it's probably the case that you're trying to use a Pin as an SPI Clock pin when that pin is not available
@@ -705,9 +705,9 @@ impl_clock_loc!(31, PA1);
 ///
 /// Note: if you try to create an `Spi` instance and get a compiler error like
 /// ```text
-///     the trait `efm32_hal::spi::UsartTxPin` is not implemented for
-///     `efm32_hal::gpio::Pin<'D', 8, efm32_hal::gpio::Input>`, which is required by
-///     `efm32_hal::usart::spi::Spi::new<efm32_hal::crate::pac::USART1, _, _, _>`
+///     the trait `efm32_s1_hal::spi::UsartTxPin` is not implemented for
+///     `efm32_s1_hal::gpio::Pin<'D', 8, efm32_s1_hal::gpio::Input>`, which is required by
+///     `efm32_s1_hal::usart::spi::Spi::new<efm32_s1_hal::crate::pac::USART1, _, _, _>`
 /// ```
 ///
 /// then it's probably the case that you're trying to use a Pin as an SPI Tx pin when that pin is not available
@@ -774,9 +774,9 @@ impl_tx_loc!(31, PF7);
 ///
 /// Note: if you try to create an `Spi` instance and get a compiler error like
 /// ```sh
-///     the trait `efm32_hal::spi::UsartRxPin` is not implemented for
-///     `efm32_hal::gpio::Pin<'D', 8, efm32_hal::gpio::Input>`, which is required by
-///     `efm32_hal::usart::spi::Spi::new<efm32_hal::crate::pac::USART1, _, _, _>`
+///     the trait `efm32_s1_hal::spi::UsartRxPin` is not implemented for
+///     `efm32_s1_hal::gpio::Pin<'D', 8, efm32_s1_hal::gpio::Input>`, which is required by
+///     `efm32_s1_hal::usart::spi::Spi::new<efm32_s1_hal::crate::pac::USART1, _, _, _>`
 /// ```
 ///
 /// then it's probably the case that you're trying to use a Pin as an SPI Rx pin when that pin is not available

@@ -3,15 +3,15 @@
 #![no_std]
 #![no_main]
 
-efm32_hal::bind_interrupts!(struct Irqs {
-    LDMA => efm32_hal::dma::InterruptHandler;
+efm32_s1_hal::bind_interrupts!(struct Irqs {
+    LDMA => efm32_s1_hal::dma::InterruptHandler;
 });
 
 #[embedded_test::tests]
 mod tests {
     use crate::Irqs;
     use defmt::{assert, unwrap};
-    use efm32_hal::{
+    use efm32_s1_hal::{
         dma::Dma,
         usart::spi::{dma::Spi, SpiError, SpiParts},
     };

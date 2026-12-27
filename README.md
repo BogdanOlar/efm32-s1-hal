@@ -1,11 +1,23 @@
-# efm32-hal
-Hardware abstraction layer (HAL) for
-[Silicon Labs EFM32PG1B](https://www.silabs.com/mcu/32-bit/efm32-pearl-gecko/device.EFM32PG1B200F256GM48)
-and
-[Silicon Labs EFM32GG11](https://www.silabs.com/mcu/32-bit-microcontrollers/efm32-giant-gecko-gg11/device.efm32gg11b820f2048gl192)
-microcontrollers
+# efm32-s1-hal
 
-This crate implements [embedded-hal v1.0.0](https://github.com/rust-embedded/embedded-hal)
+Hardware abstraction layer (HAL) for the Series 1 of the Silicon Labs EFM32 Gecko microcontrollers, written in Rust, in the
+style of the [Embassy](https://github.com/embassy-rs/embassy) HALs.
+
+It implements the traits of [embedded-hal v1.0.0](https://github.com/rust-embedded/embedded-hal), and optionally the ones of
+`embedded-hal-async`, with an Embassy time driver.
+
+This crate is under development, and not published on crates.io yet. [CLAUDE.md](CLAUDE.md) shows how to use it, with
+examples.
+
+## Supported chips
+
+Silicon Labs groups the Gecko microcontrollers into series, whose families have most of their peripherals in common. This
+crate targets the EFM32 families of Series 1. These are the first two:
+
+| Feature | Device | State |
+|---|---|---|
+| `efm32pg1b` | [EFM32PG1B Pearl Gecko](https://www.silabs.com/mcu/32-bit/efm32-pearl-gecko/device.EFM32PG1B200F256GM48) | Supported, tested on hardware |
+| None yet | [EFM32GG11B Giant Gecko](https://www.silabs.com/mcu/32-bit-microcontrollers/efm32-giant-gecko-gg11/device.efm32gg11b820f2048gl192) | In progress, can't be used yet |
 
 ## Documentation
 

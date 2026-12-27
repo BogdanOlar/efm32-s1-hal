@@ -2,7 +2,7 @@
 
 use cortex_m::peripheral::DWT;
 use defmt::info;
-use efm32_hal::cmu::{ClockConfig, Cmu, LfClockSource};
+use efm32_s1_hal::cmu::{ClockConfig, Cmu, LfClockSource};
 use embassy_time::{Duration, Instant, Timer};
 
 /// Error of an embassy delay compared to the core clock, in parts per million
@@ -12,7 +12,7 @@ pub async fn delay_error_ppm(lfa: Option<LfClockSource>) -> u32 {
     const DELAY_MS: u32 = 500;
 
     crate::enable_cycle_counter();
-    let p = efm32_hal::init(efm32_hal::Config {
+    let p = efm32_s1_hal::init(efm32_s1_hal::Config {
         clocks: ClockConfig {
             lfa,
             ..crate::clock_config()

@@ -1,4 +1,6 @@
-//! efm32-hal
+//! HAL for the Series 1 of the Silicon Labs EFM32 Gecko microcontrollers
+//!
+//! Only the EFM32PG1B (Pearl Gecko) is supported so far.
 //!
 //! ## Feature flags
 #![doc = document_features::document_features!()]
@@ -194,7 +196,7 @@ embassy_hal_internal::interrupt_mod!(
 /// `InterruptHandler`).
 ///
 /// ```rust,ignore
-/// use efm32_hal::{bind_interrupts, dma, gpio::exti};
+/// use efm32_s1_hal::{bind_interrupts, dma, gpio::exti};
 ///
 /// bind_interrupts!(struct Irqs {
 ///     LDMA => dma::InterruptHandler;
@@ -269,10 +271,10 @@ pub struct Config {
 ///
 /// ```rust,ignore
 /// // Default clocks: 19 MHz from the internal HFRCO
-/// let p = efm32_hal::init(Default::default());
+/// let p = efm32_s1_hal::init(Default::default());
 ///
 /// // 40 MHz crystal
-/// let p = efm32_hal::init(efm32_hal::Config {
+/// let p = efm32_s1_hal::init(efm32_s1_hal::Config {
 ///     clocks: ClockConfig::hfxo(40_000_000),
 /// });
 /// ```

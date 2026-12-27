@@ -5,9 +5,9 @@
 #![no_std]
 #![no_main]
 
-efm32_hal::bind_interrupts!(struct Irqs {
-    TIMER1 => efm32_hal::timer::InterruptHandler<efm32_hal::peripherals::Timer1>;
-    RTCC => efm32_hal::rtcc::InterruptHandler;
+efm32_s1_hal::bind_interrupts!(struct Irqs {
+    TIMER1 => efm32_s1_hal::timer::InterruptHandler<efm32_s1_hal::peripherals::Timer1>;
+    RTCC => efm32_s1_hal::rtcc::InterruptHandler;
 });
 
 #[embedded_test::tests]
@@ -15,7 +15,7 @@ mod tests {
     use crate::Irqs;
     use cortex_m::peripheral::DWT;
     use defmt::{assert, assert_eq, info, unwrap};
-    use efm32_hal::{
+    use efm32_s1_hal::{
         cmu::{
             ClockConfig, Clocks, Cmu, HfClockPrescaler, HfClockSource, HfPerClockPrescaler,
             LfBClockSource, LfClockSource,

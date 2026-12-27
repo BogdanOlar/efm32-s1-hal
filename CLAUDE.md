@@ -1,12 +1,14 @@
-# efm32-hal
+# efm32-s1-hal
 
-`no_std` Rust HAL for Silicon Labs EFM32 microcontrollers, in the style of the Embassy HALs. It implements the
-`embedded-hal` 1.0 traits, and optionally `embedded-hal-async` with an Embassy time driver.
+`no_std` Rust HAL for the Series 1 of the Silicon Labs EFM32 Gecko microcontrollers, in the style of the Embassy HALs. It
+implements the `embedded-hal` 1.0 traits, and optionally `embedded-hal-async` with an Embassy time driver.
 
 This file is for people and agents who use the crate or work on it. The API docs (`cargo doc`) have the details.
 
 **Status:** under development, not published on crates.io, and the API still changes. Only the **EFM32PG1B** (Pearl Gecko,
-Cortex-M4F, 256 KB flash, 32 KB RAM) is implemented. The EFM32GG11 documents in this repository are for future work.
+Cortex-M4F, 256 KB flash, 32 KB RAM) is implemented. The EFM32GG11 (Giant Gecko) is next, and can't be used yet. The other
+families of Series 1 aren't supported, and other series are out of scope.
+
 There is no `examples/` directory on purpose: until the API settles, use this file and the tests in `testsuite/tests/`,
 which are always up to date, as examples.
 
@@ -18,7 +20,7 @@ Use a git dependency. The register access crate, [`efm32-pac`](https://github.co
 
 ```toml
 [dependencies]
-efm32-hal = { git = "https://github.com/BogdanOlar/efm32-hal", features = ["defmt", "efm32pg1b", "qfn48"] }
+efm32-s1-hal = { git = "https://github.com/BogdanOlar/efm32-s1-hal", features = ["defmt", "efm32pg1b", "qfn48"] }
 cortex-m-rt = "0.7"
 defmt = "1.2"
 defmt-rtt = "1.3"
@@ -39,17 +41,17 @@ parts.
 #![no_main]
 
 use defmt_rtt as _;
-use efm32_hal::{cmu::Cmu, prelude::*, timer::{self, Presc, Timer}};
+use efm32_s1_hal::{cmu::Cmu, prelude::*, timer::{self, Presc, Timer}};
 use panic_probe as _;
 
-efm32_hal::bind_interrupts!(struct Irqs {
-    TIMER0 => timer::InterruptHandler<efm32_hal::peripherals::Timer0>;
+efm32_s1_hal::bind_interrupts!(struct Irqs {
+    TIMER0 => timer::InterruptHandler<efm32_s1_hal::peripherals::Timer0>;
 });
 
 #[cortex_m_rt::entry]
 fn main() -> ! {
     // Default clocks: 19 MHz internal oscillator
-    let p = efm32_hal::init(Default::default());
+    let p = efm32_s1_hal::init(Default::default());
     let clocks = Cmu::new(p.Cmu).freeze();
 
     let mut led = Output::new(p.PF4, Level::Low, Drive::Primary);
@@ -77,18 +79,18 @@ Needs one of the `efemb-timdrv-*` features, plus `embassy-executor` (features `p
 #![no_main]
 
 use defmt_rtt as _;
-use efm32_hal::{cmu::ClockConfig, gpio::exti::{self, ExtiInput}, prelude::*};
+use efm32_s1_hal::{cmu::ClockConfig, gpio::exti::{self, ExtiInput}, prelude::*};
 use embassy_time::{Duration, with_timeout};
 use panic_probe as _;
 
-efm32_hal::bind_interrupts!(struct Irqs {
+efm32_s1_hal::bind_interrupts!(struct Irqs {
     GPIO_EVEN => exti::InterruptHandler;
 });
 
 #[embassy_executor::main]
 async fn main(_spawner: embassy_executor::Spawner) {
     // 40 MHz crystal. The board must have it, otherwise `init()` hangs
-    let p = efm32_hal::init(efm32_hal::Config {
+    let p = efm32_s1_hal::init(efm32_s1_hal::Config {
         clocks: ClockConfig::hfxo(40_000_000),
     });
 
@@ -131,7 +133,7 @@ be bound. Features which start with `_` are private.
 - **Clocks:** set them in `Config::clocks`, or later with the `Cmu` builder. `Cmu::new(p.Cmu).freeze()` returns `Clocks`,
   with the current frequencies. The low frequency clocks are off by default: configure `lfa` before using `LeTimer`,
   and `lfe` before using `RtTimer`. The embassy time driver configures its own.
-- **PAC access:** `efm32_hal::pac` is the register access crate, for what the HAL doesn't cover.
+- **PAC access:** `efm32_s1_hal::pac` is the register access crate, for what the HAL doesn't cover.
 
 ### Drivers
 

@@ -10,7 +10,7 @@ doctest = false
 bench = false
 
 [dependencies]
-efm32-hal = { path = "..", default-features = false, features = ["defmt", "crc-lib-compat"] }
+efm32-s1-hal = { path = "..", default-features = false, features = ["defmt", "crc-lib-compat"] }
 cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
 cortex-m-rt = "0.7.5"
 defmt = "1.2"
@@ -32,7 +32,7 @@ crc = "3.4"
 [features]
 # Chip under test: select one of these, or one of the boards below.
 # The chip tests only need the chip, on any board which leaves a few pins unconnected (see `src/chip/`).
-efm32pg1b = ["efm32-hal/efm32pg1b", "efm32-hal/qfn48"]
+efm32pg1b = ["efm32-s1-hal/efm32pg1b", "efm32-s1-hal/qfn48"]
 
 # Board under test. A board selects its chip, and adds the tests which need its hardware (see `src/board/`).
 # Silicon Labs EFM32PG1 starter kit
@@ -46,9 +46,9 @@ efemb = ["efemb-timdrv-letim0-hz-32_768"]
 # and rust-analyzer may forward them to all workspace members).
 crc-lib-compat = []
 defmt = []
-efemb-timdrv-letim0-hz-32_768 = ["efm32-hal/efemb-timdrv-letim0-hz-32_768"]
-qfn48 = ["efm32-hal/qfn48"]
-use_debug_pins_as_gpio = ["efm32-hal/use_debug_pins_as_gpio"]
+efemb-timdrv-letim0-hz-32_768 = ["efm32-s1-hal/efemb-timdrv-letim0-hz-32_768"]
+qfn48 = ["efm32-s1-hal/qfn48"]
+use_debug_pins_as_gpio = ["efm32-s1-hal/use_debug_pins_as_gpio"]
 
 # ==== Chip tests ====
 

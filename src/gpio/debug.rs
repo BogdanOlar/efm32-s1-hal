@@ -12,9 +12,9 @@
 //! the pins are dropped:
 //!
 //! ```rust,no_run
-//! use efm32_hal::{gpio::debug, prelude::*};
+//! use efm32_s1_hal::{gpio::debug, prelude::*};
 //!
-//! let p = efm32_hal::init(Default::default());
+//! let p = efm32_s1_hal::init(Default::default());
 //!
 //! // Fails if a debugger is attached, and gives the `DebugPins` singleton back
 //! let mut pins = debug::release(p.DebugPins).ok().unwrap();

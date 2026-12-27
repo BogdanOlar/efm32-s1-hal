@@ -4,7 +4,7 @@
 
 use crate::buf::{Buf, Pattern};
 use defmt::unwrap;
-use efm32_hal::{
+use efm32_s1_hal::{
     dma::descriptor::Descriptor,
     pac::usart::Usart,
     usart::spi::{Config, SpiError, TX_FILLER_BYTE},

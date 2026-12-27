@@ -8,7 +8,7 @@
 #![no_std]
 
 use defmt_rtt as _;
-use efm32_hal::{cmu::ClockConfig, Peripherals};
+use efm32_s1_hal::{cmu::ClockConfig, Peripherals};
 
 pub mod buf;
 pub mod spi;
@@ -22,13 +22,13 @@ pub mod chip;
 #[cfg_attr(feature = "slstk3401a", path = "board/slstk3401a.rs")]
 pub mod board;
 
-// The time is 0 until `efm32_hal::init()` starts the embassy time driver
+// The time is 0 until `efm32_s1_hal::init()` starts the embassy time driver
 #[cfg(feature = "efemb")]
 defmt::timestamp!("{=u64:us}", { embassy_time::Instant::now().as_micros() });
 
 /// Initialize the HAL with [`clock_config`]
 pub fn init() -> Peripherals {
-    efm32_hal::init(efm32_hal::Config {
+    efm32_s1_hal::init(efm32_s1_hal::Config {
         clocks: clock_config(),
     })
 }

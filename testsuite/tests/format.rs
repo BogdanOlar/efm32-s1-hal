@@ -5,21 +5,21 @@
 #![no_std]
 #![no_main]
 
-efm32_hal::bind_interrupts!(struct Irqs {
-    LDMA => efm32_hal::dma::InterruptHandler;
-    ACMP0 => efm32_hal::acmp::InterruptHandler<efm32_hal::peripherals::Acmp0>;
-    TIMER0 => efm32_hal::timer::InterruptHandler<efm32_hal::peripherals::Timer0>;
-    RTCC => efm32_hal::rtcc::InterruptHandler;
+efm32_s1_hal::bind_interrupts!(struct Irqs {
+    LDMA => efm32_s1_hal::dma::InterruptHandler;
+    ACMP0 => efm32_s1_hal::acmp::InterruptHandler<efm32_s1_hal::peripherals::Acmp0>;
+    TIMER0 => efm32_s1_hal::timer::InterruptHandler<efm32_s1_hal::peripherals::Timer0>;
+    RTCC => efm32_s1_hal::rtcc::InterruptHandler;
     // LeTimer0 is the embassy time driver if the `efemb` feature is enabled
     #[cfg(not(feature = "efemb"))]
-    LETIMER0 => efm32_hal::timer_le::InterruptHandler<efm32_hal::peripherals::LeTimer0>;
+    LETIMER0 => efm32_s1_hal::timer_le::InterruptHandler<efm32_s1_hal::peripherals::LeTimer0>;
 });
 
 #[embedded_test::tests]
 mod tests {
     use crate::Irqs;
     use defmt::info;
-    use efm32_hal::{
+    use efm32_s1_hal::{
         acmp::{self, Acmp},
         cmu::{Cmu, LfClockSource},
         dma::Dma,
@@ -69,7 +69,7 @@ mod tests {
     #[test]
     #[timeout(5)]
     fn letimer(p: Peripherals) {
-        use efm32_hal::timer_le::{self, LeTimer};
+        use efm32_s1_hal::timer_le::{self, LeTimer};
 
         let _clocks = Cmu::new(p.Cmu).with_lfa_clk(LfClockSource::LfRco).freeze();
         info!(

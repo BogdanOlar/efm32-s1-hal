@@ -7,7 +7,7 @@
 mod tests {
     use cortex_m::peripheral::DWT;
     use defmt::{assert, unwrap};
-    use efm32_hal::{
+    use efm32_s1_hal::{
         cmu::{Cmu, HfPerClockPrescaler},
         peripherals,
         usart::spi::{BitOrder, Config, SpiBlocking, SpiParts},

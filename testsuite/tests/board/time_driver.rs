@@ -6,7 +6,7 @@
 #[embedded_test::tests]
 mod tests {
     use defmt::assert;
-    use efm32_hal::cmu::LfClockSource;
+    use efm32_s1_hal::cmu::LfClockSource;
     use testsuite::{board::LFXO, time::delay_error_ppm};
 
     #[test]

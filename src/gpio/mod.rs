@@ -16,7 +16,7 @@
 //! | [`exti::ExtiInput`] | Input bound to an external interrupt                                        |
 //!
 //! ```rust,no_run
-//! let p = efm32_hal::init(Default::default());
+//! let p = efm32_s1_hal::init(Default::default());
 //!
 //! let mut led = Output::new(p.PF4, Level::Low, Drive::Primary);
 //! let btn = Input::new(p.PF6, Pull::None);

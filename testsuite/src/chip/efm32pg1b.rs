@@ -3,7 +3,7 @@
 //! `PD10` and `PD11` must be left unconnected. The other pins below are only used by the SPI tests, which drive the CLK
 //! and TX pins.
 
-use efm32_hal::{pac, peripherals};
+use efm32_s1_hal::{pac, peripherals};
 
 /// A peripheral or a pin, by its name in the tests: `peri!(p, SPI0_CLK)` is `p.PC8`
 #[rustfmt::skip]
