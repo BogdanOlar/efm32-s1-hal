@@ -42,18 +42,6 @@ embassy-futures = { version = "0.1", optional = true }
 # Used for testing the HAL CRC functions
 crc = { version = "3.4", optional = true }
 
-[dev-dependencies]
-#  Be able to print out types in `embedded-hal` when running the examples
-embedded-hal = { version = "1", features = ["defmt-03"] }
-# Panic handlers used by examples
-panic-halt = { version = "1.0" }
-panic-probe = { version = "1.0", features = ["print-defmt"] }
-# defmt RTT transport used by examples
-defmt-rtt = { version = "1.3" }
-# embassy
-embassy-executor = { version = "0.10", features = ["platform-cortex-m", "executor-thread", "defmt"] }
-embassy-time = { version = "0.5" }
-
 [features]
 default = []
 #! ### General
@@ -115,8 +103,6 @@ defmt = [
     "dep:defmt",
     "efm32-pac/defmt",
     "embassy-hal-internal/defmt",
-    "embassy-time/defmt",
-    "embassy-time/defmt-timestamp-uptime-us"
 ]
 #! ### Module level debugging
 ## Print out some `info!()` about events related to Spi DMA transaction, through `defmt` or `log` (whichever is enabled)
@@ -142,67 +128,3 @@ opt-level = "s"
 [profile.test]
 opt-level = "s"
 lto = true
-
-# ==== Examples ========================================================================================================
-
-[[example]]
-name = "cmu"
-required-features = ["defmt"]
-
-[[example]]
-name = "dma"
-required-features = [
-    "defmt",
-    "efemb-timdrv-letim0-hz-32_768",
-]
-
-[[example]]
-name = "dma_examples"
-required-features = [
-    "defmt",
-    "efemb-timdrv-letim0-hz-32_768"
-]
-
-[[example]]
-name = "em_exti"
-required-features = ["defmt", "qfn48", "efemb-timdrv-letim0-hz-32_768"]
-
-[[example]]
-name = "embassy_button"
-required-features = ["efemb-timdrv-letim0-hz-32_768", "defmt", "qfn48"]
-
-[[example]]
-name = "embassy_dma"
-required-features = ["efemb-timdrv-letim0-hz-32_768", "defmt"]
-
-[[example]]
-name = "embassy_example"
-required-features = ["efemb-timdrv-letim0-hz-32_768", "defmt"]
-# required-features = ["efemb-timdrv-letim0-hz-1_000"]
-
-[[example]]
-name = "gpio"
-required-features = ["defmt", "qfn48"]
-
-[[example]]
-name = "gpio_exti"
-# enabling the "efemb-timdrv-letim0-hz-32_768" feature in order to enable defmt timestamps
-required-features = ["defmt", "qfn48", "efemb-timdrv-letim0-hz-32_768"]
-
-[[example]]
-name = "spi"
-required-features = ["defmt", "qfn48"]
-
-[[example]]
-name = "spi_dma"
-required-features = ["defmt", "qfn48"]
-
-[[example]]
-name = "timer"
-required-features = ["defmt"]
-
-
-
-[[example]]
-name = "debug_reclaim"
-required-features = ["use_debug_pins_as_gpio", "qfn48"]
