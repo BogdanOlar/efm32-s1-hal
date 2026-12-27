@@ -1,19 +1,24 @@
 //! PWM on the outputs of a low energy timer
 //!
 //! ```rust,ignore
-//! let mut pwm = LePwm::new(p.LeTimer0, &clocks, 10)?
+//! const PERIOD: Ticks = Ticks::new(256).unwrap(); // checked at compile time
+//! let mut pwm = Pwm::new(p.LeTimer0, &clocks, PERIOD)?
 //!     .with_out0(p.PF4)
 //!     .with_out1(p.PF5);
 //! pwm.set_duty_cycle_percent(25)?;
+//!
+//! // Or choose a frequency in Hz
+//! pwm.set_frequency(10)?;
 //! ```
 
 use super::{LeTimer, LeTimerInstance, LeTimerPin};
+pub use crate::timer::{FrequencyError, pwm::Ticks};
 use crate::{
     cmu::Clocks,
     gpio::{Drive, Flex},
     interrupt::typelevel::Interrupt as _,
     pac::letimer::vals::{Out0loc, Out1loc, Ufoa0, Ufoa1},
-    timer::{FrequencyError, div_round, scale_duty},
+    timer::{div_round, scale_duty},
 };
 use core::convert::Infallible;
 use embassy_hal_internal::Peri;
@@ -25,25 +30,25 @@ use embedded_hal::pwm::{ErrorType, SetDutyCycle};
 /// cycle. Dropping the driver disconnects the pins, and stops the timer.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct LePwm<'d, T: LeTimerInstance> {
+pub struct Pwm<'d, T: LeTimerInstance> {
     timer: LeTimer<'d, T>,
     out0: Option<Flex<'d>>,
     out1: Option<Flex<'d>>,
     /// Frequency of the timer clock, in Hz
     clock: u32,
-    /// Period in ticks, which is also the duty cycle of 100 %
-    period: u16,
+    /// Also the duty cycle of 100 %
+    period: Ticks,
     duty: u16,
 }
 
-impl<'d, T: LeTimerInstance> LePwm<'d, T> {
-    /// New PWM driver, with a frequency in Hz, up to half of [`Clocks::lfa_clk`], and a duty cycle of 0
+impl<'d, T: LeTimerInstance> Pwm<'d, T> {
+    /// New PWM driver, with a period in ticks of the `LFACLK`, and a duty cycle of 0
     ///
-    /// See [`LePwm::set_frequency`] for the limits. The timer is clocked by the `LFACLK`, which must be configured, and
-    /// must not change afterwards. If it's off, no frequency can be reached.
-    pub fn new(peri: Peri<'d, T>, clocks: &Clocks, frequency: u32) -> Result<Self, FrequencyError> {
-        let clock = clocks.lfa_clk().unwrap_or(0);
-        let period = le_period(clock, frequency)?;
+    /// See [`Pwm::set_period`]. The timer is clocked by the `LFACLK`, which must be configured, and must not change
+    /// afterwards. This only fails if it's off.
+    pub fn new(peri: Peri<'d, T>, clocks: &Clocks, period: Ticks) -> Result<Self, FrequencyError> {
+        // The registers of the timer can only be accessed with its clock
+        let clock = clocks.lfa_clk().ok_or(FrequencyError)?;
 
         // The driver doesn't use the interrupt, which may not be bound
         T::Interrupt::disable();
@@ -66,6 +71,18 @@ impl<'d, T: LeTimerInstance> LePwm<'d, T> {
         pwm.update();
         pwm.timer.start();
         Ok(pwm)
+    }
+
+    /// New PWM driver, with a frequency in Hz, up to half of [`Clocks::lfa_clk`], and a duty cycle of 0
+    ///
+    /// See [`Pwm::set_frequency`] for the limits, and [`Pwm::new`] for the clock.
+    pub fn new_with_frequency(
+        peri: Peri<'d, T>,
+        clocks: &Clocks,
+        frequency: u32,
+    ) -> Result<Self, FrequencyError> {
+        let clock = clocks.lfa_clk().ok_or(FrequencyError)?;
+        Self::new(peri, clocks, frequency_to_ticks(clock, frequency)?)
     }
 
     /// Output the PWM on `pin`, as output 0 of the timer
@@ -98,35 +115,46 @@ impl<'d, T: LeTimerInstance> LePwm<'d, T> {
 
     /// Actual frequency in Hz, rounded
     ///
-    /// It can differ from the requested one, see [`LePwm::set_frequency`].
+    /// It can differ from the requested one, see [`Pwm::set_frequency`]. It's 0 for less than 0.5 Hz, which only
+    /// [`Pwm::set_period`] can reach.
     pub fn frequency(&self) -> u32 {
-        div_round(self.clock, u64::from(self.period)).unwrap_or(0) as u32
+        div_round(self.clock, u64::from(self.period.get())).unwrap_or(0) as u32
     }
 
     /// Change the frequency, in Hz
     ///
     /// The highest frequency is `LFACLK / 2`, and the lowest one is 1 Hz. Everything in between is accepted, but the
     /// period is rounded to a whole number of clock cycles: the result is within 1 % of the requested frequency up to
-    /// `LFACLK / 50`, and can be 25 % off near the highest one. [`LePwm::frequency`] returns the actual frequency.
+    /// `LFACLK / 50`, and can be 25 % off near the highest one. [`Pwm::frequency`] returns the actual frequency.
     ///
     /// The duty cycle stays the same, but [`SetDutyCycle::max_duty_cycle`] changes. One period can have another length
     /// than the old and the new one.
     pub fn set_frequency(&mut self, frequency: u32) -> Result<(), FrequencyError> {
-        let new = le_period(self.clock, frequency)?;
-        self.duty = scale_duty(self.duty, self.period, new);
-        self.period = new;
-        self.update();
+        self.set_period(frequency_to_ticks(self.clock, frequency)?);
         Ok(())
+    }
+
+    /// Change the period, in ticks of the `LFACLK`, instead of the frequency
+    ///
+    /// This chooses the resolution of the duty cycle: the number of ticks is also the [`SetDutyCycle::max_duty_cycle`],
+    /// and the top value of the timer (`COMP0`) is one less. The frequency is `LFACLK / ticks`.
+    ///
+    /// The duty cycle stays the same, rounded to the new resolution. One period can have another length than the old
+    /// and the new one.
+    pub fn set_period(&mut self, period: Ticks) {
+        self.duty = scale_duty(self.duty, self.period.get(), period.get());
+        self.period = period;
+        self.update();
     }
 
     /// Write the period and the duty cycle to the timer
     fn update(&mut self) {
         // The outputs are active for `COMP1` ticks, and idle for at least one (RM 19.3.6.3). So 100 % is a constant
         // idle level, since `COMP1` is never reached, with the inverted polarity.
-        let full = self.duty >= self.period;
+        let full = self.duty >= self.period.get();
 
         let p = self.timer.peri.regs();
-        p.comp0().write(|w| w.set_comp0(self.period - 1));
+        p.comp0().write(|w| w.set_comp0(self.period.get() - 1));
         p.comp1().write(|w| w.set_comp1(self.duty));
         p.ctrl().write(|w| {
             w.set_comp0top(true);
@@ -138,21 +166,21 @@ impl<'d, T: LeTimerInstance> LePwm<'d, T> {
     }
 }
 
-/// Period of the timer in ticks. It's at most `u16::MAX`, since it's also the maximum duty cycle.
-fn le_period(clock: u32, frequency: u32) -> Result<u16, FrequencyError> {
+/// Period of the timer for a frequency in Hz
+fn frequency_to_ticks(clock: u32, frequency: u32) -> Result<Ticks, FrequencyError> {
     // The shortest period is 2 ticks. Don't round shorter ones up to it
     if frequency > clock / 2 {
         return Err(FrequencyError);
     }
 
     div_round(clock, u64::from(frequency))
-        .and_then(|period| u16::try_from(period).ok())
+        .and_then(|ticks| Ticks::new(ticks as u32))
         .ok_or(FrequencyError)
 }
 
-impl<'d, T: LeTimerInstance> SetDutyCycle for LePwm<'d, T> {
+impl<'d, T: LeTimerInstance> SetDutyCycle for Pwm<'d, T> {
     fn max_duty_cycle(&self) -> u16 {
-        self.period
+        self.period.get()
     }
 
     /// The change can shorten or skip one pulse, since the timer doesn't wait for the end of the period
@@ -163,11 +191,11 @@ impl<'d, T: LeTimerInstance> SetDutyCycle for LePwm<'d, T> {
     }
 }
 
-impl<'d, T: LeTimerInstance> ErrorType for LePwm<'d, T> {
+impl<'d, T: LeTimerInstance> ErrorType for Pwm<'d, T> {
     type Error = Infallible;
 }
 
-impl<'d, T: LeTimerInstance> Drop for LePwm<'d, T> {
+impl<'d, T: LeTimerInstance> Drop for Pwm<'d, T> {
     fn drop(&mut self) {
         // Disconnect the pins first, so that they don't glitch to their GPIO output level when they aren't routed any
         // more

@@ -21,7 +21,7 @@ mod tests {
     use efm32_s1_hal::{
         cmu::Cmu,
         timer::{
-            pwm::{Pwm, PwmCounter},
+            pwm::{self, Prescaler, Pwm, Ticks},
             CcConfig, CcCtrlMode, Config, FrequencyError, Interrupt, Timer, TimerInstance,
         },
         Peripherals,
@@ -92,7 +92,7 @@ mod tests {
             let clocks = Cmu::new($p.Cmu).freeze();
             let period = clocks.hf_core_clk() / FREQUENCY;
             $({
-                let pwm = unwrap!(Pwm::new(peri!($p, $timer).reborrow(), &clocks, FREQUENCY));
+                let pwm = unwrap!(Pwm::new_with_frequency(peri!($p, $timer).reborrow(), &clocks, FREQUENCY));
                 let pin = peri!($p, $pin).reborrow();
                 let is_high = is_high(&pin);
                 let mut output = pwm.channels.$channel.into_output(pin);
@@ -120,13 +120,17 @@ mod tests {
     #[test]
     #[timeout(5)]
     fn pwm_drop(mut p: Peripherals) {
-        fn is_running<T: TimerInstance>(_counter: &PwmCounter<T>) -> bool {
+        fn is_running<T: TimerInstance>(_counter: &pwm::Counter<T>) -> bool {
             T::REGS.status().read().running()
         }
 
         let clocks = Cmu::new(p.Cmu).freeze();
         let period = clocks.hf_core_clk() / FREQUENCY;
-        let pwm = unwrap!(Pwm::new(peri!(p, TIMER_3CH), &clocks, FREQUENCY));
+        let pwm = unwrap!(Pwm::new_with_frequency(
+            peri!(p, TIMER_3CH),
+            &clocks,
+            FREQUENCY
+        ));
         let is_high = is_high(&peri!(p, TIMER_3CH_CC1));
         assert!(!is_running(&pwm.counter));
 
@@ -176,16 +180,33 @@ mod tests {
         (end.wrapping_sub(start) / periods, high / periods)
     }
 
+    /// Check the period of a PWM with a duty cycle of 25 %, in core clock cycles
+    fn check_period(is_high: impl Fn() -> bool, periods: u32, expected: u32, tolerance: u32) {
+        let (period, high) = measure(is_high, periods);
+        assert!(
+            period.abs_diff(expected) <= tolerance && high.abs_diff(expected / 4) <= tolerance,
+            "high for {} of {} cycles, not {} of {}",
+            high,
+            period,
+            expected / 4,
+            expected
+        );
+    }
+
+    /// Uncertainty of the times measured by [`check_period`], in core clock cycles
+    const TOLERANCE: u32 = 40;
+
     /// The frequency is the requested one with all kinds of prescalers, and changing it keeps the duty cycles
     #[test]
     #[timeout(10)]
     fn pwm_frequency(p: Peripherals) {
-        /// Uncertainty of the measured times, in core clock cycles
-        const TOLERANCE: u32 = 40;
-
         let clocks = Cmu::new(p.Cmu).freeze();
         let clock = clocks.hf_core_clk();
-        let mut pwm = unwrap!(Pwm::new(peri!(p, TIMER_3CH), &clocks, FREQUENCY));
+        let mut pwm = unwrap!(Pwm::new_with_frequency(
+            peri!(p, TIMER_3CH),
+            &clocks,
+            FREQUENCY
+        ));
         let quarter_is_high = is_high(&peri!(p, TIMER_3CH_CC0));
         let full_is_high = is_high(&peri!(p, TIMER_3CH_CC1));
         let mut quarter = pwm.channels.ch0.into_output(peri!(p, TIMER_3CH_CC0));
@@ -204,21 +225,12 @@ mod tests {
             unwrap!(pwm.counter.set_frequency(frequency));
             assert!(pwm.counter.frequency().abs_diff(frequency) <= frequency / 500);
 
-            let (period, high) = measure(&quarter_is_high, periods);
             let expected = clock / frequency;
-            assert!(
-                period.abs_diff(expected) <= expected / 500 + TOLERANCE,
-                "{} Hz: period of {} cycles, not {}",
-                frequency,
-                period,
-                expected
-            );
-            assert!(
-                high.abs_diff(expected / 4) <= expected / 500 + TOLERANCE,
-                "{} Hz: high for {} of {} cycles",
-                frequency,
-                high,
-                expected
+            check_period(
+                &quarter_is_high,
+                periods,
+                expected,
+                expected / 500 + TOLERANCE,
             );
 
             assert_eq!(quarter.max_duty_cycle(), full.max_duty_cycle());
@@ -228,6 +240,57 @@ mod tests {
         }
     }
 
+    /// The user can also choose the prescaler and the period, which is the resolution of the duty cycles
+    #[test]
+    #[timeout(5)]
+    fn pwm_period(p: Peripherals) {
+        let clocks = Cmu::new(p.Cmu).freeze();
+        const PERIOD: Ticks = Ticks::new(1_000).unwrap();
+        let mut pwm = Pwm::new(peri!(p, TIMER_3CH), &clocks, Prescaler::Div4, PERIOD);
+        let is_high = is_high(&peri!(p, TIMER_3CH_CC0));
+        let mut output = pwm.channels.ch0.into_output(peri!(p, TIMER_3CH_CC0));
+        assert_eq!(output.max_duty_cycle(), 1_000);
+        unwrap!(output.set_duty_cycle(250).ok());
+        check_period(&is_high, 20, 4 * 1_000, TOLERANCE);
+
+        for (prescaler, divider, ticks) in [
+            (Prescaler::Div16, 16, 256),
+            (Prescaler::Div1, 1, 65_535),
+            (Prescaler::Div1024, 1_024, 8),
+        ] {
+            assert_eq!(u32::from(prescaler.divider()), divider);
+            pwm.counter
+                .set_period(prescaler, unwrap!(Ticks::new(ticks)));
+            assert_eq!(u32::from(output.max_duty_cycle()), ticks);
+            let expected = divider * ticks;
+            assert_eq!(
+                pwm.counter.frequency(),
+                (clocks.hf_per_clk() + expected / 2) / expected
+            );
+            check_period(&is_high, 20, expected, TOLERANCE);
+        }
+
+        // The longest period still allows a duty cycle of 100 %
+        pwm.counter.set_period(Prescaler::Div1, Ticks::MAX);
+        unwrap!(output.set_duty_cycle_fully_on().ok());
+        asm::delay(3 * 65_536);
+        let start = DWT::cycle_count();
+        while DWT::cycle_count().wrapping_sub(start) < 3 * 65_536 {
+            assert!(is_high());
+        }
+    }
+
+    #[test]
+    #[timeout(5)]
+    fn pwm_ticks_limits(_p: Peripherals) {
+        for ticks in [0, 1, 65_536, 65_536 + 256, u32::MAX] {
+            assert_eq!(Ticks::new(ticks), None, "{} ticks", ticks);
+        }
+        assert_eq!(Ticks::new(2), Some(Ticks::MIN));
+        assert_eq!(Ticks::new(65_535), Some(Ticks::MAX));
+        assert_eq!(unwrap!(Ticks::new(256)).get(), 256);
+    }
+
     #[test]
     #[timeout(5)]
     fn pwm_frequency_limits(mut p: Peripherals) {
@@ -235,12 +298,16 @@ mod tests {
         let clock = clocks.hf_per_clk();
 
         for frequency in [0, clock / 2 + 1, clock, u32::MAX] {
-            let pwm = Pwm::new(peri!(p, TIMER_3CH).reborrow(), &clocks, frequency);
+            let pwm = Pwm::new_with_frequency(peri!(p, TIMER_3CH).reborrow(), &clocks, frequency);
             assert_eq!(pwm.err(), Some(FrequencyError), "{} Hz", frequency);
         }
 
         // A period of two ticks is the shortest one. An error changes nothing.
-        let mut pwm = unwrap!(Pwm::new(peri!(p, TIMER_3CH), &clocks, clock / 2));
+        let mut pwm = unwrap!(Pwm::new_with_frequency(
+            peri!(p, TIMER_3CH),
+            &clocks,
+            clock / 2
+        ));
         assert_eq!(pwm.counter.set_frequency(0), Err(FrequencyError));
         assert_eq!(pwm.counter.frequency(), clock / 2);
         unwrap!(pwm.counter.set_frequency(1));
@@ -298,15 +365,17 @@ mod tests {
     #[test]
     #[timeout(10)]
     fn letimer_pwm(mut p: Peripherals) {
-        use efm32_s1_hal::{cmu::LfClockSource, timer_le::pwm::LePwm};
+        use efm32_s1_hal::{cmu::LfClockSource, timer_le};
 
         let clocks = Cmu::new(p.Cmu).with_lfa_clk(LfClockSource::LfRco).freeze();
         let is_high0 = is_high(&peri!(p, LETIMER_OUT0));
         let is_high1 = is_high(&peri!(p, LETIMER_OUT1));
         let is_high: [&dyn Fn() -> bool; 2] = [&is_high0, &is_high1];
-        let mut pwm = unwrap!(LePwm::new(p.LeTimer0, &clocks, 500))
-            .with_out0(peri!(p, LETIMER_OUT0).reborrow())
-            .with_out1(peri!(p, LETIMER_OUT1).reborrow());
+        let mut pwm = unwrap!(timer_le::pwm::Pwm::new_with_frequency(
+            p.LeTimer0, &clocks, 500
+        ))
+        .with_out0(peri!(p, LETIMER_OUT0).reborrow())
+        .with_out1(peri!(p, LETIMER_OUT1).reborrow());
         check_pwm("LETIMER", &mut pwm, is_high, clocks.hf_core_clk() / 500);
 
         unwrap!(pwm.set_duty_cycle_percent(25).ok());
@@ -316,21 +385,17 @@ mod tests {
             let expected = clocks.hf_core_clk() / pwm.frequency();
             assert!(pwm.frequency().abs_diff(frequency) <= frequency / 50);
             for is_high in is_high {
-                let (period, high) = measure(is_high, periods);
-                assert!(
-                    period.abs_diff(expected) <= expected / 20,
-                    "{} Hz: period of {} cycles, not {}",
-                    frequency,
-                    period,
-                    expected
-                );
-                assert!(
-                    high.abs_diff(expected / 4) <= expected / 20,
-                    "{} Hz: high for {} of {} cycles",
-                    frequency,
-                    high,
-                    expected
-                );
+                check_period(is_high, periods, expected, expected / 20);
+            }
+        }
+
+        // The resolution of the duty cycle is the period
+        for (ticks, periods) in [(256, 20), (40, 100)] {
+            pwm.set_period(unwrap!(Ticks::new(ticks)));
+            assert_eq!(u32::from(pwm.max_duty_cycle()), ticks);
+            let expected = clocks.hf_core_clk() / 32 * ticks / 1_024;
+            for is_high in is_high {
+                check_period(is_high, periods, expected, expected / 20);
             }
         }
 
@@ -343,20 +408,31 @@ mod tests {
     #[test]
     #[timeout(5)]
     fn letimer_pwm_frequency_limits(mut p: Peripherals) {
-        use efm32_s1_hal::{cmu::LfClockSource, timer_le::pwm::LePwm};
+        use efm32_s1_hal::{cmu::LfClockSource, timer_le};
 
         // The clock is off
         let cmu = unsafe { p.Cmu.clone_unchecked() };
-        let pwm = LePwm::new(p.LeTimer0.reborrow(), &Cmu::new(cmu).freeze(), 100);
+        let pwm = timer_le::pwm::Pwm::new_with_frequency(
+            p.LeTimer0.reborrow(),
+            &Cmu::new(cmu).freeze(),
+            100,
+        );
+        assert_eq!(pwm.err(), Some(FrequencyError));
+        let cmu = unsafe { p.Cmu.clone_unchecked() };
+        let pwm =
+            timer_le::pwm::Pwm::new(p.LeTimer0.reborrow(), &Cmu::new(cmu).freeze(), Ticks::MAX);
         assert_eq!(pwm.err(), Some(FrequencyError));
 
         let clocks = Cmu::new(p.Cmu).with_lfa_clk(LfClockSource::LfRco).freeze();
         for frequency in [0, 16_385, 32_768, u32::MAX] {
-            let pwm = LePwm::new(p.LeTimer0.reborrow(), &clocks, frequency);
+            let pwm =
+                timer_le::pwm::Pwm::new_with_frequency(p.LeTimer0.reborrow(), &clocks, frequency);
             assert_eq!(pwm.err(), Some(FrequencyError), "{} Hz", frequency);
         }
 
-        let mut pwm = unwrap!(LePwm::new(p.LeTimer0, &clocks, 16_384));
+        let mut pwm = unwrap!(timer_le::pwm::Pwm::new_with_frequency(
+            p.LeTimer0, &clocks, 16_384
+        ));
         assert_eq!(pwm.set_frequency(0), Err(FrequencyError));
         assert_eq!(pwm.frequency(), 16_384);
         unwrap!(pwm.set_frequency(1));

@@ -21,7 +21,7 @@ mod tests {
             LfBClockSource, LfClockSource,
         },
         rtcc::{self, RtTimer},
-        timer::{Config, Presc, Timer},
+        timer::{Config, Prescaler, Timer},
         Peripherals,
     };
     use testsuite::board::{HFXO, LFXO};
@@ -68,7 +68,7 @@ mod tests {
             p.Timer1.reborrow(),
             Irqs,
             &Config {
-                presc: Presc::Div16,
+                prescaler: Prescaler::Div16,
                 ..Default::default()
             },
         );

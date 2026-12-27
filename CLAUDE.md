@@ -129,8 +129,8 @@ be bound. Features which start with `_` are private.
   binding is a compile error. Your own `Handler` can be bound to the same interrupt, but list it **before** the HAL's
   handler, which clears the flags of the enabled interrupts. Flags of disabled interrupts are left alone, for polling.
 - **Clocks:** set them in `Config::clocks`, or later with the `Cmu` builder. `Cmu::new(p.Cmu).freeze()` returns `Clocks`,
-  with the current frequencies. The low frequency clocks are off by default: configure `lfa` before using `LeTimer` or
-  `LePwm`, and `lfe` before using `RtTimer`. The embassy time driver configures its own.
+  with the current frequencies. The low frequency clocks are off by default: configure `lfa` before using the drivers
+  of `timer_le`, and `lfe` before using `RtTimer`. The embassy time driver configures its own.
 - **PAC access:** `efm32_s1_hal::pac` is the register access crate, for what the HAL doesn't cover.
 
 ### Drivers
@@ -141,9 +141,9 @@ be bound. Features which start with `_` are private.
 | `gpio::exti` | `ExtiInput::new(p.PF6, p.Exti4, pull, Irqs)`, same group of 4 for pin and Exti number | digital, async `Wait` |
 | `timer` | `Timer::new(p.Timer0, Irqs, &config)` | |
 | `timer::delay` | `Delay::new(p.Timer0, &clocks)` | `DelayNs` |
-| `timer::pwm` | `Pwm::new(p.Timer0, &clocks, 1_000)?` (Hz), then `channels.chN.into_output(pin)` | `SetDutyCycle` |
+| `timer::pwm` | `Pwm::new(p.Timer0, &clocks, prescaler, ticks)`, then `channels.chN.into_output(pin)` | `SetDutyCycle` |
 | `timer_le` | `LeTimer::new(p.LeTimer0, Irqs, &config)` | |
-| `timer_le::pwm` | `LePwm::new(p.LeTimer0, &clocks, 100)?` (Hz), then `.with_out0(pin)` and/or `.with_out1(pin)` | `SetDutyCycle` |
+| `timer_le::pwm` | `Pwm::new(p.LeTimer0, &clocks, ticks)?`, then `.with_out0(pin)` and/or `.with_out1(pin)` | `SetDutyCycle` |
 | `rtcc` | `RtTimer::new(p.Rtcc, Irqs, &config)` | |
 | `acmp` | `Acmp::new(p.Acmp0, Irqs, &config)` | |
 | `dma` | `Dma::init(p.Ldma, Irqs)`, then `ch0`..`ch7` | |
@@ -162,6 +162,8 @@ singletons exist, but do nothing.
   otherwise transfers can hang (errata USART_E203).
 - The SPI drivers don't control the chip select: use an `Output`, for example with `embedded-hal-bus`.
 - `Timer`, `Pwm` and `Delay` each take a whole timer, so PWM and delays need two timers.
+- The PWM drivers also take a frequency in Hz (`new_with_frequency`, `set_frequency`), up to half the clock of the timer. It's
+  rounded to a whole number of timer ticks, which makes a difference near the upper end.
 - `gpio::exti::mmio::exti_edge_select` can raise the interrupt flag without an edge. `ExtiInput::set_edge` handles that.
 - With an Embassy feature, the binary needs `embassy-time`'s `defmt-timestamp-uptime-us` feature, or its own
   `defmt::timestamp!`, to get timestamps in the logs.

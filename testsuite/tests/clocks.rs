@@ -14,7 +14,10 @@ mod tests {
             ClockConfig, Cmu, DbgClockSource, HfClockPrescaler, HfClockSource, HfPerClockPrescaler,
             LfBClockSource, LfClockSource,
         },
-        timer::{delay::Delay, pwm::Pwm},
+        timer::{
+            delay::Delay,
+            pwm::{Prescaler, Pwm, Ticks},
+        },
         Peripherals,
     };
     use embedded_hal::delay::DelayNs;
@@ -104,7 +107,7 @@ mod tests {
             let cycles_per_us = clocks.hf_core_clk() / 1_000_000;
 
             // The configuration of the previous driver doesn't matter
-            unwrap!(Pwm::new(p.Timer0.reborrow(), &clocks, 100));
+            Pwm::new(p.Timer0.reborrow(), &clocks, Prescaler::Div8, Ticks::MIN);
             let mut delay = Delay::new(p.Timer0.reborrow(), &clocks);
 
             // Start the short delays at different moments of a timer tick

@@ -1,15 +1,17 @@
 //! PWM on the outputs of a timer
 //!
 //! ```rust,ignore
-//! let mut pwm = Pwm::new(p.Timer0, &clocks, 1_000)?;
+//! const PERIOD: Ticks = Ticks::new(1_000).unwrap(); // checked at compile time
+//! let mut pwm = Pwm::new(p.Timer0, &clocks, Prescaler::Div16, PERIOD);
 //! let mut led = pwm.channels.ch0.into_output(p.PF4);
 //! led.set_duty_cycle_percent(25)?;
 //!
-//! // Still possible after taking the channels
+//! // Or choose a frequency in Hz. This is still possible after taking the channels.
 //! pwm.counter.set_frequency(2_000)?;
 //! ```
 
-use super::{CcCtrlMode, FrequencyError, Presc, TimerInstance, TimerPin, div_round, scale_duty};
+use super::{CcCtrlMode, SealedChannels, TimerInstance, TimerPin, channels, div_round, scale_duty};
+pub use super::{FrequencyError, Prescaler};
 use crate::{
     cmu::Clocks,
     gpio::{Drive, Flex},
@@ -20,47 +22,67 @@ use embedded_hal::pwm::{ErrorType, SetDutyCycle};
 
 /// PWM driver, with the same frequency for all the channels of the timer
 ///
-/// The timer runs while there is at least one [`PwmOutput`].
+/// The timer runs while there is at least one [`Output`].
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Pwm<'d, T: TimerInstance> {
     /// Sets the frequency
-    pub counter: PwmCounter<'d, T>,
+    pub counter: Counter<'d, T>,
     /// The channels, which can be converted to outputs
     pub channels: T::PwmChannels<'d>,
 }
 
 impl<'d, T: TimerInstance> Pwm<'d, T> {
+    /// New PWM driver, with a prescaler and a period in timer ticks
+    ///
+    /// See [`Counter::set_period`]. The timer is clocked by the `HFPERCLK`, whose frequency must not change afterwards.
+    pub fn new(peri: Peri<'d, T>, clocks: &Clocks, prescaler: Prescaler, period: Ticks) -> Self {
+        let mut pwm = Self::new_stopped(peri, clocks);
+        pwm.counter.set_period(prescaler, period);
+        pwm
+    }
+
     /// New PWM driver, with a frequency in Hz, up to half of [`Clocks::hf_per_clk`]
     ///
-    /// See [`PwmCounter::set_frequency`] for the limits. The timer is clocked by the `HFPERCLK`, whose frequency must
-    /// not change afterwards.
-    pub fn new(peri: Peri<'d, T>, clocks: &Clocks, frequency: u32) -> Result<Self, FrequencyError> {
-        super::reset(&peri);
-        let channels = super::SealedChannels::new(&peri);
-        let mut counter = PwmCounter {
-            peri,
-            clock: clocks.hf_per_clk(),
-        };
-        counter.set_frequency(frequency)?;
+    /// See [`Counter::set_frequency`] for the limits. The timer is clocked by the `HFPERCLK`, whose frequency must not
+    /// change afterwards.
+    pub fn new_with_frequency(
+        peri: Peri<'d, T>,
+        clocks: &Clocks,
+        frequency: u32,
+    ) -> Result<Self, FrequencyError> {
+        let mut pwm = Self::new_stopped(peri, clocks);
+        pwm.counter.set_frequency(frequency)?;
+        Ok(pwm)
+    }
 
-        Ok(Self { counter, channels })
+    /// New PWM driver, whose period isn't set yet
+    fn new_stopped(peri: Peri<'d, T>, clocks: &Clocks) -> Self {
+        super::reset(&peri);
+        Self {
+            channels: SealedChannels::new(&peri),
+            counter: Counter {
+                peri,
+                clock: clocks.hf_per_clk(),
+            },
+        }
     }
 }
 
 /// Counter of a [`Pwm`], which sets the frequency of all its outputs
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct PwmCounter<'d, T: TimerInstance> {
+pub struct Counter<'d, T: TimerInstance> {
     peri: Peri<'d, T>,
     /// Frequency of the timer clock before the timer's prescaler, in Hz
     clock: u32,
 }
 
-impl<'d, T: TimerInstance> PwmCounter<'d, T> {
+impl<'d, T: TimerInstance> Counter<'d, T> {
     /// Actual frequency in Hz, rounded
     ///
-    /// It can differ from the requested one, see [`PwmCounter::set_frequency`].
+    /// It can differ from the requested one, see [`Counter::set_frequency`]. It's 0 for less than 0.5 Hz, which only
+    /// [`Counter::set_period`] can reach.
     pub fn frequency(&self) -> u32 {
         let p = self.peri.regs();
         let presc = p.ctrl().read().presc().to_bits();
@@ -72,7 +94,7 @@ impl<'d, T: TimerInstance> PwmCounter<'d, T> {
     /// The highest frequency is `HFPERCLK / 2`, and the lowest one is `HFPERCLK / 67_107_840`, which is less than 1 Hz
     /// unless the `HFPERCLK` is faster than 67 MHz. Everything in between is accepted, but the period is rounded to a
     /// whole number of timer ticks: the result is within 1 % of the requested frequency up to `HFPERCLK / 50`, and can
-    /// be 25 % off near the highest one. [`PwmCounter::frequency`] returns the actual frequency.
+    /// be 25 % off near the highest one. [`Counter::frequency`] returns the actual frequency.
     ///
     /// The outputs keep their duty cycles, but [`SetDutyCycle::max_duty_cycle`] changes. One period can have another
     /// length than the old and the new one.
@@ -82,15 +104,31 @@ impl<'d, T: TimerInstance> PwmCounter<'d, T> {
             return Err(FrequencyError);
         }
 
-        // The smallest prescaler has the best resolution. The period is at most `u16::MAX`, since a duty cycle of 100 %
-        // is a compare value of one period
-        let (presc, new) = (0..=Presc::Div1024.to_bits())
-            .filter_map(|presc| {
-                Some((presc, div_round(self.clock, u64::from(frequency) << presc)?))
+        // The smallest prescaler has the best resolution
+        let (prescaler, period) = Prescaler::ALL
+            .into_iter()
+            .find_map(|prescaler| {
+                let ticks = div_round(
+                    self.clock,
+                    u64::from(frequency) * u64::from(prescaler.divider()),
+                )?;
+                Some((prescaler, Ticks::new(ticks as u32)?))
             })
-            .find_map(|(presc, period)| Some((presc, u16::try_from(period).ok()?)))
             .ok_or(FrequencyError)?;
+        self.set_period(prescaler, period);
+        Ok(())
+    }
 
+    /// Change the prescaler and the period, in timer ticks, instead of the frequency
+    ///
+    /// This chooses the resolution of the duty cycle: the number of ticks is also the [`SetDutyCycle::max_duty_cycle`]
+    /// of the outputs, and the top value of the timer (`TOP`) is one less. The frequency is
+    /// `HFPERCLK / (prescaler * ticks)`.
+    ///
+    /// The outputs keep their duty cycles, rounded to the new resolution. One period can have another length than the
+    /// old and the new one.
+    pub fn set_period(&mut self, prescaler: Prescaler, period: Ticks) {
+        let ticks = period.get();
         let p = self.peri.regs();
         // The outputs can be in use by code with another priority
         critical_section::with(|_| {
@@ -100,16 +138,49 @@ impl<'d, T: TimerInstance> PwmCounter<'d, T> {
                 let duty = p.cc(channel).ccvb().read().ccvb();
                 p.cc(channel)
                     .ccvb()
-                    .write(|w| w.set_ccvb(scale_duty(duty, old, new)));
+                    .write(|w| w.set_ccvb(scale_duty(duty, old, ticks)));
             }
             // The buffer is only loaded while the timer is running
             if !p.status().read().running() {
-                p.top().write(|w| w.set_top(new - 1));
+                p.top().write(|w| w.set_top(ticks - 1));
             }
-            p.topb().write(|w| w.set_topb(new - 1));
-            p.ctrl().modify(|w| w.set_presc(Presc::from_bits(presc)));
+            p.topb().write(|w| w.set_topb(ticks - 1));
+            p.ctrl().modify(|w| w.set_presc(prescaler.presc()));
         });
-        Ok(())
+    }
+}
+
+/// PWM period, in ticks of the timer: from 2 to 65535
+///
+/// The number of ticks is also the [`SetDutyCycle::max_duty_cycle`]. That's why it can't be 65536, which wouldn't fit
+/// in the 16 bits of a duty cycle.
+///
+/// A constant is checked at compile time:
+///
+/// ```rust,ignore
+/// const PERIOD: Ticks = Ticks::new(256).unwrap();
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Ticks(u16);
+
+impl Ticks {
+    /// Shortest period
+    pub const MIN: Self = Self(2);
+    /// Longest period
+    pub const MAX: Self = Self(u16::MAX);
+
+    /// Period with the given number of ticks. `None` if it's less than [`Ticks::MIN`] or more than [`Ticks::MAX`].
+    pub const fn new(ticks: u32) -> Option<Self> {
+        if ticks < Self::MIN.0 as u32 || ticks > Self::MAX.0 as u32 {
+            return None;
+        }
+        Some(Self(ticks as u16))
+    }
+
+    /// Number of ticks
+    pub const fn get(self) -> u16 {
+        self.0
     }
 }
 
@@ -123,11 +194,11 @@ fn max_duty(regs: crate::pac::timer::Timer) -> u16 {
 /// PWM channel, which isn't connected to a pin yet
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct PwmChannel<'d, T: TimerInstance, const CN: u8> {
+pub struct Channel<'d, T: TimerInstance, const CN: u8> {
     peri: Peri<'d, T>,
 }
 
-impl<'d, T: TimerInstance, const CN: u8> PwmChannel<'d, T, CN> {
+impl<'d, T: TimerInstance, const CN: u8> Channel<'d, T, CN> {
     /// The channel is turned off. The clock of the timer must be enabled.
     pub(super) fn new(peri: &Peri<'d, T>) -> Self {
         // SAFETY: each channel only changes its own registers, and the shared ones in a critical section
@@ -141,8 +212,8 @@ impl<'d, T: TimerInstance, const CN: u8> PwmChannel<'d, T, CN> {
 
     /// Output the PWM on `pin`, with a duty cycle of 0
     ///
-    /// The pin is configured as a push-pull output. Dropping the [`PwmOutput`] disconnects it.
-    pub fn into_output(self, pin: Peri<'d, impl TimerPin<T, CN>>) -> PwmOutput<'d, T> {
+    /// The pin is configured as a push-pull output. Dropping the [`Output`] disconnects it.
+    pub fn into_output(self, pin: Peri<'d, impl TimerPin<T, CN>>) -> Output<'d, T> {
         let p = self.peri.regs();
         let channel = CN as usize;
         let loc = pin.loc();
@@ -163,7 +234,7 @@ impl<'d, T: TimerInstance, const CN: u8> PwmChannel<'d, T, CN> {
         let mut pin = Flex::new(pin);
         pin.set_as_output(Drive::Primary);
 
-        PwmOutput {
+        Output {
             peri: self.peri,
             pin,
             channel: CN,
@@ -171,19 +242,22 @@ impl<'d, T: TimerInstance, const CN: u8> PwmChannel<'d, T, CN> {
     }
 }
 
-/// PWM output on a pin, see [`PwmChannel::into_output`]
+channels!(Channels3, Channel, 3: ch0 0, ch1 1, ch2 2);
+channels!(Channels4, Channel, 4: ch0 0, ch1 1, ch2 2, ch3 3);
+
+/// PWM output on a pin, see [`Channel::into_output`]
 ///
 /// All the outputs of a timer have the same type, so they can be stored in an array. Dropping an output disconnects its
 /// pin, and dropping the last one also stops the timer.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct PwmOutput<'d, T: TimerInstance> {
+pub struct Output<'d, T: TimerInstance> {
     peri: Peri<'d, T>,
     pin: Flex<'d>,
     channel: u8,
 }
 
-impl<'d, T: TimerInstance> SetDutyCycle for PwmOutput<'d, T> {
+impl<'d, T: TimerInstance> SetDutyCycle for Output<'d, T> {
     fn max_duty_cycle(&self) -> u16 {
         max_duty(self.peri.regs())
     }
@@ -200,11 +274,11 @@ impl<'d, T: TimerInstance> SetDutyCycle for PwmOutput<'d, T> {
     }
 }
 
-impl<'d, T: TimerInstance> ErrorType for PwmOutput<'d, T> {
+impl<'d, T: TimerInstance> ErrorType for Output<'d, T> {
     type Error = Infallible;
 }
 
-impl<'d, T: TimerInstance> Drop for PwmOutput<'d, T> {
+impl<'d, T: TimerInstance> Drop for Output<'d, T> {
     fn drop(&mut self) {
         // Disconnect the pin first, so that it doesn't glitch to its GPIO output level when it isn't routed any more
         self.pin.set_as_disconnected();

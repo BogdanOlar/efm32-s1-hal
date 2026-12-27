@@ -1,6 +1,6 @@
 //! Low Energy Timer
 //!
-//! [`LeTimer`] counts time, with interrupts. [`pwm::LePwm`] is a PWM output on up to two pins. Each of them takes the
+//! [`LeTimer`] counts time, with interrupts. [`pwm::Pwm`] is a PWM output on up to two pins. Each of them takes the
 //! whole timer.
 
 #[cfg(feature = "_efemb")]

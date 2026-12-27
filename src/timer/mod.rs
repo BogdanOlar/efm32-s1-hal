@@ -15,19 +15,17 @@ pub mod pwm;
 
 pub use crate::pac::timer::vals::{
     CcCtrlCmoa, CcCtrlIcEdge, CcCtrlIcEvCtrl, CcCtrlMode, CcCtrlPrsSel, CcLoc, Clksel, CtrlMode,
-    Presc,
 };
 use crate::{
     Sealed, SingleCycleRMW,
     fmt::Format,
     gpio::Pin,
     interrupt::{self, typelevel::Interrupt as _},
-    pac::timer::regs::Ifs,
+    pac::timer::{regs::Ifs, vals::Presc},
     peripherals, prs,
 };
 use core::marker::PhantomData;
 use embassy_hal_internal::Peri;
-use pwm::PwmChannel;
 
 /// Timer peripheral ID
 #[derive(Debug, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
@@ -56,7 +54,7 @@ pub trait TimerInstance: Sealed + embassy_hal_internal::PeripheralType + 'static
     /// Capture/Compare channels of this timer instance: [`Channels3`] or [`Channels4`]
     #[allow(private_bounds)]
     type Channels<'d>: SealedChannels<'d, Self> + Format;
-    /// PWM channels of this timer instance: [`PwmChannels3`] or [`PwmChannels4`]
+    /// PWM channels of this timer instance: [`pwm::Channels3`] or [`pwm::Channels4`]
     #[allow(private_bounds)]
     type PwmChannels<'d>: SealedChannels<'d, Self> + Format;
 
@@ -77,7 +75,7 @@ impl TimerInstance for peripherals::Timer0 {
     const ID: TimerId = TimerId::Timer0;
     type Interrupt = interrupt::typelevel::TIMER0;
     type Channels<'d> = Channels3<'d, Self>;
-    type PwmChannels<'d> = PwmChannels3<'d, Self>;
+    type PwmChannels<'d> = pwm::Channels3<'d, Self>;
 }
 
 impl Sealed for peripherals::Timer1 {}
@@ -86,7 +84,7 @@ impl TimerInstance for peripherals::Timer1 {
     const ID: TimerId = TimerId::Timer1;
     type Interrupt = interrupt::typelevel::TIMER1;
     type Channels<'d> = Channels4<'d, Self>;
-    type PwmChannels<'d> = PwmChannels4<'d, Self>;
+    type PwmChannels<'d> = pwm::Channels4<'d, Self>;
 }
 
 /// Enable the clock of the timer, and stop it, with the reset values in the registers which don't belong to a channel:
@@ -185,7 +183,7 @@ impl<'d, T: TimerInstance> Timer<'d, T> {
             w.set_sync(config.synchronized);
             w.set_osmen(config.one_shot);
             w.set_clksel(config.clock);
-            w.set_presc(config.presc);
+            w.set_presc(config.prescaler.presc());
         });
         p.cnt().write(|w| w.set_cnt(config.count));
         p.top().write(|w| w.set_top(config.top));
@@ -443,10 +441,10 @@ macro_rules! channels {
     };
 }
 
+use channels;
+
 channels!(Channels3, Channel, 3: ch0 0, ch1 1, ch2 2);
 channels!(Channels4, Channel, 4: ch0 0, ch1 1, ch2 2, ch3 3);
-channels!(PwmChannels3, PwmChannel, 3: ch0 0, ch1 1, ch2 2);
-channels!(PwmChannels4, PwmChannel, 4: ch0 0, ch1 1, ch2 2, ch3 3);
 
 /// Timer driver config
 ///
@@ -462,8 +460,8 @@ pub struct Config {
     pub one_shot: bool,
     /// Clock source for the timer (`CLKSEL`)
     pub clock: Clksel,
-    /// Prescaling factor (`PRESC`)
-    pub presc: Presc,
+    /// Prescaler of the `HFPERCLK` (`PRESC`)
+    pub prescaler: Prescaler,
     /// Initial counter value (`CNT`)
     pub count: u16,
     /// Top value for the counter (`TOP`)
@@ -479,12 +477,69 @@ impl Default for Config {
             synchronized: false,
             one_shot: false,
             clock: Clksel::Preschfperclk,
-            presc: Presc::Div1,
+            prescaler: Prescaler::Div1,
             count: Default::default(),
             // match the register default (makes sense since `count` defaults to `0` and `mode` to `Up`)
             top: u16::MAX,
             interrupts: Default::default(),
         }
+    }
+}
+
+/// Divider between the `HFPERCLK` and the clock of the timer
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(u8)]
+pub enum Prescaler {
+    /// Divide by 1
+    #[default]
+    Div1,
+    /// Divide by 2
+    Div2,
+    /// Divide by 4
+    Div4,
+    /// Divide by 8
+    Div8,
+    /// Divide by 16
+    Div16,
+    /// Divide by 32
+    Div32,
+    /// Divide by 64
+    Div64,
+    /// Divide by 128
+    Div128,
+    /// Divide by 256
+    Div256,
+    /// Divide by 512
+    Div512,
+    /// Divide by 1024
+    Div1024,
+}
+
+impl Prescaler {
+    /// All the prescalers, from the smallest to the largest divider
+    const ALL: [Self; 11] = [
+        Self::Div1,
+        Self::Div2,
+        Self::Div4,
+        Self::Div8,
+        Self::Div16,
+        Self::Div32,
+        Self::Div64,
+        Self::Div128,
+        Self::Div256,
+        Self::Div512,
+        Self::Div1024,
+    ];
+
+    /// Number by which the clock is divided
+    pub const fn divider(self) -> u16 {
+        1 << self as u8
+    }
+
+    /// `TIMERn_CTRL.PRESC` value
+    const fn presc(self) -> Presc {
+        Presc::from_bits(self as u8)
     }
 }
 

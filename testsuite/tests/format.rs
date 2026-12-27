@@ -62,7 +62,7 @@ mod tests {
             Timer::new(p.Timer0.reborrow(), Irqs, &timer::Config::default())
         );
         info!("{}", Delay::new(p.Timer0.reborrow(), &clocks));
-        let pwm = unwrap!(Pwm::new(peri!(p, TIMER_3CH), &clocks, 1_000));
+        let pwm = unwrap!(Pwm::new_with_frequency(peri!(p, TIMER_3CH), &clocks, 1_000));
         info!("{}", pwm);
         info!("{}", pwm.channels.ch0.into_output(peri!(p, TIMER_3CH_CC0)));
 
@@ -73,7 +73,7 @@ mod tests {
     #[test]
     #[timeout(5)]
     fn letimer(mut p: Peripherals) {
-        use efm32_s1_hal::timer_le::{self, pwm::LePwm, LeTimer};
+        use efm32_s1_hal::timer_le::{self, pwm, LeTimer};
 
         let clocks = Cmu::new(p.Cmu).with_lfa_clk(LfClockSource::LfRco).freeze();
         info!(
@@ -82,7 +82,8 @@ mod tests {
         );
         info!(
             "{}",
-            unwrap!(LePwm::new(p.LeTimer0, &clocks, 100)).with_out0(peri!(p, LETIMER_OUT0))
+            unwrap!(pwm::Pwm::new_with_frequency(p.LeTimer0, &clocks, 100))
+                .with_out0(peri!(p, LETIMER_OUT0))
         );
     }
 
