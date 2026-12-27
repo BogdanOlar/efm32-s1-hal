@@ -11,15 +11,10 @@
 
 #[cfg(feature = "use_debug_pins_as_gpio")]
 use crate::gpio::debug::debug_pins_enabled;
-use crate::{Sealed, gpio::Error, peripherals};
+use crate::{Registers, Sealed, gpio::Error, peripherals};
 use embassy_hal_internal::Peri;
 
-impl peripherals::Gpio {
-    #[inline(always)]
-    fn regs(&self) -> crate::pac::gpio::Gpio {
-        crate::pac::GPIO
-    }
-}
+crate::impl_registers!(Gpio: crate::pac::gpio::Gpio = GPIO);
 
 /// Generic port type
 ///

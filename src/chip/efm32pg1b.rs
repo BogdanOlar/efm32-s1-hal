@@ -208,14 +208,14 @@ pub(crate) const FLASH_WAIT_STATES: [u32; 1] = [25_000_000];
 pub(crate) fn set_ram_wait_states(_hf_clk: u32) {}
 
 /// Set the divider of the clock of the high frequency peripherals, minus 1
-pub(crate) fn set_hf_per_prescaler(prescaler: u16) {
-    use crate::pac::{CMU, cmu::vals::HfperprescPresc};
-    CMU.hfperpresc()
+pub(crate) fn set_hf_per_prescaler(cmu: crate::pac::cmu::Cmu, prescaler: u16) {
+    use crate::pac::cmu::vals::HfperprescPresc;
+    cmu.hfperpresc()
         .write(|w| w.set_presc(HfperprescPresc::from_bits(prescaler)));
 }
 
 /// Divider of the bus clock, which always has the frequency of `HFCLK`
-pub(crate) fn hf_bus_divider() -> u32 {
+pub(crate) fn hf_bus_divider(_cmu: crate::pac::cmu::Cmu) -> u32 {
     1
 }
 

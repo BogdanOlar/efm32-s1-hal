@@ -221,7 +221,7 @@ which needs it.
 
 ### Layout
 
-- `src/lib.rs`: `init()`, `Config`, `bind_interrupts!`, `SingleCycleRMW`
+- `src/lib.rs`: `init()`, `Config`, `bind_interrupts!`, `Registers`, `SingleCycleRMW`
 - `src/chip/<chip>.rs`: everything which differs between the chips: peripherals, interrupts, pins of the packages and of the
   drivers, DMA requests, PRS signals, clock limits. The drivers have no `cfg` for a chip
 - `src/<module>/mod.rs`: driver. `efemb.rs`: its Embassy parts
@@ -241,7 +241,13 @@ which needs it.
 - Users write the module name, so a type name doesn't repeat it: `timer::Config`, not `TimerConfig`. There is no prelude.
   The drivers themselves are the exception: `timer::Timer`, `gpio::exti::ExtiInput`.
 - A driver stores its `Peri<'d, T>`, and is generic over the `Instance` trait of its module if there can be more than one
-  instance. The registers and the number of an instance are in the private trait `SealedInstance`.
+  instance. The number of an instance is in the private trait `SealedInstance`.
+- A driver accesses its registers with `self.peri.regs()`, from the private trait `Registers`. Only the code which has no
+  driver uses `T::REGS`, such as an interrupt handler. If a driver is split into parts, such as channels, each part holds
+  its own copy of the `Peri`, with the same lifetime. Pins and external interrupts are the exception: they are singletons
+  themselves, and use `pac::GPIO`.
+- Registers which several drivers share are only changed by the module which owns them, atomically: `cmu::PeripheralClock`
+  enables the clock of a peripheral.
 - A pin trait takes the instance too (`spi::TxPin<T>`, `timer::ChannelPin<T, CN>`), since each instance can have its own pins.
 - Check register behaviour in the reference manual **and** the errata, and cite the section in a comment when it isn't
   obvious.

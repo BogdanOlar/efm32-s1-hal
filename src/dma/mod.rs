@@ -18,17 +18,18 @@ pub mod transfer;
 #[cfg(feature = "_efemb")]
 pub mod efemb;
 use crate::{
-    SingleCycleRMW,
+    Registers, SingleCycleRMW,
     cmu::PeripheralClock,
     dma::{
         descriptor::{Addr, Descriptor, TransferDescriptor, UnitSize},
         transfer::{ChannelTransfer, MemoryTransferParams, TransferParams},
     },
     interrupt::{self, typelevel::Interrupt as _},
-    pac::{self, LDMA},
-    peripherals,
+    pac, peripherals,
 };
 use embassy_hal_internal::Peri;
+
+crate::impl_registers!(Ldma: crate::pac::ldma::Ldma = LDMA);
 
 /// Define the DMA channels of the chip: field of [`Dma`], variant of [`ChannelId`], and number
 macro_rules! define_channels {
@@ -38,9 +39,7 @@ macro_rules! define_channels {
 
         /// DMA driver
         ///
-        /// Exposes the DMA channels. Each [`Channel`] holds a copy of the LDMA peripheral
-        /// singleton (a zero-sized type created via `steal()`), ensuring the peripheral ownership is
-        /// tied to the channel's lifetime.
+        /// Exposes the DMA channels
         #[derive(Debug)]
         #[cfg_attr(feature = "defmt", derive(defmt::Format))]
         pub struct Dma {
@@ -51,16 +50,9 @@ macro_rules! define_channels {
         }
 
         impl Dma {
-            /// All the channels
-            ///
-            /// # Safety
-            ///
-            /// The caller must have the LDMA peripheral singleton
-            unsafe fn steal() -> Self {
-                // SAFETY: each channel operates on a distinct LDMA channel register set; the
-                // stolen singletons are disjoint by channel number.
+            fn new(peri: &Peri<'static, peripherals::Ldma>) -> Self {
                 Self {
-                    $($field: Channel::new(ChannelId::$id, unsafe { *peripherals::Ldma::steal() }),)+
+                    $($field: Channel::new(ChannelId::$id, peri),)+
                 }
             }
         }
@@ -98,11 +90,6 @@ impl ChannelId {
     const fn mask(self) -> u32 {
         1 << self as u8
     }
-
-    /// Registers of the channel
-    const fn regs(self) -> pac::ldma::Channel {
-        LDMA.ch(self as usize)
-    }
 }
 
 impl Dma {
@@ -110,7 +97,7 @@ impl Dma {
     ///
     /// The singleton ([`peripherals::Ldma`], from [`crate::init`]) is consumed so a
     /// second `Dma::init` on the same peripheral cannot be called. Each channel gets its own
-    /// copy of the singleton (via `steal()`), tying peripheral ownership to the channel.
+    /// copy of the singleton, to access its registers.
     ///
     /// The `LDMA` interrupt must be bound to [`InterruptHandler`] with [`crate::bind_interrupts!`], which resolves the
     /// transfers. It is enabled in the NVIC.
@@ -118,9 +105,6 @@ impl Dma {
         peri: Peri<'static, peripherals::Ldma>,
         _irq: impl interrupt::typelevel::Binding<interrupt::typelevel::LDMA, InterruptHandler> + 'static,
     ) -> Self {
-        // Consume the peripheral singleton.
-        let _ = peri;
-
         // Enable DMA clock
         PeripheralClock::Ldma.enable();
 
@@ -129,34 +113,39 @@ impl Dma {
         // LDMA_IF but no interrupt fires (the channel DONE flag is NOT set on
         // error), and the transfer hangs indefinitely.
         // See LDMA reference manual §7.3.5 "Managing Transfer Errors".
-        LDMA.ien().modify(|w| w.set_error(true));
+        peri.regs().ien().modify(|w| w.set_error(true));
 
         interrupt::typelevel::LDMA::unpend();
         // SAFETY: the `LDMA` interrupt is bound to `InterruptHandler`
         unsafe { interrupt::typelevel::LDMA::enable() };
 
-        // SAFETY: the singleton is consumed here
-        unsafe { Self::steal() }
+        Self::new(&peri)
     }
 }
 
 /// DMA channel singleton
 ///
-/// Each channel holds a copy of the LDMA peripheral singleton (a zero-sized type), ensuring
-/// the peripheral ownership is tied to the channel's lifetime.
+/// Each channel holds a copy of the LDMA peripheral singleton, which has no size.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Channel {
-    /// LDMA peripheral singleton (ownership token)
-    _peri: peripherals::Ldma,
+    peri: Peri<'static, peripherals::Ldma>,
     /// Channel ID
     id: ChannelId,
 }
 
 impl Channel {
-    /// Create a new DMA channel with the given ID and peripheral singleton.
-    pub(crate) fn new(id: ChannelId, peri: peripherals::Ldma) -> Self {
-        Self { _peri: peri, id }
+    fn new(id: ChannelId, peri: &Peri<'static, peripherals::Ldma>) -> Self {
+        Self {
+            // SAFETY: each channel only uses its own registers, and its own bit in the shared ones
+            peri: unsafe { peri.clone_unchecked() },
+            id,
+        }
+    }
+
+    /// Registers of this channel. The ones which all the channels share are in `self.peri.regs()`.
+    pub(crate) fn regs(&self) -> pac::ldma::Channel {
+        self.peri.regs().ch(self.id as usize)
     }
 
     /// Reset channel to a known state
@@ -167,10 +156,13 @@ impl Channel {
         // triggers, for all the channels together.
         let sync_trigger = self.id.mask() & 0xFF;
         // SYNCPRSSETEN and SYNCPRSCLREN
-        LDMA.ctrl().sc_clear(sync_trigger | (sync_trigger << 8));
-        LDMA.sync().sc_clear(sync_trigger);
-        LDMA.dbghalt().sc_clear(self.id.mask());
-        LDMA.reqdis().sc_clear(self.id.mask());
+        self.peri
+            .regs()
+            .ctrl()
+            .sc_clear(sync_trigger | (sync_trigger << 8));
+        self.peri.regs().sync().sc_clear(sync_trigger);
+        self.peri.regs().dbghalt().sc_clear(self.id.mask());
+        self.peri.regs().reqdis().sc_clear(self.id.mask());
         self.clear_requests();
         self.set_peripheral_req(ChReqSel::None);
 
@@ -184,34 +176,34 @@ impl Channel {
 
     /// Get channel enabled
     pub fn enabled(&self) -> bool {
-        LDMA.chen().read().0 & self.id.mask() != 0
+        self.peri.regs().chen().read().0 & self.id.mask() != 0
     }
 
     /// Enable/Disable DMA channel
     pub fn set_enabled(&self, is_enabled: bool) {
         if is_enabled {
-            LDMA.chen().sc_set(self.id.mask());
+            self.peri.regs().chen().sc_set(self.id.mask());
         } else {
-            LDMA.chen().sc_clear(self.id.mask());
+            self.peri.regs().chen().sc_clear(self.id.mask());
         }
     }
 
     /// Get channel busy
     pub fn busy(&self) -> bool {
-        LDMA.chbusy().read().0 & self.id.mask() != 0
+        self.peri.regs().chbusy().read().0 & self.id.mask() != 0
     }
 
     /// Get channel done
     pub fn done(&self) -> bool {
-        LDMA.chdone().read().0 & self.id.mask() != 0
+        self.peri.regs().chdone().read().0 & self.id.mask() != 0
     }
 
     /// Set channel done
     pub fn set_done(&self, is_done: bool) {
         if is_done {
-            LDMA.chdone().sc_set(self.id.mask());
+            self.peri.regs().chdone().sc_set(self.id.mask());
         } else {
-            LDMA.chdone().sc_clear(self.id.mask());
+            self.peri.regs().chdone().sc_clear(self.id.mask());
         }
     }
 
@@ -222,7 +214,7 @@ impl Channel {
         // The `LDMA_CHx_REQSEL` can only be written with a safe function from this crate.
         // If the retrieved value is invalid (cannot be converted to `ChReqSel`), then it is reasonable to assume it
         // will have no effect on the peripheral so returning `ChReqSel::None` (the default for `ChReqSel`) makes sense
-        let reqsel = self.id.regs().reqsel().read();
+        let reqsel = self.regs().reqsel().read();
         let raw = ((reqsel.sourcesel().to_bits() as u16) << 4) | reqsel.sigsel() as u16;
         raw.try_into().unwrap_or_default()
     }
@@ -230,7 +222,7 @@ impl Channel {
     /// Set the channel Peripheral Request selection
     pub fn set_peripheral_req(&self, source: ChReqSel) {
         let raw = source as u16;
-        self.id.regs().reqsel().write(|w| {
+        self.regs().reqsel().write(|w| {
             w.set_sigsel((raw & 0xF) as u8);
             w.set_sourcesel(pac::ldma::vals::ChReqselSourcesel::from_bits(
                 (raw >> 4) as u8,
@@ -240,36 +232,36 @@ impl Channel {
 
     /// Get channel interrupt enabled
     pub fn ien(&self) -> bool {
-        LDMA.ien().read().0 & self.id.mask() != 0
+        self.peri.regs().ien().read().0 & self.id.mask() != 0
     }
 
     /// Set channel interrupt enabled
     pub fn set_ien(&self, is_enabled: bool) {
         if is_enabled {
-            LDMA.ien().sc_set(self.id.mask());
+            self.peri.regs().ien().sc_set(self.id.mask());
         } else {
-            LDMA.ien().sc_clear(self.id.mask());
+            self.peri.regs().ien().sc_clear(self.id.mask());
         }
     }
 
     /// Clear the interrupt flag for this channel
     pub fn clear_interrupt_flags(&self) {
-        LDMA.ifc().write(|w| w.0 = self.id.mask());
+        self.peri.regs().ifc().write(|w| w.0 = self.id.mask());
     }
 
     /// Enable channel halt during debugger breakpoint
     pub fn set_dbg_halt(&self) {
-        LDMA.dbghalt().sc_set(self.id.mask());
+        self.peri.regs().dbghalt().sc_set(self.id.mask());
     }
 
     /// Get channel loop count value
     pub fn ch_loop(&self) -> u8 {
-        self.id.regs().loop_().read().loopcnt()
+        self.regs().loop_().read().loopcnt()
     }
 
     /// Set channel loop count value
     pub fn set_ch_loop(&self, loop_count: u8) {
-        self.id.regs().loop_().write(|w| w.set_loopcnt(loop_count));
+        self.regs().loop_().write(|w| w.set_loopcnt(loop_count));
     }
 
     /// Set/clear the ignore single requests flag.
@@ -277,10 +269,7 @@ impl Channel {
     /// The channel arbiter will ignore single requests (SREQ) and only respond to multiple requests (REQ) when this bit
     /// is set.
     pub fn set_ignore_single_req(&self, is_ignored: bool) {
-        self.id
-            .regs()
-            .ctrl()
-            .modify(|w| w.set_ignoresreq(is_ignored));
+        self.regs().ctrl().modify(|w| w.set_ignoresreq(is_ignored));
     }
 
     /// Start the DMA transfer by executing the Transfer LINK Descriptor written to the DMA Channel
@@ -294,7 +283,7 @@ impl Channel {
     /// to accessible memory, transfer size does not exceed buffer bounds, link (if it exists) points to a valid
     /// descriptor list, etc).
     pub unsafe fn link_load(&self) {
-        LDMA.linkload().write(|w| w.0 = self.id.mask());
+        self.peri.regs().linkload().write(|w| w.0 = self.id.mask());
     }
 
     /// Write a descriptor to the channel DMA descriptor registers.
@@ -308,7 +297,7 @@ impl Channel {
     ///
     pub unsafe fn set_descriptor(&self, desc: TransferDescriptor) {
         let raw = desc.into_inner().raw;
-        let regs = self.id.regs();
+        let regs = self.regs();
         regs.ctrl().write(|w| w.0 = raw[Descriptor::INDEX_CTRL]);
         regs.src().write_value(raw[Descriptor::INDEX_SRC]);
         regs.dst().write_value(raw[Descriptor::INDEX_DST]);
@@ -543,7 +532,7 @@ impl Channel {
         self.set_ien(true);
         self.set_enabled(true);
         if with_sw_trigger {
-            LDMA.swreq().write(|w| w.0 = self.id.mask());
+            self.peri.regs().swreq().write(|w| w.0 = self.id.mask());
         }
     }
 
@@ -560,7 +549,7 @@ impl Channel {
 
     /// Clear the requests which the channel has registered
     fn clear_requests(&self) {
-        LDMA.reqclear().write(|w| w.0 = self.id.mask());
+        self.peri.regs().reqclear().write(|w| w.0 = self.id.mask());
     }
 }
 

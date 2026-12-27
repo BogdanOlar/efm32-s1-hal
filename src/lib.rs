@@ -302,6 +302,32 @@ impl<T: Copy, A: crate::pac::common::Access> SingleCycleRMW for crate::pac::comm
     }
 }
 
+/// Registers of a peripheral, through its singleton
+///
+/// A driver only uses the registers of the peripheral which it was given, with [`Self::regs`]. [`Self::REGS`] is for the
+/// code which has no driver, such as the interrupt handlers.
+pub(crate) trait Registers: embassy_hal_internal::PeripheralType + 'static {
+    /// Type of the register block in the PAC
+    type Block: Copy;
+    const REGS: Self::Block;
+
+    #[inline(always)]
+    fn regs(&self) -> Self::Block {
+        Self::REGS
+    }
+}
+
+/// Implement [`Registers`] for a singleton: its name, and the type and name of its register block in the PAC
+macro_rules! impl_registers {
+    ($peri:ident: $block:path = $regs:ident) => {
+        impl $crate::Registers for $crate::peripherals::$peri {
+            type Block = $block;
+            const REGS: $block = $crate::pac::$regs;
+        }
+    };
+}
+pub(crate) use impl_registers;
+
 mod sealed {
     /// Sealed (typestate) marker trait for singleton types.
     /// Used to ensure that certain types may not be instantiated outside this crate.

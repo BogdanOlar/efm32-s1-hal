@@ -640,7 +640,7 @@ impl<'d, T: Instance> SpiBus<u8> for SpiBlocking<'d, T> {
     fn flush(&mut self) -> Result<(), Self::Error> {
         // The transmitter has started if all the bytes were received, see `wait_idle`
         self.discard_received()?;
-        wait_idle(T::REGS)
+        wait_idle(self.low_level.peri.regs())
     }
 }
 

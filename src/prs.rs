@@ -1,6 +1,7 @@
 //! Peripheral Reflex System
 
 use crate::{
+    Registers,
     cmu::{self, PeripheralClock},
     gpio::exti,
     pac::prs::{
@@ -12,11 +13,7 @@ use crate::{
 };
 use embassy_hal_internal::Peri;
 
-impl peripherals::Prs {
-    fn regs(&self) -> crate::pac::prs::Prs {
-        crate::pac::PRS
-    }
-}
+crate::impl_registers!(Prs: crate::pac::prs::Prs = PRS);
 
 /// Peripheral Reflex System driver
 #[derive(Debug)]

@@ -2,7 +2,7 @@
 //!
 
 use crate::dma::{
-    ChannelId, Error,
+    Channel, Error,
     descriptor::{
         Addr, AddrInc, AddrMode, Descriptor, ImmediateDescriptor, LoopTransferDescriptor,
         StructType, SyncDescriptor, TransferCount, TransferDescriptor, UnitSize,
@@ -304,7 +304,7 @@ pub(crate) enum TargetAddr {
 /// USART RX FIFO to overflow and received data to be dropped. Callers should set
 /// `ignore_sreq = true` for TX descriptors and `false` for RX descriptors.
 pub(crate) fn reduced(
-    dma_ch_id: ChannelId,
+    channel: &Channel,
     src: TargetAddr,
     dst: TargetAddr,
     unit: UnitSize,
@@ -338,7 +338,7 @@ pub(crate) fn reduced(
 
         if loop_count > 0 {
             // Write DMA channel loop count
-            dma_ch_id
+            channel
                 .regs()
                 .loop_()
                 .write(|w| w.set_loopcnt((loop_count - 1) as u8));
@@ -419,7 +419,7 @@ pub(crate) fn reduced(
 /// USART RX FIFO to overflow and received data to be dropped. Callers should set
 /// `ignore_sreq = true` for TX descriptors and `false` for RX descriptors.
 pub(crate) fn extended(
-    dma_ch_id: ChannelId,
+    channel: &Channel,
     src: TargetAddr,
     dst: TargetAddr,
     unit: UnitSize,
@@ -457,7 +457,7 @@ pub(crate) fn extended(
     if loop_count > 0 {
         desc_list.push_linked(ImmediateDescriptor::new(
             (loop_count - 1) as u32,
-            dma_ch_id.regs().loop_().as_ptr().addr(),
+            channel.regs().loop_().as_ptr().addr(),
         ))?;
     }
 

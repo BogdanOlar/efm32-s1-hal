@@ -37,12 +37,14 @@
 
 pub mod algos;
 
-use crate::{cmu::PeripheralClock, pac::GPCRC};
+use crate::{Registers, cmu::PeripheralClock};
+
+crate::impl_registers!(Gpcrc: crate::pac::gpcrc::Gpcrc = GPCRC);
 
 /// Cyclic Redundancy Check driver
 #[derive(Debug)]
 pub struct Driver {
-    _peri: embassy_hal_internal::Peri<'static, crate::peripherals::Gpcrc>,
+    peri: embassy_hal_internal::Peri<'static, crate::peripherals::Gpcrc>,
 }
 
 impl Driver {
@@ -51,13 +53,13 @@ impl Driver {
         // Enable CRC clock
         PeripheralClock::Gpcrc.enable();
 
-        Self { _peri: peri }
+        Self { peri }
     }
 
     /// Create a CRC-16 algo
     pub fn into_algo_16(self, algo: &Algorithm<u16>) -> Crc<u16> {
         let poly = algo.poly.reverse_bits();
-        start(Some(poly), algo.init.reverse_bits() as u32, algo.refin);
+        self.start(Some(poly), algo.init.reverse_bits() as u32, algo.refin);
         Crc {
             driver: self,
             xorout: algo.xorout,
@@ -67,7 +69,7 @@ impl Driver {
 
     /// Create a CRC-32 algo (with a fixed `0x04C11DB7` polynomial supported by the peripheral)
     pub fn into_algo_32(self, algo: &Algorithm<u32>) -> Crc<u32> {
-        start(None, algo.init.reverse_bits(), algo.refin);
+        self.start(None, algo.init.reverse_bits(), algo.refin);
         Crc {
             driver: self,
             xorout: algo.xorout,
@@ -80,24 +82,25 @@ impl Driver {
         // Disable CRC clock
         PeripheralClock::Gpcrc.disable();
 
-        self._peri
+        self.peri
     }
-}
 
-/// Set up an algorithm, and load its initial value
-///
-/// `poly` is only for CRC-16, since the polynomial of CRC-32 is fixed. It's in reversed bit order, and so is `init`.
-fn start(poly: Option<u16>, init: u32, refin: bool) {
-    GPCRC.poly().write(|w| w.set_poly(poly.unwrap_or(0)));
-    GPCRC.init().write_value(init);
-    GPCRC.ctrl().modify(|w| {
-        w.set_bitreverse(!refin);
-        w.set_polysel(poly.is_some());
-        // Each result which is read starts a new calculation
-        w.set_autoinit(true);
-        w.set_en(true)
-    });
-    GPCRC.cmd().write(|w| w.set_init(true));
+    /// Set up an algorithm, and load its initial value
+    ///
+    /// `poly` is only for CRC-16, since the polynomial of CRC-32 is fixed. It's in reversed bit order, and so is `init`.
+    fn start(&self, poly: Option<u16>, init: u32, refin: bool) {
+        let p = self.peri.regs();
+        p.poly().write(|w| w.set_poly(poly.unwrap_or(0)));
+        p.init().write_value(init);
+        p.ctrl().modify(|w| {
+            w.set_bitreverse(!refin);
+            w.set_polysel(poly.is_some());
+            // Each result which is read starts a new calculation
+            w.set_autoinit(true);
+            w.set_en(true)
+        });
+        p.cmd().write(|w| w.set_init(true));
+    }
 }
 
 /// CRC algorithm
@@ -118,22 +121,24 @@ impl<W> Crc<W> {
 
         // TODO: use the `GPCRC_INPUTDATA`, `GPCRC_INPUTDATAHWORD` regs when possible, istead of always using the
         //       byte-sized `GPCRC_INPUTDATABYTE`
+        let p = self.driver.peri.regs();
         for b in data {
-            GPCRC.inputdatabyte().write(|w| w.set_inputdatabyte(*b));
+            p.inputdatabyte().write(|w| w.set_inputdatabyte(*b));
         }
     }
 
     /// Read the result, which also starts a new calculation. CRC-16 only uses the lower half.
     fn result(&self) -> u32 {
+        let p = self.driver.peri.regs();
         match self.refout {
-            true => GPCRC.data().read(),
-            false => GPCRC.datarev().read(),
+            true => p.data().read(),
+            false => p.datarev().read(),
         }
     }
 
     /// Destroy this Algo and return the CRC driver used to create it
     pub fn release(self) -> Driver {
-        GPCRC.ctrl().modify(|w| w.set_en(false));
+        self.driver.peri.regs().ctrl().modify(|w| w.set_en(false));
         self.driver
     }
 }

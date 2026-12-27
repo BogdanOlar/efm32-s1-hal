@@ -4,8 +4,7 @@
 
 pub mod spi;
 
-use crate::dma::ChReqSel;
-use embassy_hal_internal::PeripheralType;
+use crate::{Registers, dma::ChReqSel};
 
 /// A USART peripheral instance usable by the HAL USART/SPI drivers.
 ///
@@ -16,9 +15,7 @@ use embassy_hal_internal::PeripheralType;
 #[allow(private_bounds)]
 pub trait Instance: SealedInstance {}
 
-pub(crate) trait SealedInstance: PeripheralType + 'static {
-    /// PAC register block of this USART instance
-    const REGS: crate::pac::usart::Usart;
+pub(crate) trait SealedInstance: Registers<Block = crate::pac::usart::Usart> {
     /// Number of this USART
     const INDEX: usize;
     /// DMA request for the next byte to send
@@ -27,10 +24,6 @@ pub(crate) trait SealedInstance: PeripheralType + 'static {
     const RX_REQUEST: ChReqSel;
     /// Mode which only some of the instances have
     const EXTRA_MODE: ExtraMode;
-
-    fn regs(&self) -> crate::pac::usart::Usart {
-        Self::REGS
-    }
 }
 
 /// Mode which only some of the instances have, with a register of its own
@@ -48,8 +41,8 @@ pub(crate) enum ExtraMode {
 macro_rules! impl_instances {
     ($($usart:ident: $regs:ident, $index:literal, $tx:ident, $rx:ident, $extra:ident;)+) => {
         $(
+            $crate::impl_registers!($usart: $crate::pac::usart::Usart = $regs);
             impl $crate::usart::SealedInstance for $crate::peripherals::$usart {
-                const REGS: $crate::pac::usart::Usart = $crate::pac::$regs;
                 const INDEX: usize = $index;
                 const TX_REQUEST: $crate::dma::ChReqSel = $crate::dma::ChReqSel::$tx;
                 const RX_REQUEST: $crate::dma::ChReqSel = $crate::dma::ChReqSel::$rx;

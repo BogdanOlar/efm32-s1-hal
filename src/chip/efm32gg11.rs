@@ -627,22 +627,19 @@ pub(crate) fn set_ram_wait_states(hf_clk: u32) {
 ///
 /// Some peripherals have a clock with its own divider: TIMER0 and USART2 (`HFPERBCLK`), and the ones which are also
 /// analog, such as the ACMPs (`HFPERCCLK`). All of them get the same frequency.
-pub(crate) fn set_hf_per_prescaler(prescaler: u16) {
-    use crate::pac::{
-        CMU,
-        cmu::vals::{HfperprescPresc, HfperprescbPresc, HfperpresccPresc},
-    };
-    CMU.hfperpresc()
+pub(crate) fn set_hf_per_prescaler(cmu: crate::pac::cmu::Cmu, prescaler: u16) {
+    use crate::pac::cmu::vals::{HfperprescPresc, HfperprescbPresc, HfperpresccPresc};
+    cmu.hfperpresc()
         .write(|w| w.set_presc(HfperprescPresc::from_bits(prescaler)));
-    CMU.hfperprescb()
+    cmu.hfperprescb()
         .write(|w| w.set_presc(HfperprescbPresc::from_bits(prescaler)));
-    CMU.hfperprescc()
+    cmu.hfperprescc()
         .write(|w| w.set_presc(HfperpresccPresc::from_bits(prescaler)));
 }
 
 /// Divider of the bus clock
-pub(crate) fn hf_bus_divider() -> u32 {
-    u32::from(crate::pac::CMU.hfbuspresc().read().presc().to_bits()) + 1
+pub(crate) fn hf_bus_divider(cmu: crate::pac::cmu::Cmu) -> u32 {
+    u32::from(cmu.hfbuspresc().read().presc().to_bits()) + 1
 }
 
 // ==== Peripheral instances ====

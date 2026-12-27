@@ -12,8 +12,7 @@ use crate::{
         spi::{Config, Error, Parts, SpiLowLevel, TX_FILLER_BYTE, wait_idle},
     },
 };
-// (Peri imported via crate)
-use core::marker::PhantomData;
+use embassy_hal_internal::Peri;
 use embedded_hal::spi::ErrorType;
 
 /// Maximum number of DMA descriptors in [`SpiDma::descriptors`]
@@ -102,11 +101,12 @@ impl<'d, T: Instance> Spi<'d, T> {
             let tx = self
                 .tx
                 .peripheral_transfer(&tx_desc, true, TxParam { _write: write })?;
-            Ok(Transfer::new(tx, rx))
+            Ok(Transfer::new(self.low_level.peri.reborrow(), tx, rx))
         } else {
             // Create a dummy spi transfer which resolves on the first poll with Transfer::try_resolve()
 
             Ok(Transfer::new(
+                self.low_level.peri.reborrow(),
                 self.tx
                     .dummy_peripheral_transfer(TxParam { _write: write })?,
                 self.rx.dummy_peripheral_transfer(RxParam { _read: read })?,
@@ -140,10 +140,11 @@ impl<'d, T: Instance> Spi<'d, T> {
 
             let rx = self.rx.peripheral_transfer(&rx_desc, false, rx_params)?;
             let tx = self.tx.peripheral_transfer(&tx_desc, true, tx_params)?;
-            Ok(Transfer::new(tx, rx))
+            Ok(Transfer::new(self.low_level.peri.reborrow(), tx, rx))
         } else {
             // Create a dummy spi transfer which resolves on the first poll with Transfer::try_resolve()
             Ok(Transfer::new(
+                self.low_level.peri.reborrow(),
                 self.tx.dummy_peripheral_transfer(tx_params)?,
                 self.rx.dummy_peripheral_transfer(rx_params)?,
             ))
@@ -229,7 +230,7 @@ impl<'d, T: Instance> Spi<'d, T> {
             info!("TX: tx_units {}", tx_units);
 
             let desc = dma::list::reduced(
-                self.tx.id(),
+                &self.tx,
                 TargetAddr::IncrementOne(tx_addr),
                 TargetAddr::Fixed(per_tx_addr),
                 unit,
@@ -243,7 +244,7 @@ impl<'d, T: Instance> Spi<'d, T> {
                 info!("TX tx_filler_units {}", tx_filler_units);
 
                 dma::list::extended(
-                    self.tx.id(),
+                    &self.tx,
                     TargetAddr::Fixed((&TX_FILLER) as *const u32 as usize),
                     TargetAddr::Fixed(per_tx_addr),
                     unit,
@@ -259,7 +260,7 @@ impl<'d, T: Instance> Spi<'d, T> {
             info!("TX tx_filler_units {}", tx_filler_units);
 
             let desc = dma::list::reduced(
-                self.tx.id(),
+                &self.tx,
                 TargetAddr::Fixed((&TX_FILLER) as *const u32 as usize),
                 TargetAddr::Fixed(per_tx_addr),
                 unit,
@@ -276,7 +277,7 @@ impl<'d, T: Instance> Spi<'d, T> {
             info!("RX: rx_units {}", rx_units);
 
             let desc = dma::list::reduced(
-                self.rx.id(),
+                &self.rx,
                 TargetAddr::Fixed(per_rx_addr),
                 TargetAddr::IncrementOne(rx_addr),
                 unit,
@@ -290,7 +291,7 @@ impl<'d, T: Instance> Spi<'d, T> {
                 info!("RX rx_filler_units {}", tx_filler_units);
 
                 dma::list::extended(
-                    self.rx.id(),
+                    &self.rx,
                     TargetAddr::Fixed(per_rx_addr),
                     TargetAddr::Fixed((&raw const RX_SINK) as usize),
                     unit,
@@ -306,7 +307,7 @@ impl<'d, T: Instance> Spi<'d, T> {
             info!("RX tx_filler_units {}", tx_filler_units);
 
             let desc = dma::list::reduced(
-                self.rx.id(),
+                &self.rx,
                 TargetAddr::Fixed(per_rx_addr),
                 TargetAddr::Fixed((&raw const RX_SINK) as usize),
                 unit,
@@ -384,23 +385,27 @@ impl<'d, T: Instance> embedded_hal_async::spi::SpiBus for Spi<'d, T> {
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Transfer<'stl, T: Instance, TXP: TransferParams<'stl>, RXP: TransferParams<'stl>> {
+    peri: Peri<'stl, T>,
     tx: ChannelTransfer<'stl, TXP>,
     tx_res: Option<Result<(), dma::Error>>,
     rx: ChannelTransfer<'stl, RXP>,
     rx_res: Option<Result<(), dma::Error>>,
-    _usart: PhantomData<T>,
 }
 
 impl<'stl, T: Instance, TXP: TransferParams<'stl>, RXP: TransferParams<'stl>>
     Transfer<'stl, T, TXP, RXP>
 {
-    fn new(tx: ChannelTransfer<'stl, TXP>, rx: ChannelTransfer<'stl, RXP>) -> Self {
+    fn new(
+        peri: Peri<'stl, T>,
+        tx: ChannelTransfer<'stl, TXP>,
+        rx: ChannelTransfer<'stl, RXP>,
+    ) -> Self {
         Self {
+            peri,
             tx,
             tx_res: None,
             rx,
             rx_res: None,
-            _usart: PhantomData,
         }
     }
 
@@ -456,14 +461,15 @@ impl<'stl, T: Instance, TXP: TransferParams<'stl>, RXP: TransferParams<'stl>>
         self.rx.cancel();
 
         // This doesn't stop the byte which is being sent (RM 16.3.2.6)
-        T::REGS.cmd().write(|w| w.set_cleartx(true));
-        let result = wait_idle(T::REGS);
+        let p = self.peri.regs();
+        p.cmd().write(|w| w.set_cleartx(true));
+        let result = wait_idle(p);
         // The last sample can be later than that (`SMSDELAY`), and `CLEARRX` alone would let its byte through (RM 16.3.2.9)
-        T::REGS.cmd().write(|w| {
+        p.cmd().write(|w| {
             w.set_rxdis(true);
             w.set_clearrx(true)
         });
-        T::REGS.cmd().write(|w| w.set_rxen(true));
+        p.cmd().write(|w| w.set_rxen(true));
         result
     }
 }

@@ -4,7 +4,7 @@
 pub mod efemb;
 
 use crate::{
-    SingleCycleRMW,
+    Registers, SingleCycleRMW,
     cmu::PeripheralClock,
     interrupt::{self, typelevel::Interrupt as _},
     pac::acmp::{
@@ -15,15 +15,9 @@ use crate::{
 use core::marker::PhantomData;
 use embassy_hal_internal::Peri;
 
-pub(crate) trait SealedInstance: embassy_hal_internal::PeripheralType + 'static {
-    /// PAC register block of this Acmp instance
-    const REGS: crate::pac::acmp::Acmp;
+pub(crate) trait SealedInstance: Registers<Block = crate::pac::acmp::Acmp> {
     /// Number of this Acmp
     const INDEX: usize;
-
-    fn regs(&self) -> crate::pac::acmp::Acmp {
-        Self::REGS
-    }
 }
 
 /// An analog comparator peripheral instance usable by the HAL Acmp driver.
@@ -37,8 +31,8 @@ pub trait Instance: SealedInstance {
 macro_rules! impl_instances {
     ($($acmp:ident: $regs:ident, $index:literal, $interrupt:ident;)+) => {
         $(
+            $crate::impl_registers!($acmp: $crate::pac::acmp::Acmp = $regs);
             impl $crate::acmp::SealedInstance for $crate::peripherals::$acmp {
-                const REGS: $crate::pac::acmp::Acmp = $crate::pac::$regs;
                 const INDEX: usize = $index;
             }
             impl $crate::acmp::Instance for $crate::peripherals::$acmp {

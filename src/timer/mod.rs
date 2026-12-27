@@ -14,7 +14,7 @@ pub mod efemb;
 pub mod pwm;
 
 use crate::{
-    SingleCycleRMW,
+    Registers, SingleCycleRMW,
     cmu::PeripheralClock,
     fmt::Format,
     gpio::{Input, Pin, Pull},
@@ -25,15 +25,9 @@ use crate::{
 use core::marker::PhantomData;
 use embassy_hal_internal::Peri;
 
-pub(crate) trait SealedInstance: embassy_hal_internal::PeripheralType + 'static {
-    /// PAC register block of this timer instance
-    const REGS: crate::pac::timer::Timer;
+pub(crate) trait SealedInstance: Registers<Block = crate::pac::timer::Timer> {
     /// Number of this timer
     const INDEX: usize;
-
-    fn regs(&self) -> crate::pac::timer::Timer {
-        Self::REGS
-    }
 }
 
 /// A timer peripheral instance usable by the HAL timer driver.
@@ -53,8 +47,8 @@ pub trait Instance: SealedInstance {
 macro_rules! impl_instances {
     ($($timer:ident: $regs:ident, $index:literal, $channels:ident;)+) => {
         $(
+            $crate::impl_registers!($timer: $crate::pac::timer::Timer = $regs);
             impl $crate::timer::SealedInstance for $crate::peripherals::$timer {
-                const REGS: $crate::pac::timer::Timer = $crate::pac::$regs;
                 const INDEX: usize = $index;
             }
             impl $crate::timer::Instance for $crate::peripherals::$timer {

@@ -1,9 +1,9 @@
 //! DMA interrupt handling
 
 use crate::{
+    Registers,
     dma::{CHANNEL_COUNT, ChannelId, Error},
-    interrupt,
-    pac::LDMA,
+    interrupt, peripherals,
 };
 use core::{
     cell::RefCell,
@@ -64,10 +64,12 @@ pub struct InterruptHandler {
 
 impl interrupt::typelevel::Handler<interrupt::typelevel::LDMA> for InterruptHandler {
     unsafe fn on_interrupt() {
+        let p = peripherals::Ldma::REGS;
+
         // process any channel error
-        if LDMA.if_().read().error() {
-            let id = ChannelId::from_u8_unchecked(LDMA.status().read().cherror());
-            LDMA.ifc().write(|w| {
+        if p.if_().read().error() {
+            let id = ChannelId::from_u8_unchecked(p.status().read().cherror());
+            p.ifc().write(|w| {
                 w.0 = id.mask();
                 w.set_error(true)
             });
@@ -75,10 +77,10 @@ impl interrupt::typelevel::Handler<interrupt::typelevel::LDMA> for InterruptHand
         }
 
         // process channel done flags
-        let flags = LDMA.if_().read().0;
+        let flags = p.if_().read().0;
         for id in (0..CHANNEL_COUNT as u8).map(ChannelId::from_u8_unchecked) {
             if flags & id.mask() != 0 {
-                LDMA.ifc().write(|w| w.0 = id.mask());
+                p.ifc().write(|w| w.0 = id.mask());
                 complete(id, Ok(()));
             }
         }

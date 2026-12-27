@@ -10,10 +10,10 @@
 pub mod efemb;
 
 use crate::{
+    Registers,
     cmu::PeripheralClock,
     interrupt::{self, typelevel::Interrupt as _},
     pac::{
-        RTCC,
         msc::vals::Lockkey,
         rtcc::{regs::Ifs, vals},
     },
@@ -36,12 +36,7 @@ pub enum ChannelId {
     Ch2,
 }
 
-impl peripherals::Rtcc {
-    /// Returns the chiptool PAC register-block handle for the RTCC
-    pub(crate) const fn regs(&self) -> crate::pac::rtcc::Rtcc {
-        RTCC
-    }
-}
+crate::impl_registers!(Rtcc: crate::pac::rtcc::Rtcc = RTCC);
 
 /// RTCC interrupt handler, to be bound to the `RTCC` interrupt with [`crate::bind_interrupts!`]
 ///
@@ -57,10 +52,11 @@ pub struct InterruptHandler {
 
 impl interrupt::typelevel::Handler<interrupt::typelevel::RTCC> for InterruptHandler {
     unsafe fn on_interrupt() {
-        let flags = Interrupts::new_unchecked(RTCC.if_().read().0 & RTCC.ien().read().0);
+        let p = peripherals::Rtcc::REGS;
+        let flags = Interrupts::new_unchecked(p.if_().read().0 & p.ien().read().0);
 
         // clear interrupt flags
-        RTCC.ifc().write_value(Ifs(flags.into()));
+        p.ifc().write_value(Ifs(flags.into()));
 
         #[cfg(feature = "_efemb")]
         efemb::on_interrupt(flags);
