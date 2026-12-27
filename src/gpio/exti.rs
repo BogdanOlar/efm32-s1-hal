@@ -276,8 +276,19 @@ impl<'d> ExtiInput<'d> {
     }
 
     /// Select the edge(s) which trigger the external interrupt
+    ///
+    /// This also clears the external interrupt flag, since selecting an edge may raise it without an actual edge.
     pub fn set_edge(&mut self, edge: ExtiEdge) {
-        mmio::exti_edge_select(self.exti, edge);
+        critical_section::with(|_| {
+            // Keep the false flag from triggering the interrupt
+            let enabled = mmio::exti_is_enabled(self.exti);
+            mmio::exti_disable(self.exti);
+            mmio::exti_edge_select(self.exti, edge);
+            mmio::exti_clear(self.exti);
+            if enabled {
+                mmio::exti_enable(self.exti);
+            }
+        });
     }
 
     /// Get the edge(s) which trigger the external interrupt
@@ -681,6 +692,8 @@ pub mod mmio {
     }
 
     /// Select the edge which triggers the external interrupt
+    ///
+    /// This raises the external interrupt flag if the pin is already at the level which follows that edge.
     pub fn exti_edge_select(exti: ExtiId, edge: ExtiEdge) {
         let gpio = gpio();
         let exti_mask = 1u16 << exti as u8;
