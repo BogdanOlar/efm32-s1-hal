@@ -222,7 +222,7 @@ impl Channel {
         // If the retrieved value is invalid (cannot be converted to `ChReqSel`), then it is reasonable to assume it
         // will have no effect on the peripheral so returning `ChReqSel::None` (the default for `ChReqSel`) makes sense
         let reqsel = self.id.regs().reqsel().read();
-        let raw = ((reqsel.sigsel() as u16) << 6) | reqsel.sourcesel().to_bits() as u16;
+        let raw = ((reqsel.sourcesel().to_bits() as u16) << 4) | reqsel.sigsel() as u16;
         raw.try_into().unwrap_or_default()
     }
 

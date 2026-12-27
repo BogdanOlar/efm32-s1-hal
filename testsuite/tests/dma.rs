@@ -10,12 +10,12 @@ efm32_s1_hal::bind_interrupts!(struct Irqs {
 #[embedded_test::tests]
 mod tests {
     use crate::Irqs;
-    use defmt::{assert, unwrap};
+    use defmt::{assert, assert_eq, unwrap};
     use efm32_s1_hal::dma::{
         self,
         descriptor::Descriptor,
         transfer::{ChannelTransfer, TransferParams},
-        Dma,
+        ChReqSel, Dma,
     };
     use testsuite::{
         buf::{Buf, Pattern},
@@ -193,6 +193,24 @@ mod tests {
             None => PATTERN[i],
             Some(i) => PATTERN[1 + i],
         });
+    }
+
+    /// The peripheral request of a channel can be read back
+    #[test]
+    #[timeout(5)]
+    fn peripheral_request(mut dma: Dma) {
+        for request in [
+            ChReqSel::PrsReq0,
+            ChReqSel::PrsReq1,
+            ChReqSel::Usart0RxDataAvl,
+            ChReqSel::Usart1TxBlRight,
+            ChReqSel::Timer1Cc3,
+        ] {
+            dma.ch1.set_peripheral_req(request);
+            assert_eq!(dma.ch1.peripheral_req(), request);
+        }
+        dma.ch1.reset();
+        assert_eq!(dma.ch1.peripheral_req(), ChReqSel::None);
     }
 
     /// A bus error ends the transfer (RM 7.3.5)
