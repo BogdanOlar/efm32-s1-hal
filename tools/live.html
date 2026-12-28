@@ -44,10 +44,12 @@ button:focus-visible, canvas:focus-visible { outline: 2px solid var(--current); 
 #tiles dd { margin: 0; font-size: 22px; font-weight: 600; }
 #plot { position: relative; flex: 1 0 280px; background: var(--surface); border-radius: 8px; overflow: hidden; }
 canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
-#tip {
+#tip, #hint {
   position: absolute; pointer-events: none; background: var(--surface); border: 1px solid var(--axis); border-radius: 6px;
-  padding: 6px 10px; font-size: 12px; white-space: nowrap; box-shadow: 0 2px 8px rgb(0 0 0 / .15);
+  padding: 6px 10px; font-size: 12px; box-shadow: 0 2px 8px rgb(0 0 0 / .15);
 }
+#tip { white-space: nowrap; }
+#hint { z-index: 1; width: max-content; max-width: 280px; }
 #tip div { display: flex; align-items: center; gap: 8px; }
 #tip b { font-weight: 600; }
 #tip span { color: var(--ink-2); }
@@ -62,15 +64,19 @@ th:first-child, td:first-child { text-align: left; min-width: 160px; }
 </head>
 <body>
 <header>
-  <button id="live" aria-pressed="true" title="Space">Live</button>
+  <button id="live" aria-pressed="true" data-hint="Follows the newest data. Press it again to pause (space key)">Live</button>
   <div class="group" id="spans" role="group" aria-label="Visible time"></div>
   <div class="group" role="group" aria-label="Scale of the current">
-    <button id="linear" aria-pressed="true">Linear</button><button id="log" aria-pressed="false">Log</button>
+    <button id="linear" aria-pressed="true" data-hint="Linear scale of the current, for the peaks">Linear</button><button
+      id="log" aria-pressed="false" data-hint="Logarithmic scale of the current, which also shows the few µA of a sleeping chip">Log</button>
   </div>
-  <button id="clear">Clear</button>
-  <button id="save" title="The selected time, or all of it if nothing is selected. Open it at ui.perfetto.dev">Save for Perfetto</button>
+  <button id="without" aria-pressed="true" data-hint="Hides the current which the chip only needs because the debug probe reads it, 2 to 3 mA each time. All the values are without it too">Without probe</button>
+  <button id="clear" data-hint="Removes everything so far from this page, and goes on with the new data">Clear</button>
+  <button id="open" data-hint="Shows the selected time at ui.perfetto.dev, or all of it if nothing is selected. The data stays in this browser">Open in Perfetto</button>
+  <button id="save" data-hint="Saves the selected time as a file for ui.perfetto.dev, or all of it if nothing is selected">Save</button>
   <div id="status" role="status">Connecting</div>
 </header>
+<div id="hint" role="tooltip" hidden></div>
 <section id="tiles" aria-label="Values of the visible or selected time"></section>
 <div id="plot"><canvas id="canvas" tabindex="0" aria-label="Current, tasks and interrupts over time. The table below has the values"></canvas><div id="tip" hidden></div></div>
 <details><summary>Table: how long everything ran. Drag to select a time, scroll to zoom, scroll sideways or drag the time axis to move</summary><table>
@@ -88,11 +94,12 @@ const canvas = $("canvas"), context = canvas.getContext("2d");
 /// How long the page keeps the data
 const HISTORY = 1800e6;
 
-/// Blocks of samples: { start, end, rate, volts, samples, min, max, sum }
+/// Blocks of samples: { start, end, rate, volts, samples, min, max, sum }. If the debug probe changed the current, then `without` has
+/// the last four of them as they would have been otherwise
 let blocks = [];
 /// Rows of the plot, by number: { id, name, group, starts, ends }. The end is Infinity as long as something still runs
 let lanes = new Map();
-/// The row which shows when the debug probe was powered. It also has the charge in nC which the chip only needed because of that
+/// The row which shows when the debug probe was powered
 const PROBE = 3;
 /// End of the known current, and of the known events
 let currentEnd = 0, eventsEnd = 0;
@@ -100,25 +107,42 @@ let lost = 0, notice = "";
 
 function reset() {
   blocks = []; currentEnd = eventsEnd = lost = 0; notice = "";
-  for (const lane of lanes.values()) { lane.starts = []; lane.ends = []; lane.charges = []; }
+  for (const lane of lanes.values()) { lane.starts = []; lane.ends = []; }
+}
+
+/// With the lowest and the highest value, and the sum
+function summary(samples) {
+  let min = Infinity, max = -Infinity, sum = 0;
+  for (const value of samples) { min = Math.min(min, value); max = Math.max(max, value); sum += value; }
+  return { samples, min, max, sum };
 }
 
 function addBlock([start, rate, volts, encoded]) {
   const bytes = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
   const samples = new Float32Array(bytes.buffer);
-  let min = Infinity, max = -Infinity, sum = 0;
-  for (const value of samples) { min = Math.min(min, value); max = Math.max(max, value); sum += value; }
   const end = start + samples.length * 1e6 / rate;
   // The time stamps are only accurate to a few us, and a hole between two blocks would be visible
   const last = blocks.at(-1);
   if (last && Math.abs(start - last.end) < 200) last.end = start;
-  blocks.push({ start, end, rate, volts, samples, min, max, sum });
+  blocks.push({ start, end, rate, volts, ...summary(samples), without: null });
   currentEnd = end;
   if (blocks[0].end < end - HISTORY) blocks.splice(0, 100);
 }
 
+/// The current between two moments would have been this high without the debug probe
+function replace([from, to, value]) {
+  for (let n = search(blocks.length, (n) => blocks[n].end > from); n < blocks.length && blocks[n].start <= to; n++) {
+    const block = blocks[n], samples = block.without?.samples ?? block.samples.slice(), toIndex = (time) => (time - block.start) * block.rate / 1e6;
+    // The times are rounded
+    samples.fill(value, Math.max(0, Math.ceil(toIndex(from - 1))), Math.max(0, Math.floor(toIndex(to + 1)) + 1));
+    block.without = summary(samples);
+  }
+}
+/// The values of a block to show
+const shown = (block) => isWithoutProbe && block.without || block;
+
 function addLane({ id, name, group }) {
-  if (!lanes.has(id)) lanes.set(id, { id, name, group, starts: [], ends: [], charges: [] });
+  if (!lanes.has(id)) lanes.set(id, { id, name, group, starts: [], ends: [] });
 }
 
 function change([id, start, end]) {
@@ -126,7 +150,7 @@ function change([id, start, end]) {
   if (start !== null) { starts.push(start); ends.push(end ?? Infinity); }
   // The start is missing if the trace started in between
   else if (ends.at(-1) === Infinity) ends[ends.length - 1] = end;
-  if (starts.length > 1000 && ends[999] < eventsEnd - HISTORY) { starts.splice(0, 1000); ends.splice(0, 1000); lanes.get(id).charges.splice(0, 1000); }
+  if (starts.length > 1000 && ends[999] < eventsEnd - HISTORY) { starts.splice(0, 1000); ends.splice(0, 1000); }
 }
 
 function receive(message) {
@@ -134,7 +158,8 @@ function receive(message) {
   if (message.lane) addLane(message.lane);
   if (message.current) addBlock(message.current);
   if (message.changes) { message.changes.forEach(change); eventsEnd = message.until; notice = ""; }
-  if (message.probe) { change([PROBE, message.probe[0], message.probe[1]]); lanes.get(PROBE).charges.push(message.probe[2]); }
+  if (message.probe) change([PROBE, message.probe[0], message.probe[1]]);
+  if (message.without) replace(message.without);
   if (message.lost) lost += message.lost;
   if (message.status) notice = message.status;
   if (message.cut) for (const { ends } of lanes.values()) if (ends.at(-1) === Infinity) ends[ends.length - 1] = eventsEnd;
@@ -159,25 +184,21 @@ function search(count, condition) {
   return low;
 }
 
-/// Average, lowest and highest current, and the time for which it's known. The average is the one without the debug probe
+/// Average, lowest and highest current, and the time for which it's known
 function measure(from, to) {
   let sum = 0, time = 0, min = Infinity, max = -Infinity, volts = 0;
   for (let n = search(blocks.length, (n) => blocks[n].end > from); n < blocks.length && blocks[n].start < to; n++) {
-    const block = blocks[n], { samples, start, rate } = block;
+    const block = blocks[n], { start, rate } = block, { samples, min: lowest, max: highest, sum: all } = shown(block);
     volts = block.volts;
     if (start >= from && block.end <= to) {
-      sum += block.sum * 1e6 / rate; time += samples.length * 1e6 / rate; min = Math.min(min, block.min); max = Math.max(max, block.max);
+      sum += all * 1e6 / rate; time += samples.length * 1e6 / rate; min = Math.min(min, lowest); max = Math.max(max, highest);
       continue;
     }
     const first = Math.max(0, Math.round((from - start) * rate / 1e6)), last = Math.min(samples.length, Math.round((to - start) * rate / 1e6));
     for (let k = first; k < last; k++) { const value = samples[k]; sum += value * 1e6 / rate; min = Math.min(min, value); max = Math.max(max, value); }
     time += Math.max(0, last - first) * 1e6 / rate;
   }
-  if (time <= 0) return null;
-  const { starts, ends, charges } = lanes.get(PROBE) ?? { starts: [] };
-  for (let n = search(starts.length, (n) => ends[n] > from); n < starts.length && starts[n] < to; n++)
-    sum -= charges[n] * (Math.min(ends[n], to) - Math.max(starts[n], from)) / Math.max(ends[n] - starts[n], 1);
-  return { average: Math.max(sum / time, 0), min, max, time, volts };
+  return time > 0 ? { average: Math.max(sum / time, 0), min, max, time, volts } : null;
 }
 
 /// How long and how often something ran
@@ -219,7 +240,7 @@ function niceStep(size) {
 const SPANS = [["100 ms", 100e3], ["1 s", 1e6], ["10 s", 10e6], ["1 min", 60e6]];
 /// The newest data isn't complete yet: it's shown this much later. The events are only read twice per second
 const delay = () => eventsEnd ? 900e3 : 200e3;
-let span = 1e6, end = 0, isLive = true, isLog = false, selection = null, pointer = null;
+let span = 1e6, end = 0, isLive = true, isLog = false, isWithoutProbe = true, selection = null, pointer = null;
 
 const LEFT = 150, RIGHT = 16, TOP = 12, AXIS = 24, ROW = 24;
 let width = 0, height = 0;
@@ -239,6 +260,7 @@ function move(by) { setLive(false); end = Math.min(Math.max(end + by, earliest()
 for (const [name, size] of SPANS) {
   const button = document.createElement("button");
   button.textContent = name;
+  button.dataset.hint = `Shows ${name} at once. Scroll over the plot for any other length (keys + and -)`;
   button.onclick = () => setSpan(size);
   $("spans").append(button);
 }
@@ -249,6 +271,25 @@ for (const id of ["linear", "log"]) $(id).onclick = () => {
   isLog = id === "log";
   $("log").setAttribute("aria-pressed", isLog); $("linear").setAttribute("aria-pressed", !isLog);
 };
+
+/// What a button does, while it's pointed at, or was reached with the keyboard
+let hintTimer = 0;
+function showHint(button) {
+  const hint = $("hint"), box = button.getBoundingClientRect();
+  hint.textContent = button.dataset.hint;
+  hint.hidden = false;
+  hint.style.left = `${Math.max(8, Math.min(box.left, innerWidth - hint.offsetWidth - 8))}px`;
+  hint.style.top = `${box.bottom + 6}px`;
+}
+function hideHint() { clearTimeout(hintTimer); $("hint").hidden = true; }
+for (const button of document.querySelectorAll("header button")) {
+  button.setAttribute("aria-description", button.dataset.hint);
+  button.onpointerenter = () => { hideHint(); hintTimer = setTimeout(showHint, 300, button); };
+  button.onfocus = () => { if (button.matches(":focus-visible")) showHint(button); };
+  button.onpointerleave = button.onpointerdown = button.onblur = hideHint;
+}
+
+$("without").onclick = () => { isWithoutProbe = !isWithoutProbe; $("without").setAttribute("aria-pressed", isWithoutProbe); };
 
 canvas.onwheel = (event) => {
   event.preventDefault();
@@ -320,7 +361,7 @@ function columns() {
     column.min = Math.min(column.min, min); column.max = Math.max(column.max, max); column.sum += sum; column.weight += weight;
   };
   for (; n < blocks.length && blocks[n].start < end; n++) {
-    const { start, samples, rate, min, max, sum } = blocks[n], step = 1e6 / rate;
+    const { start, rate } = blocks[n], { samples, min, max, sum } = shown(blocks[n]), step = 1e6 / rate;
     if (isCoarse) { add(start, min, max, sum, samples.length); continue; }
     for (let k = Math.max(0, Math.floor((from - start) / step)); k < samples.length && start + k * step < end; k++) add(start + k * step, samples[k], samples[k], samples[k], 1);
   }
@@ -499,26 +540,71 @@ function update() {
 // ------------------------------------------------------------------------------------------------------------------------------
 // Export
 
-/// In the JSON format of Chrome: https://perfetto.dev/docs/getting-started/other-formats
-$("save").onclick = () => {
-  const [from, to] = selection ?? [earliest(), latest()], parts = [], add = (event) => parts.push(JSON.stringify(event));
-  add({ name: "process_name", ph: "M", pid: 1, args: { name: "EFM32" } });
+/// The selected time, or all of it, in the JSON format of Chrome: https://perfetto.dev/docs/getting-started/other-formats
+function exportTrace() {
+  // In several parts, since a string can't be longer than 512 MB
+  const [from, to] = selection ?? [earliest(), latest()], parts = [], add = (event) => parts.push(JSON.stringify(event), ",\n");
   for (const lane of rows().flatMap((row) => row.lanes)) {
     // The states of the CPU share one row
     const tid = lane.group === "cpu" ? 1 : lane.id + 1;
     add({ name: "thread_name", ph: "M", pid: 1, tid, args: { name: lane.group === "cpu" ? "CPU" : lane.name } });
     add({ name: "thread_sort_index", ph: "M", pid: 1, tid, args: { sort_index: tid + 1000 * ["cpu", "task", "interrupt", "probe"].indexOf(lane.group) } });
-    for (let n = search(lane.starts.length, (n) => lane.ends[n] > from); n < lane.starts.length && lane.starts[n] < to; n++)
-      add({ name: lane.name, cat: lane.group, ph: "X", pid: 1, tid, ts: lane.starts[n], dur: Math.min(lane.ends[n], eventsEnd) - lane.starts[n] });
+    for (let n = search(lane.starts.length, (n) => lane.ends[n] > from); n < lane.starts.length && lane.starts[n] < to; n++) {
+      const dur = Math.min(lane.ends[n], eventsEnd) - lane.starts[n];
+      if (dur > 0) add({ name: lane.name, cat: lane.group, ph: "X", pid: 1, tid, ts: lane.starts[n], dur });
+    }
   }
-  for (const { start, samples, rate } of blocks) samples.forEach((value, k) => {
-    const ts = start + k * 1e6 / rate;
-    if (ts >= from && ts < to) parts.push(`{"name":"Current in mA","ph":"C","pid":1,"ts":${ts.toFixed(1)},"args":{"mA":${value.toPrecision(4)}}}`);
-  });
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob(['{"traceEvents":[', parts.join(",\n"), "]}"], { type: "application/json" }));
+  for (const block of blocks) {
+    const { start, end, rate } = block;
+    if (end < from || start >= to) continue;
+    let text = "";
+    shown(block).samples.forEach((value, k) => {
+      const ts = start + k * 1e6 / rate;
+      if (ts >= from && ts < to) text += `{"name":"Current","ph":"C","pid":1,"ts":${ts.toFixed(1)},"args":{"mA":${value.toPrecision(4)}}},\n`;
+    });
+    parts.push(text);
+  }
+  add({ name: "process_name", ph: "M", pid: 1, args: { name: "EFM32" } });
+  // Without the last comma
+  parts.pop();
   const now = new Date(), localTime = new Date(now - now.getTimezoneOffset() * 60e3);
-  link.download = `efm32-${localTime.toISOString().slice(0, 19).replaceAll(":", "-")}.json`;
+  return { name: `efm32-${localTime.toISOString().slice(0, 19).replaceAll(":", "-")}`, parts: ['{"traceEvents":[', ...parts, "]}"] };
+}
+
+/// See https://perfetto.dev/docs/visualization/deep-linking-to-perfetto-ui
+const PERFETTO = "https://ui.perfetto.dev";
+$("open").onclick = () => {
+  // Before anything which takes time, or the browser doesn't allow it
+  const tab = window.open(PERFETTO);
+  if (!tab) { alert("The browser blocked the new tab. Allow pop-ups for this page."); return; }
+  let name, buffer;
+  try {
+    const { name: newName, parts } = exportTrace(), encoder = new TextEncoder(), encoded = parts.map((part) => encoder.encode(part));
+    const bytes = new Uint8Array(encoded.reduce((size, part) => size + part.length, 0));
+    let position = 0;
+    for (const part of encoded) { bytes.set(part, position); position += part.length; }
+    name = newName; buffer = bytes.buffer;
+  } catch (error) {
+    // Most likely there isn't enough memory
+    tab.close(); alert(`Can't export this: ${error.message}. Select a shorter time.`);
+    return;
+  }
+  // The new page doesn't get any messages until it's ready. It answers the first one after that
+  const stopAt = performance.now() + 60e3;
+  const timer = setInterval(() => { if (tab.closed || performance.now() > stopAt) stop(); else tab.postMessage("PING", "*"); }, 100);
+  const stop = () => { clearInterval(timer); removeEventListener("message", answer); };
+  const answer = ({ source, origin, data }) => {
+    if (source !== tab || origin !== PERFETTO || data !== "PONG") return;
+    stop();
+    tab.postMessage({ perfetto: { buffer, title: name, fileName: `${name}.json`, downloadable: true } }, PERFETTO, [buffer]);
+  };
+  addEventListener("message", answer);
+};
+
+$("save").onclick = () => {
+  const { name, parts } = exportTrace(), link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob(parts, { type: "application/json" }));
+  link.download = `${name}.json`;
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 10_000);
 };

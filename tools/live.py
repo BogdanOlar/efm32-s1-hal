@@ -32,6 +32,7 @@ import ctypes
 import http.server
 import itertools
 import json
+import math
 import os
 import pathlib
 import re
@@ -279,6 +280,20 @@ class Current:
             return range(0)
         return range(nearest(start), nearest(end))
 
+    def time_of(self, index):
+        """Time of a sample"""
+        return self.starts[index // self.block_size] + index % self.block_size * 1e6 / self.rate
+
+    def level(self, start, end):
+        """Typical current between two moments, or None if there are too few samples"""
+        samples = [self.samples[n] for n in self.indices(start, end)]
+        return statistics.median(samples) if len(samples) > 4 else None
+
+    def high(self, start, end, level, by=0.5):
+        """Indices of the samples between two moments which are higher than this, and at least two others next to them as well"""
+        found = {n for n in self.indices(start, end) if self.samples[n] > level + by}
+        return sorted(n for n in found if n - 1 in found and n + 1 in found)
+
     def drops(self, moment, before, after, width=3):
         """How much the current drops at each of the samples around this time, as `(time from the moment, drop in mA)`"""
         first, last = self.index(moment - before), self.index(moment + after)
@@ -389,6 +404,8 @@ class Trace:
     DROP = 0.2
     # Time which the crystal needs to start again before the CPU wakes up from EM2 or EM3
     RESTART = 400
+    # A wake-up while the probe was powered is known after this time, since the program waits to be read
+    NOTICED = 150_000
 
     def __init__(self, probe, program, current, recording):
         self.probe = probe
@@ -416,9 +433,13 @@ class Trace:
         self.waiting = collections.deque()
         # The last one which was finished, and the last one which was sent
         self.newest, self.sent = {}, {}
-        # When the probe was powered, and the current in EM2 or EM3 without it
+        # When the probe was powered, and the end of what was already sent of it
         self.powered, self.last_powered = [], 0
-        self.deep_current = 0
+        # The last known current in EM2 or EM3
+        self.deep_current = None
+        # How much later the current rises than the CPU wakes up, according to the times: at the last wake-up, at the one before it,
+        # and at the ones for which it's known
+        self.lag, self.asleep_lag, self.lags = 250, 250, collections.deque([250], maxlen=15)
         # When the probe was powered while the CPU was in EM2 or EM3, and how far away the change of the current was
         self.pulses, self.was_deep = collections.deque(maxlen=50), False
         self.offsets = collections.deque(maxlen=15)
@@ -685,6 +706,8 @@ class Trace:
             for period in group:
                 self.waiting.popleft()
                 self.send_period(period, moment - self.cycles_length(group[-1]["cycles"] - period["cycles"]))
+        if self.end and not self.waiting and not self.awake:
+            self.send_powered(self.end)
 
         # A task which doesn't let the CPU sleep
         if self.awake and not self.waiting and self.awake["events"]:
@@ -757,6 +780,7 @@ class Trace:
             if self.end:
                 changes += [[self.DEEP if period["is_deep"] else self.EM1, round(self.end), start]]
             changes += [[self.ACTIVE, start, None]]
+            self.measure_lag(start)
             self.send_powered(self.end, start, period["is_deep"])
         for cycles, kind, value in period["events"]:
             is_task = kind in (self.TASK_START, self.TASK_END)
@@ -770,38 +794,94 @@ class Trace:
         self.sent = period
         self.recording.add({"changes": changes, "until": round(end)})
 
-    def send_powered(self, asleep, awake, is_deep):
-        """Send when the probe was powered before this wake-up, and how much charge the chip only needed because of that"""
-        times = [[self.from_host(start), self.from_host(end)] for start, end in self.powered]
-        waited = self.sent.get("waited", 0)
-        if is_deep and waited > 200:
-            # The program waited to be read
-            times = sorted([*times, [asleep, min(asleep + waited, awake)]])
-        before = [time for time in times if time[0] < awake]
-        # The rest belongs to the next wake-up
-        offset = self.from_host(0)
-        self.powered = [(max(start, awake) - offset, end - offset) for start, end in times if end > awake]
+    def measure_lag(self, awake):
+        """How much later the current rises than the CPU woke up"""
+        self.asleep_lag, self.lag = self.lag, statistics.median(self.lags)
+        samples = [self.current.samples[n] for n in self.current.indices(awake - 1_000, awake + 200)]
+        if samples and (high := self.current.high(awake - 200, awake + 1_000, min(samples))):
+            # Two other samples have to be high as well, so the first one was before this
+            lag = self.current.time_of(high[0] - 1) - awake
+            # Before the wake-up, that's the start of the crystal
+            if lag > 0:
+                self.lag = lag
+                self.lags.append(lag)
 
-        parts = []
-        for start, end in before:
-            if parts and start <= parts[-1][1]:
-                parts[-1][1] = max(parts[-1][1], min(end, awake))
-            else:
-                parts.append([start, min(end, awake)])
-        margin = 1_000
-        near = [self.current.indices(max(start - margin, asleep), min(end + margin, awake - self.RESTART)) for start, end in parts]
-        if is_deep and asleep and self.current.starts:
-            others = set(self.current.indices(asleep + margin, awake - margin)).difference(*near)
-            if len(others) > 5:
-                self.deep_current = statistics.fmean(self.current.samples[n] for n in others)
+    def send_powered(self, asleep, awake=math.inf, is_deep=True):
+        """Send when the probe was powered while the CPU slept, and what the current would have been without that
+
+        If the next wake-up isn't known yet, then only what is long enough ago. The page would have to wait for it otherwise.
+        """
+        offset = self.from_host(0)
+        times = [[start + offset, end + offset] for start, end in self.powered]
+        if awake == math.inf:
+            done = [time for time in times if self.current.is_known(time[1] + self.NOTICED)]
+            rest = times[len(done) :]
         else:
-            near = [()] * len(parts)
-        for (start, end), samples in zip(parts, near):
-            charge = sum(self.current.samples[n] - self.deep_current for n in samples) * 1e6 / max(self.current.rate, 1)
-            # The correction of the times can change between two of them
-            start = max(start, self.last_powered)
-            self.last_powered = max(start, end)
-            self.recording.add({"probe": [round(start), round(self.last_powered), round(charge, 1)]})
+            done = [time for time in times if time[0] < awake]
+            # This belongs to the next wake-up
+            rest = [[max(start, awake), end] for start, end in times if end > awake]
+        self.powered = [(start - offset, end - offset) for start, end in rest]
+
+        # The program waited to be read, and didn't sleep yet. That can take more than one attempt
+        waited = self.sent.get("waited", 0)
+        if "reference" in self.sent:
+            waited = max(waited, self.sent["reference"][0] + offset - asleep)
+        if is_deep and waited > 200 and (awake < math.inf or any(end > asleep + waited for _, end in done)):
+            done = sorted([*done, [asleep, asleep + waited]])
+        parts = []
+        for start, end in done:
+            # Some of it was sent before the wake-up was known
+            start, end = max(start, self.last_powered), min(end, awake)
+            if parts and start <= parts[-1][1]:
+                parts[-1][1] = max(parts[-1][1], end)
+            elif start < end:
+                parts.append([start, end])
+
+        for start, end in parts:
+            self.last_powered, message = end, {}
+            if is_deep and end > asleep and (found := self.without_probe(max(start, asleep), end, asleep, awake)):
+                *message["without"], end = found
+            self.recording.add({"probe": [round(start), round(max(start, end))], **message})
+
+    def without_probe(self, start, end, asleep, awake):
+        """What the current would have been: as high as next to the time at which the probe was powered
+
+        The current itself shows when that was, more exactly than the clock of this computer. Returns the first and the last
+        moment of the samples which are too high, the current in mA which replaces them, and when the probe was turned off.
+        """
+        current = self.current
+        if not current.starts:
+            return None
+        before = current.level(max(start - 6_000, asleep + 1_500), start - 1_000)
+        after = current.level(end + 1_000, min(end + 6_000, awake - self.RESTART)) if end < awake else None
+        # There may be too little time on one of the sides, or on both
+        level = next((level for level in (after, before, self.deep_current) if level is not None), None)
+        if level is None:
+            return None
+        self.deep_current = level
+
+        def edge(n, step):
+            """The samples change slower than the current"""
+            for _ in range(20):
+                if not 0 <= n + step < len(current.samples) or current.samples[n + step] < level + 0.02:
+                    break
+                n += step
+            return current.time_of(n)
+
+        # The CPU was awake until then, and needs current for at least as long as one sample
+        first, last = asleep + (self.lag if awake == math.inf else self.asleep_lag), awake + self.lag - 1e6 / current.rate
+        if start > asleep:
+            if not (high := current.high(start - 1_000, min(end, awake), level)):
+                return None
+            first = edge(high[0], -1)
+        if end < awake:
+            if not (high := current.high(start, end + 1_000, level)):
+                # It didn't change the current
+                return None
+            last, end = edge(high[-1], 1), current.time_of(high[-1])
+        if last <= first:
+            return None
+        return round(first), round(last), round(level, 5), end
 
     def cut(self):
         """Some events are missing: nothing is known about what runs"""
