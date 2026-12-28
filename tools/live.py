@@ -98,8 +98,9 @@ class Probe:
 
     # Debug port register CTRL/STAT, and its bits which request the power, and which acknowledge it
     CTRL_STAT, POWER_REQUEST = 1, 0x5000_0000
-    # Debug halting control and status register, and the key to write to it
+    # Debug halting control and status register, the key to write to it, and its bits C_DEBUGEN, C_HALT and S_SLEEP
     DHCSR, DHCSR_KEY = 0xE000EDF0, 0xA05F0000
+    DEBUG, HALT, IS_ASLEEP = 1 << 0, 1 << 1, 1 << 18
 
     def __init__(self):
         exe = shutil.which("JLinkExe") or sys.exit("The J-Link tools (JLinkExe) aren't in the PATH")
@@ -135,8 +136,22 @@ class Probe:
             sys.exit("Can't connect to the chip")
         self.connected = True
         # Halting debug isn't needed
-        self.library.JLINKARM_WriteU32(ctypes.c_uint32(self.DHCSR), ctypes.c_uint32(self.DHCSR_KEY))
+        self.write(self.DHCSR, self.DHCSR_KEY)
         self.power(False)
+
+    def is_asleep(self):
+        return bool(self.read(self.DHCSR, 1)[0] & self.IS_ASLEEP)
+
+    def halt(self):
+        """Wake up the CPU and halt it, so that the memory can be read"""
+        self.write(self.DHCSR, self.DHCSR_KEY | self.DEBUG | self.HALT)
+        # The library may keep the write until the next access
+        self.read(self.DHCSR, 1)
+
+    def resume(self):
+        self.write(self.DHCSR, self.DHCSR_KEY | self.DEBUG)
+        self.write(self.DHCSR, self.DHCSR_KEY)
+        self.read(self.DHCSR, 1)
 
     def power(self, on):
         """Power the debug hardware. As long as it's on, the chip doesn't enter EM2 and EM3. Returns when it was switched"""
@@ -246,6 +261,8 @@ class Current:
 
     def index(self, moment):
         """Index of the sample at this time, or None"""
+        if not self.starts:
+            return None
         block = bisect.bisect(self.starts, moment) - 1
         offset = int((moment - self.starts[max(block, 0)]) * self.rate / 1e6)
         return block * self.block_size + offset if block >= 0 and offset < self.block_size + 2 else None
@@ -258,6 +275,8 @@ class Current:
             offset = int((moment - self.starts[block]) * self.rate / 1e6)
             return block * self.block_size + max(0, min(offset, self.block_size))
 
+        if not self.starts:
+            return range(0)
         return range(nearest(start), nearest(end))
 
     def drops(self, moment, before, after, width=3):
@@ -362,6 +381,8 @@ class Trace:
     PERIOD, FIRST_PERIOD = 500_000, 100_000
     # Time between two attempts to read while the CPU sleeps. The program waits for up to 50 ms
     RETRY, SLOW_RETRY = 5_000, 30_000
+    # Shortest time between two halts of the CPU, as long as the trace wasn't found
+    HALT_PERIOD = 1_000_000
     # Number of events which are read at once
     BLOCK = 128
     # Smallest drop of the current which counts, in mA
@@ -379,7 +400,7 @@ class Trace:
             self.recording.add_lane({"id": number, "name": name, "group": group})
         self.header, self.is_found = None, False
         self.started = host_time()
-        self.next_read = self.last_poll = 0
+        self.next_read = self.last_poll = self.last_halt = 0
         self.restart()
         if program.trace is not None:
             probe.connect()
@@ -396,7 +417,7 @@ class Trace:
         # The last one which was finished, and the last one which was sent
         self.newest, self.sent = {}, {}
         # When the probe was powered, and the current in EM2 or EM3 without it
-        self.powered = []
+        self.powered, self.last_powered = [], 0
         self.deep_current = 0
         # When the probe was powered while the CPU was in EM2 or EM3, and how far away the change of the current was
         self.pulses, self.was_deep = collections.deque(maxlen=50), False
@@ -441,6 +462,14 @@ class Trace:
         while host_time() < until:
             if not self.is_found:
                 self.is_found = self.probe.read(self.program.trace, 1)[0] == self.MAGIC
+                if not self.is_found and self.probe.is_asleep() and host_time() - self.last_halt > self.HALT_PERIOD:
+                    # On the EFM32PG1B, the memory is 0 while the CPU sleeps in EM2 or EM3, and it could only be awake for 0.1 ms
+                    self.last_halt = host_time()
+                    self.probe.halt()
+                    self.is_found = self.probe.read(self.program.trace, 1)[0] == self.MAGIC
+                    if self.is_found:
+                        self.probe.write(self.program.trace + self.READ_AT, 1)
+                    self.probe.resume()
                 continue
             # Now the program can be asked to stay awake for longer
             self.probe.write(self.program.trace + self.READ_AT, 1)
@@ -507,6 +536,9 @@ class Trace:
         between = host_time()
         tick = self.probe.read(self.counter, 1)[0]
         now = (between + host_time()) / 2
+        if tick == 0 or self.probe.read(self.program.trace, 1)[0] != self.MAGIC:
+            # It fell asleep meanwhile, so these aren't the real values
+            return False
         self.reference = ((before + between) / 2, cycles)
         if self.waiting and self.is_asleep:
             # It waited for this, so the cycle counter is still running, and the current isn't low yet
@@ -530,8 +562,15 @@ class Trace:
         tick = self.ticks[-1][1]
         due = tick + round(period / self.tick_length)
         # The time at which the CPU wakes up again is known. This saves a lot of attempts, unless it's soon
-        sleep = alarm - tick & 0xFFFFFFFF
-        if alarm != 0xFFFFFFFF and period / 5 < sleep * self.tick_length < 2**31 * self.tick_length:
+        sleep = alarm - tick & 0xFFFFFFFF if alarm != 0xFFFFFFFF else 2**31
+        if self.direction != 1:
+            # The LETIMER, which counts down, also wakes up the CPU every 0x8000 ticks. With 1 kHz, that's too rare
+            wake_up = 0x8000 - tick % 0x8000
+            if wake_up * self.tick_length < period / 5:
+                wake_up += 0x8000
+            if wake_up * self.tick_length < 5 * self.PERIOD:
+                sleep = min(sleep, wake_up)
+        if period / 5 < sleep * self.tick_length < 2**31 * self.tick_length:
             due = tick + sleep
         # 0 and 1 mean something else
         self.probe.write(self.program.trace + self.READ_AT, max(due & 0xFFFFFFFF, 2))
@@ -759,7 +798,10 @@ class Trace:
             near = [()] * len(parts)
         for (start, end), samples in zip(parts, near):
             charge = sum(self.current.samples[n] - self.deep_current for n in samples) * 1e6 / max(self.current.rate, 1)
-            self.recording.add({"probe": [round(start), round(end), round(charge, 1)]})
+            # The correction of the times can change between two of them
+            start = max(start, self.last_powered)
+            self.last_powered = max(start, end)
+            self.recording.add({"probe": [round(start), round(self.last_powered), round(charge, 1)]})
 
     def cut(self):
         """Some events are missing: nothing is known about what runs"""
