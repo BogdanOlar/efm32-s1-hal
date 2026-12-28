@@ -70,7 +70,7 @@ th:first-child, td:first-child { text-align: left; min-width: 160px; }
     <button id="linear" aria-pressed="true" data-hint="Linear scale of the current, for the peaks">Linear</button><button
       id="log" aria-pressed="false" data-hint="Logarithmic scale of the current, which also shows the few µA of a sleeping chip">Log</button>
   </div>
-  <button id="without" aria-pressed="true" data-hint="Hides the current which the chip only needs because the debug probe reads it, 2 to 3 mA each time. All the values are without it too">Without probe</button>
+  <button id="without" aria-pressed="false" data-hint="Hides the current which the chip only needs because the debug probe reads it, 1 to 3 mA each time. All the values are without it then">Without probe</button>
   <button id="clear" data-hint="Removes everything so far from this page, and goes on with the new data">Clear</button>
   <button id="open" data-hint="Shows the selected time at ui.perfetto.dev, or all of it if nothing is selected. The data stays in this browser">Open in Perfetto</button>
   <button id="save" data-hint="Saves the selected time as a file for ui.perfetto.dev, or all of it if nothing is selected">Save</button>
@@ -240,7 +240,7 @@ function niceStep(size) {
 const SPANS = [["100 ms", 100e3], ["1 s", 1e6], ["10 s", 10e6], ["1 min", 60e6]];
 /// The newest data isn't complete yet: it's shown this much later. The events are only read twice per second
 const delay = () => eventsEnd ? 900e3 : 200e3;
-let span = 1e6, end = 0, isLive = true, isLog = false, isWithoutProbe = true, selection = null, pointer = null;
+let span = 1e6, end = 0, isLive = true, isLog = false, isWithoutProbe = false, selection = null, pointer = null;
 
 const LEFT = 150, RIGHT = 16, TOP = 12, AXIS = 24, ROW = 24;
 let width = 0, height = 0;

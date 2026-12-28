@@ -30,6 +30,9 @@ Both LEDs are off at first, so there is only the current of the sleeping chip: "
 off: press it, and look for the rows `switch` and `GPIO_EVEN`. BTN1 turns the blinking of LED0 on and off, in the rows `blink` and
 `GPIO_ODD`. Ctrl-C in the terminal stops the script, and the program keeps running.
 
+Reading the events needs current too, for this program about 50 µA on average. The row `Debug probe` shows when that happens, and the
+plot what it costs. "Without probe" hides it, see [below](#accuracy).
+
 If both kits are connected, also set `PROBE_RS_PROBE`, see [below](#usage).
 
 ## Requirements
@@ -106,7 +109,7 @@ The shortest bars are two pixels wide, so that they can be seen. Point at one fo
 | Measure a part        | Drag across the plot: the values at the top are the ones of this part. Esc ends it  |
 | Change this part      | Drag one of its two markers. Or hold Shift and click: the closer marker comes there |
 | See the sleep current | "Log"                                                                               |
-| See what was measured | "Without probe" turns the correction off and on, see [below](#accuracy)             |
+| Hide the debug probe  | "Without probe": all the values are without its current then, see [below](#accuracy) |
 | See exact values      | Point at them                                                                       |
 | List all run times    | Open the table at the bottom                                                        |
 
@@ -122,14 +125,14 @@ The page keeps the last 30 minutes. After it's loaded again, it still has the la
 
 ## Accuracy
 
-- **Debug probe:** the chip can only be read while its debug hardware is powered, which costs about 3 mA and keeps it out of EM2 and
+- **Debug probe:** the chip can only be read while its debug hardware is powered, which costs 1 to 3 mA and keeps it out of EM2 and
   EM3. So the script comes right after a wake-up, and only for as long as it has to: about 6 to 10 ms once per second for the
   blinky, and up to 50 ms several times per second for a busy program. If it doesn't know when the CPU wakes up next, it tries for
   about 3 ms, 30 times per second. That's the case if no task waits for a time, and the time driver is the RTCC or runs at 1 kHz.
-- **Without probe:** while this button is on, that current isn't shown, and all the values are without it. The script finds in the
-  samples when the current rose and dropped, and replaces them with the sleep current right before or after. So the line is flat
-  there. The chip needs the current of an active CPU only until it would have fallen asleep.
-- **Average:** without the probe, it's accurate to about 5 % or 2 µA, whichever is more. For a single wake-up, the error is up to
+- **Without probe:** this button is off at first. While it's on, that current isn't shown, and all the values are without it. The
+  script finds in the samples when the current rose and dropped, and replaces them with the sleep current right before or after. So
+  the line is flat there. The chip needs the current of an active CPU only until it would have fallen asleep.
+- **Average:** with "Without probe", it's accurate to about 5 % or 2 µA, whichever is more. For a single wake-up, the error is up to
   0.2 µC on the EFM32PG1B and 2 µC on the EFM32GG11B. For exact values, leave out `<elf>`: the script doesn't access the chip at all
   then.
 - **Profiler:** the measurement itself takes about 1000 cycles for each poll of a task, and 350 for each interrupt.
