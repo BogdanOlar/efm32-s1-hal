@@ -292,7 +292,8 @@ which needs it.
 - Every public item has a doc comment, and derives `Debug` and, with the `defmt` feature, `defmt::Format`. The comments
   with `##` in `Cargo.toml` become the feature docs.
 - Log with the macros of `src/fmt.rs`, so that both `defmt` and `log` work.
-- Not every file is `rustfmt` clean: don't mix reformatting with other changes.
+- All files are `rustfmt` clean: run `cargo fmt --all` before finishing a change. Use `#[rustfmt::skip]` only
+  for tables and long lists.
 
 ### Tests
 

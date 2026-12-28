@@ -41,12 +41,7 @@
 //! Pins **moved** into a driver (e.g. `Output::new(pins.PF2, ...)`) aren't given back by the driver, so the debug pins
 //! can't be reclaimed after that.
 
-use crate::{
-    SingleCycleRMW,
-    gpio::port::PortId,
-    pac::gpio::vals::Mode,
-    peripherals,
-};
+use crate::{SingleCycleRMW, gpio::port::PortId, pac::gpio::vals::Mode, peripherals};
 use embassy_hal_internal::Peri;
 
 /// Define [`Pins`]. The `TDI` pin isn't the same on all the chips: its name, and its number in port F

@@ -47,10 +47,7 @@ pub(crate) mod time_driver {
     use crate::{
         pac::interrupt,
         peripherals,
-        rtcc::{
-            ChannelConfig, ChannelId, ChannelMode, Config, Interrupt, Interrupts,
-            RtTimer,
-        },
+        rtcc::{ChannelConfig, ChannelId, ChannelMode, Config, Interrupt, Interrupts, RtTimer},
     };
     use core::{
         cell::{Cell, RefCell},
