@@ -2,7 +2,7 @@
 
 Shows in the browser, in real time, how much current the chip needs, and what its tasks and interrupts do at the same moment.
 
-![The blinky example: each LED needs 0.5 mA. One button turns LED1 on and off, and the other one the blinking of LED0](screenshot.png)
+![The blinky example: each LED needs 0.5 mA. One button turns LED1 on and off, and the other one the blinking of LED0. Both are off in the selected part](screenshot.png)
 
 - **Current**, average, charge and energy, measured by the kit itself. This works with any program.
 - **Tasks and interrupts** of a program which uses Embassy: when each one runs, and for how long.
@@ -88,24 +88,31 @@ profile::start_trace(&TRACE);
 
 ## The page
 
-| Row                 | Shows                                                                                     |
-|---------------------|-------------------------------------------------------------------------------------------|
-| Current             | The average of each pixel as a line, and the lowest and highest values behind it          |
-| CPU                 | Active (EM0), EM1, or EM2/EM3                                                             |
-| Tasks (green)       | One row for each task, with its name. The copies of a task are numbered                   |
-| Interrupts (orange) | One row for each interrupt, with the name of its vector                                   |
-| Debug probe         | When the script was reading the events, which needs extra current. See [below](#accuracy) |
+| Row                          | Shows                                                                                     |
+|------------------------------|-------------------------------------------------------------------------------------------|
+| Current                      | The average of each pixel as a line, and the lowest and highest values behind it          |
+| CPU                          | Active (EM0), EM1, or EM2/EM3                                                             |
+| Tasks (green)                | One row for each task, with its name. The copies of a task are numbered                   |
+| Interrupts (orange, smaller) | One row for each interrupt, with the name of its vector                                   |
+| Debug probe                  | When the script was reading the events, which needs extra current. See [below](#accuracy) |
 
-| To do this            | Do this                                                                            |
-|-----------------------|------------------------------------------------------------------------------------|
-| Pause, or go on       | Space, or the button "Live"                                                        |
-| Zoom                  | Scroll, or `+` and `-`. The buttons have fixed lengths                             |
-| Move in time          | Scroll sideways, the arrow keys, or drag the time axis                             |
-| Measure a part        | Drag across the plot: the values at the top are the ones of this part. Esc ends it |
-| See the sleep current | "Log"                                                                              |
-| See what was measured | "Without probe" turns the correction off and on, see [below](#accuracy)            |
-| See exact values      | Point at them                                                                      |
-| List all run times    | Open the table at the bottom                                                       |
+The shortest bars are two pixels wide, so that they can be seen. Point at one for its real length.
+
+| To do this            | Do this                                                                             |
+|-----------------------|-------------------------------------------------------------------------------------|
+| Pause, or go on       | Space, or the button "Live"                                                         |
+| Zoom                  | Scroll, or `+` and `-`. The buttons have fixed lengths                              |
+| Move in time          | Drag the bar with the times, scroll sideways, or use the arrow keys                 |
+| Measure a part        | Drag across the plot: the values at the top are the ones of this part. Esc ends it  |
+| Change this part      | Drag one of its two markers. Or hold Shift and click: the closer marker comes there |
+| See the sleep current | "Log"                                                                               |
+| See what was measured | "Without probe" turns the correction off and on, see [below](#accuracy)             |
+| See exact values      | Point at them                                                                       |
+| List all run times    | Open the table at the bottom                                                        |
+
+The markers snap to the start or the end of a bar, first of one in the row of the pointer, then of any other. The box next to the
+pointer names it, such as "start of LETIMER0". So to measure the period of an interrupt, drag along its row from one bar to the next.
+A bar which is too short on the screen only has a start: zoom in for its end. Hold Ctrl to put a marker anywhere.
 
 "Open in Perfetto" shows the selected part, or everything if nothing is selected, at [ui.perfetto.dev](https://ui.perfetto.dev),
 for example to search in it. The recording is handed over within the browser, and isn't uploaded. "Save" writes the same to a file.

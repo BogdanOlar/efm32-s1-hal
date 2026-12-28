@@ -11,14 +11,14 @@
   color-scheme: light;
   --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666; --grid: #e7e7e7; --axis: #c2c2c2;
   --current: #257de0; --task: #00b894; --interrupt: #f47230;
-  --active: #666666; --em1: #c2c2c2; --deep: #e7e7e7; --on-active: #ffffff;
+  --active: #666666; --em1: #969696; --deep: #e7e7e7; --on-active: #ffffff;
 }
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
     --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --grid: #303030; --axis: #474747;
     --current: #338ced; --task: #00a888; --interrupt: #e76624;
-    --active: #9c9c9c; --em1: #474747; --deep: #303030; --on-active: #191919;
+    --active: #9c9c9c; --em1: #6a6a6a; --deep: #303030; --on-active: #191919;
   }
 }
 * { box-sizing: border-box; }
@@ -79,7 +79,7 @@ th:first-child, td:first-child { text-align: left; min-width: 160px; }
 <div id="hint" role="tooltip" hidden></div>
 <section id="tiles" aria-label="Values of the visible or selected time"></section>
 <div id="plot"><canvas id="canvas" tabindex="0" aria-label="Current, tasks and interrupts over time. The table below has the values"></canvas><div id="tip" hidden></div></div>
-<details><summary>Table: how long everything ran. Drag to select a time, scroll to zoom, scroll sideways or drag the time axis to move</summary><table>
+<details><summary>Table: how long everything ran. Drag to select a time, drag a marker or press Shift to change it, scroll to zoom, scroll sideways or drag the time axis to move</summary><table>
   <thead><tr><th>Name</th><th>Share of the time</th><th>Total</th><th>Runs</th><th>Average</th><th>Longest</th></tr></thead><tbody id="rows"></tbody>
 </table></details>
 
@@ -297,29 +297,68 @@ canvas.onwheel = (event) => {
   if (event.shiftKey || Math.abs(sideways) > Math.abs(event.deltaY)) move(sideways / plotWidth() * span);
   else setSpan(span * 1.0015 ** event.deltaY, isLive ? null : toTime(event.offsetX));
 };
+/// How close the pointer has to be to a marker, and a marker to a bar, in pixels
+const REACH = 8;
+const isOnAxis = ({ y }) => y > height - AXIS;
+/// The marker which is closer to a place: 0 is the start of the selection, and 1 its end
+const closerMarker = (x) => toTime(x) < (selection[0] + selection[1]) / 2 ? 0 : 1;
+/// The marker at the pointer, or null
+function markerAt({ x, y }) {
+  if (!selection || isOnAxis({ y })) return null;
+  const n = closerMarker(x), at = toX(selection[n]);
+  return Math.abs(at - x) <= REACH && at >= LEFT && at <= width - RIGHT ? n : null;
+}
+/// The visible start or end of a bar which is closest to a place. If a bar is too short to point at one of them, then it's always the
+/// start: otherwise the time between two short interrupts would depend on luck
+function closestEdge(lanes, x) {
+  const time = toTime(x), perPixel = span / plotWidth();
+  let closest = null, distance = REACH * perPixel;
+  for (const lane of lanes) for (const edges of [lane.starts, lane.ends]) {
+    const isStart = edges === lane.starts, next = search(edges.length, (n) => edges[n] >= time);
+    for (const n of [next - 1, next]) {
+      const edge = edges[n];
+      if (!(Math.abs(edge - time) < distance) || edge < end - span || edge > end) continue;
+      if (!isStart && edge - lane.starts[n] < 4 * perPixel) continue;
+      closest = { time: edge, lane, isStart }; distance = Math.abs(edge - time);
+    }
+  }
+  return closest;
+}
+/// Where a marker goes: to a bar in the row of the pointer if there is one close to it, then to a bar of any other row
+function place(x, y, isFree) {
+  x = Math.min(Math.max(x, LEFT), width - RIGHT);
+  const row = placedRows.find(({ top }) => y >= top && y < top + ROW);
+  return !isFree && (closestEdge(row?.lanes ?? [], x) ?? closestEdge(placedRows.flatMap((row) => row.lanes), x)) || { time: toTime(x) };
+}
+
+/// What the pointer moves: the time axis, or one of the two markers. The other marker stays at `fixed`
 let drag = null;
+function moveMarker({ offsetX: x, offsetY: y, ctrlKey }) {
+  drag.marker = place(x - drag.offset, y, ctrlKey);
+  selection = [Math.min(drag.fixed, drag.marker.time), Math.max(drag.fixed, drag.marker.time)];
+}
 canvas.onpointerdown = (event) => {
   if (event.button !== 0) return;
   canvas.setPointerCapture(event.pointerId);
-  const isAxis = event.offsetY > height - AXIS;
+  const { offsetX: x, offsetY: y } = event, marker = markerAt({ x, y });
   // The data would move away otherwise
   setLive(false);
-  drag = { isAxis, x: event.offsetX, start: toTime(event.offsetX) };
-  if (!isAxis) selection = null;
+  if (isOnAxis({ y })) drag = { isAxis: true, x };
+  else if (marker !== null) drag = { fixed: selection[1 - marker], hasMoved: true, x, offset: x - toX(selection[marker]) };
+  else if (selection && event.shiftKey) { drag = { fixed: selection[1 - closerMarker(x)], hasMoved: true, x, offset: 0 }; moveMarker(event); }
+  else { drag = { fixed: place(x, y, event.ctrlKey).time, hasMoved: false, x, offset: 0 }; selection = null; }
 };
 canvas.onpointermove = (event) => {
-  pointer = { x: event.offsetX, y: event.offsetY };
-  if (drag?.isAxis) { move((drag.x - event.offsetX) / plotWidth() * span); drag.x = event.offsetX; }
-  else if (drag && Math.abs(event.offsetX - drag.x) > 3) {
-    const now = toTime(Math.min(Math.max(event.offsetX, LEFT), width - RIGHT));
-    selection = [Math.min(drag.start, now), Math.max(drag.start, now)];
-  }
+  const { offsetX: x, offsetY: y } = event;
+  pointer = { x, y };
+  if (drag?.isAxis) { move((drag.x - x) / plotWidth() * span); drag.x = x; }
+  else if (drag && (drag.hasMoved ||= Math.abs(x - drag.x) > 3)) moveMarker(event);
 };
 canvas.onpointerup = canvas.onpointercancel = () => { drag = null; };
 canvas.onpointerleave = () => { pointer = null; };
 document.onkeydown = (event) => {
   const actions = {
-    " ": () => setLive(!isLive), Escape: () => { selection = null; }, "+": () => setSpan(span / 1.5), "-": () => setSpan(span * 1.5),
+    " ": () => setLive(!isLive), Escape: () => { selection = drag = null; }, "+": () => setSpan(span / 1.5), "-": () => setSpan(span * 1.5),
     ArrowLeft: () => move(-span / 10), ArrowRight: () => move(span / 10),
   };
   // Space and the arrows have another meaning on the buttons
@@ -345,7 +384,20 @@ function rows() {
   const all = [...lanes.values()], cpu = all.filter((lane) => lane.group === "cpu");
   const others = ["task", "interrupt", "probe"].flatMap((group) => all.filter((lane) => lane.group === group));
   if (!all.some((lane) => lane.starts.length)) return [];
-  return [{ name: "CPU", lanes: cpu }, ...others.map((lane) => ({ name: lane.name, lanes: [lane] }))];
+  return [{ name: "CPU", group: "cpu", lanes: cpu }, ...others.map((lane) => ({ name: lane.name, group: lane.group, lanes: [lane] }))];
+}
+const TITLES = { task: "Tasks", interrupt: "Interrupts" };
+/// The rows as they were drawn last, with their `top`, and the `title` above the first one of a group
+let placedRows = [];
+/// Puts the rows below each other. Returns their height
+function placeRows() {
+  let top = 0;
+  placedRows = rows();
+  for (const [n, row] of placedRows.entries()) {
+    if (n > 0 && row.group !== placedRows[n - 1].group) { row.title = TITLES[row.group]; top += row.title ? 20 : 6; }
+    row.top = top; top += ROW;
+  }
+  return top;
 }
 const laneColor = (lane) => lane.group === "cpu" ? colors[["active", "em1", "deep"][lane.id]] : colors[lane.group] ?? colors.axis;
 
@@ -408,13 +460,16 @@ function drawCurrent(bottom) {
 }
 
 function drawLane(lane, top) {
-  const from = end - span, bar = ROW - 10;
+  // The bars of the interrupts are lower, with sharp corners
+  const from = end - span, isInterrupt = lane.group === "interrupt", bar = isInterrupt ? 8 : 14, radius = isInterrupt ? 0 : 3;
   context.fillStyle = laneColor(lane);
   let left = null, right = 0;
   const flush = () => {
     if (left === null) return;
-    const size = Math.max(right - left, 1);
-    context.beginPath(); context.roundRect(left, top + 5, size, bar, Math.min(3, size / 3)); context.fill();
+    // The shortest ones have two whole pixels: the color of a thinner line is hard to see
+    const size = Math.max(right - left, 2);
+    if (size === 2) left = Math.floor(left);
+    context.beginPath(); context.roundRect(left, top + (ROW - bar) / 2, size, bar, Math.min(radius, size / 3)); context.fill();
     if (lane.group === "cpu" && size > 60) {
       context.fillStyle = lane.id === 0 ? colors["on-active"] : colors.ink; context.textAlign = "center"; context.textBaseline = "middle";
       context.fillText(lane.name, (Math.max(left, LEFT) + Math.min(right, width - RIGHT)) / 2, top + ROW / 2 + 0.5);
@@ -432,14 +487,43 @@ function drawLane(lane, top) {
 
 function drawAxis(bottom) {
   const step = niceStep(span / Math.max(2, plotWidth() / 110)), first = Math.ceil((end - span) / step) * step;
+  const isPointed = drag ? drag.isAxis : pointer && isOnAxis(pointer), middle = bottom + AXIS / 2;
+  // Looks like something to hold on to
+  context.fillStyle = isPointed ? colors.axis : colors.grid;
+  context.beginPath(); context.roundRect(LEFT, bottom + 2, plotWidth(), AXIS - 4, 4); context.fill();
+  context.strokeStyle = isPointed ? colors.ink : colors["ink-2"]; context.lineWidth = 1.5; context.lineJoin = "round";
+  for (const [x, size] of [[LEFT - 6, -4], [width - RIGHT + 6, 4]]) {
+    context.beginPath(); context.moveTo(x, middle - 4); context.lineTo(x + size, middle); context.lineTo(x, middle + 4); context.stroke();
+  }
   context.textAlign = "center"; context.textBaseline = "middle";
   for (let time = first; time <= end; time += step) {
     const x = Math.round(toX(time));
     context.fillStyle = colors.grid; context.fillRect(x, TOP, 1, bottom - TOP);
     if (time < 0) continue;
-    const places = Math.max(0, -Math.floor(Math.log10(step / 1e6) + 1e-9));
-    context.fillStyle = colors["ink-2"]; context.fillText(`${(time / 1e6).toFixed(places)} s`, x, bottom + AXIS / 2);
+    const places = Math.max(0, -Math.floor(Math.log10(step / 1e6) + 1e-9)), text = `${(time / 1e6).toFixed(places)} s`;
+    if (Math.min(x - LEFT, width - RIGHT - x) < context.measureText(text).width / 2 + 4) continue;
+    context.fillStyle = isPointed ? colors.ink : colors["ink-2"]; context.fillText(text, x, middle);
   }
+}
+
+/// The two ends of the selection, with a handle at the top
+function drawMarkers(bottom) {
+  const pointed = !drag && pointer ? markerAt(pointer) : null;
+  selection.forEach((time, n) => {
+    const x = Math.round(toX(time));
+    if (x < LEFT || x > width - RIGHT) return;
+    const isActive = n === pointed || drag?.marker?.time === time;
+    context.fillStyle = isActive ? colors.ink : colors.current;
+    context.fillRect(x - 1, TOP, 2, bottom - TOP);
+    const left = n ? x - 1 : x - 10;
+    context.beginPath(); context.roundRect(left, 2, 11, 18, n ? [0, 4, 4, 0] : [4, 0, 0, 4]); context.fill();
+    context.fillStyle = colors.surface; context.fillRect(left + 3, 7, 1, 8); context.fillRect(left + 6, 7, 1, 8);
+  });
+  // The bar to which it goes
+  const lane = drag?.marker?.lane, row = lane && placedRows.find((row) => row.lanes.includes(lane));
+  if (!row) return;
+  context.beginPath(); context.arc(toX(drag.marker.time), row.top + ROW / 2, 5, 0, 2 * Math.PI);
+  context.fillStyle = colors.ink; context.strokeStyle = colors.surface; context.lineWidth = 2; context.fill(); context.stroke();
 }
 
 function clipName(name, size) {
@@ -459,7 +543,11 @@ function draw() {
   context.setTransform(ratio, 0, 0, ratio, 0, 0);
   context.fillStyle = colors.surface; context.fillRect(0, 0, width, height);
   context.font = '12px system-ui, -apple-system, "Segoe UI", sans-serif';
-  const all = rows(), bottom = height - AXIS, split = blocks.length ? Math.max(TOP + 80, bottom - all.length * ROW - 12) : TOP;
+  const size = placeRows();
+  // In a low window, the page scrolls instead of hiding the last rows
+  $("plot").style.flexBasis = `${Math.max(280, TOP + 80 + 12 + size + AXIS)}px`;
+  const bottom = height - AXIS, split = blocks.length ? Math.max(TOP + 80, bottom - size - 12) : TOP;
+  for (const row of placedRows) row.top += split + 12;
   drawAxis(bottom);
 
   context.save();
@@ -469,7 +557,8 @@ function draw() {
     context.fillRect(toX(selection[0]), TOP, toX(selection[1]) - toX(selection[0]), bottom - TOP);
     context.globalAlpha = 1;
   }
-  all.forEach((row, n) => row.lanes.forEach((lane) => drawLane(lane, split + 12 + n * ROW)));
+  // The active CPU comes last, or the bars of the sleep modes would cover a short wake-up
+  for (const { lanes, top } of placedRows) for (const lane of lanes.toReversed()) drawLane(lane, top);
   context.restore();
 
   context.save();
@@ -477,37 +566,53 @@ function draw() {
   if (blocks.length) drawCurrent(split);
   context.restore();
 
-  context.textAlign = "right"; context.textBaseline = "middle"; context.fillStyle = colors.ink;
-  all.forEach((row, n) => context.fillText(clipName(row.name, LEFT - 20), LEFT - 8, split + 12 + n * ROW + ROW / 2));
-  drawPointer(all, split, bottom);
+  context.textAlign = "right"; context.textBaseline = "middle";
+  for (const { name, title, top } of placedRows) {
+    context.fillStyle = colors.ink; context.fillText(clipName(name, LEFT - 20), LEFT - 8, top + ROW / 2);
+    if (title) { context.fillStyle = colors["ink-2"]; context.fillText(title, LEFT - 8, top - 7); }
+  }
+  context.fillStyle = colors["ink-2"]; context.fillText("Time", LEFT - 18, bottom + AXIS / 2);
+  if (selection) drawMarkers(bottom);
+  drawPointer(bottom);
   requestAnimationFrame(draw);
 }
 
-function drawPointer(all, split, bottom) {
+/// The lines of the box next to the pointer: [color, value, name]
+function showTip(lines, top) {
   const tip = $("tip");
-  tip.hidden = !pointer || pointer.x < LEFT || pointer.x > width - RIGHT || !latest();
-  if (tip.hidden) return;
-  context.fillStyle = colors["ink-2"]; context.fillRect(Math.round(pointer.x), TOP, 1, bottom - TOP);
-
-  const time = toTime(pointer.x), half = span / plotWidth() / 2, lines = [];
-  const step = blocks.length ? 0.5e6 / blocks.at(-1).rate : 0;
-  const now = measure(time - Math.max(half, step), time + Math.max(half, step));
-  if (now) lines.push([colors.current, current(now.average), now.max - now.min > 0.02 * now.max ? `${current(now.min)} to ${current(now.max)}` : ""]);
-  for (const row of all) for (const lane of row.lanes) {
-    const n = search(lane.starts.length, (n) => lane.ends[n] > time - half);
-    if (n < lane.starts.length && lane.starts[n] < time + half && time < eventsEnd)
-      lines.push([laneColor(lane), duration(Math.min(lane.ends[n], eventsEnd) - lane.starts[n]), lane.name]);
-  }
-  tip.replaceChildren(...[[null, `${(time / 1e6).toFixed(Math.max(3, Math.ceil(-Math.log10(half / 1e6))))} s`, ""], ...lines].map(([color, value, name]) => {
+  tip.replaceChildren(...lines.map(([color, value, name]) => {
     const line = document.createElement("div"), key = document.createElement("i"), strong = document.createElement("b"), label = document.createElement("span");
     if (color) { key.style.background = color; line.append(key); }
     strong.textContent = value; label.textContent = name;
-    line.append(strong, label);
+    line.append(...value ? [strong] : [], label);
     return line;
   }));
   const isRight = pointer.x + 16 + tip.offsetWidth > width;
   tip.style.left = `${isRight ? pointer.x - 16 - tip.offsetWidth : pointer.x + 16}px`;
-  tip.style.top = `${Math.min(Math.max(pointer.y - 20, 4), Math.max(4, height - tip.offsetHeight - 4))}px`;
+  tip.style.top = `${Math.min(Math.max(top, 4), Math.max(4, height - tip.offsetHeight - 4))}px`;
+}
+
+function drawPointer(bottom) {
+  const isAxis = drag ? drag.isAxis : pointer && isOnAxis(pointer), isMarker = drag ? drag.hasMoved : pointer && markerAt(pointer) !== null;
+  canvas.style.cursor = isAxis ? drag ? "grabbing" : "grab" : isMarker ? "ew-resize" : "crosshair";
+  const x = drag?.marker ? toX(drag.marker.time) : pointer?.x;
+  $("tip").hidden = !pointer || x < LEFT || x > width - RIGHT || !latest() || isAxis && drag;
+  if ($("tip").hidden) return;
+  if (isAxis) { showTip([[null, "", "Drag to move in time"]], bottom - 36); return; }
+  if (!isMarker) { context.fillStyle = colors["ink-2"]; context.fillRect(Math.round(x), TOP, 1, bottom - TOP); }
+
+  const time = drag?.marker?.time ?? toTime(x), half = span / plotWidth() / 2, lines = [];
+  const step = blocks.length ? 0.5e6 / blocks.at(-1).rate : 0;
+  const now = measure(time - Math.max(half, step), time + Math.max(half, step));
+  if (now) lines.push([colors.current, current(now.average), now.max - now.min > 0.02 * now.max ? `${current(now.min)} to ${current(now.max)}` : ""]);
+  for (const row of placedRows) for (const lane of row.lanes) {
+    const n = search(lane.starts.length, (n) => lane.ends[n] > time - half);
+    if (n < lane.starts.length && lane.starts[n] < time + half && time < eventsEnd)
+      lines.push([laneColor(lane), duration(Math.min(lane.ends[n], eventsEnd) - lane.starts[n]), lane.name]);
+  }
+  const { lane, isStart } = drag?.marker ?? {};
+  const title = [null, `${(time / 1e6).toFixed(Math.max(3, Math.ceil(-Math.log10(half / 1e6))))} s`, lane ? `${isStart ? "start" : "end"} of ${lane.name}` : ""];
+  showTip([title, ...lines], pointer.y - 20);
 }
 
 /// The values above and below the plot, which change more slowly, so that they can be read
