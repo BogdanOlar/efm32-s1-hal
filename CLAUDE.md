@@ -204,6 +204,9 @@ the peripherals which the EFM32PG1B doesn't have, such as WTIMER, USB, ETH or QS
 - `Timer`, `Pwm` and `Delay` each take a whole timer, so PWM and delays need two timers.
 - The PWM drivers also take a frequency in Hz (`new_with_frequency`, `set_frequency`), up to half the clock of the timer. It's
   rounded to a whole number of timer ticks, which makes a difference near the upper end.
+- With the LFXO or the LFRCO as the CPU clock, the counters of the RTCC and the LETIMER can't be read (RM 10.3.1.1): the
+  EFM32PG1B gets a HardFault, and the EFM32GG11B reads 0. An Embassy time driver needs them, so these two clock sources
+  are missing with the `efemb-timdrv-*` features.
 - With an Embassy feature, the binary needs `embassy-time`'s `defmt-timestamp-uptime-us` feature, or its own
   `defmt::timestamp!`, to get timestamps in the logs.
 

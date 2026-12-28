@@ -163,6 +163,38 @@ mod tests {
         assert_eq!(clocks.lfe_clk(), Some(LFXO));
     }
 
+    /// A low frequency oscillator is only turned off when no clock comes from it any more
+    ///
+    /// There is no such CPU clock with an embassy time driver
+    #[cfg(not(feature = "efemb"))]
+    #[test]
+    #[timeout(5)]
+    fn unused_oscillators(p: Peripherals) {
+        let is_on = || {
+            let status = pac::CMU.status().read();
+            [status.lfxoens(), status.lfrcoens()]
+        };
+        let select = |hf, lfe| {
+            Cmu::new(unsafe { p.Cmu.clone_unchecked() })
+                .with_lfe_clk(lfe)
+                .with_hf_clk(hf, HfClockPrescaler::Div1);
+        };
+
+        select(HfClockSource::LfXO(LFXO), LfClockSource::LfXO(LFXO));
+        select(HfClockSource::HfRco, LfClockSource::LfXO(LFXO));
+        assert!(is_on()[0]);
+        select(HfClockSource::LfXO(LFXO), LfClockSource::UlfRco);
+        select(HfClockSource::HfRco, LfClockSource::UlfRco);
+        assert!(!is_on()[0]);
+
+        select(HfClockSource::LfRco, LfClockSource::LfRco);
+        select(HfClockSource::HfRco, LfClockSource::LfRco);
+        assert!(is_on()[1]);
+        select(HfClockSource::LfRco, LfClockSource::UlfRco);
+        select(HfClockSource::HfRco, LfClockSource::UlfRco);
+        assert_eq!(is_on(), [false, false]);
+    }
+
     #[test]
     #[timeout(10)]
     fn lf_clocks(mut p: Peripherals) {

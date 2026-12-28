@@ -155,8 +155,11 @@ impl Cmu {
         let prev_hf_clk = p.hfclkstatus().read().selected();
         let prev_freq = hf_src_clk(p);
         let freq = match clk_src {
-            HfClockSource::HfXO(freq) | HfClockSource::LfXO(freq) => freq,
+            HfClockSource::HfXO(freq) => freq,
             HfClockSource::HfRco => DEFAULT_HF_RCO_FREQUENCY,
+            #[cfg(not(feature = "_timdrv"))]
+            HfClockSource::LfXO(freq) => freq,
+            #[cfg(not(feature = "_timdrv"))]
             HfClockSource::LfRco => DEFAULT_LF_RCO_FREQUENCY,
         };
 
@@ -183,20 +186,16 @@ impl Cmu {
                 p.hfclksel().write(|w| w.set_hf(Hf::Hfrco));
                 Selected::Hfrco
             }
+            #[cfg(not(feature = "_timdrv"))]
             HfClockSource::LfXO(freq) => {
-                p.oscencmd().write(|w| w.set_lfxoen(true));
-                while !p.status().read().lfxordy() {
-                    nop();
-                }
+                self.enable_lfxo_clock();
                 p.hfclksel().write(|w| w.set_hf(Hf::Lfxo));
                 LFXO_FREQUENCY.store(freq, Ordering::Relaxed);
                 Selected::Lfxo
             }
+            #[cfg(not(feature = "_timdrv"))]
             HfClockSource::LfRco => {
-                p.oscencmd().write(|w| w.set_lfrcoen(true));
-                while !p.status().read().lfrcordy() {
-                    nop();
-                }
+                self.enable_lfrco_clock();
                 p.hfclksel().write(|w| w.set_hf(Hf::Lfrco));
                 Selected::Lfrco
             }
@@ -214,9 +213,15 @@ impl Cmu {
         if prev_hf_clk != hf_clk {
             match prev_hf_clk {
                 Selected::Hfrco => p.oscencmd().write(|w| w.set_hfrcodis(true)),
-                Selected::Hfxo => p.oscencmd().write(|w| w.set_hfxodis(true)),
-                Selected::Lfrco => p.oscencmd().write(|w| w.set_lfrcodis(true)),
-                Selected::Lfxo => p.oscencmd().write(|w| w.set_lfxodis(true)),
+                Selected::Hfxo => {
+                    p.oscencmd().write(|w| w.set_hfxodis(true));
+                    // It must not be enabled again before that (RM 10.3.2.1.4)
+                    while p.status().read().hfxoens() {
+                        nop();
+                    }
+                }
+                // Another clock can still come from it
+                Selected::Lfrco | Selected::Lfxo => self.stop_unused_lf_oscillators(),
                 _ => {}
             };
         }
@@ -414,10 +419,49 @@ impl Cmu {
         self
     }
 
+    /// Turn off the LFXO and the LFRCO if no clock comes from them
+    fn stop_unused_lf_oscillators(&self) {
+        let p = self.peri.regs();
+        let hf = p.hfclkstatus().read().selected();
+        let lfa = p.lfaclksel().read().lfa();
+        let lfb = p.lfbclksel().read().lfb();
+        let lfe = p.lfeclksel().read().lfe();
+        // These two have their own registers, which can only be read with a bus clock
+        let wdog = PeripheralClock::Le
+            .is_enabled()
+            .then(|| WDOG0.ctrl().read().clksel());
+        let cryo = p
+            .hfperclken0()
+            .read()
+            .cryotimer()
+            .then(|| CRYOTIMER.ctrl().read().oscsel());
+
+        let is_lfxo_used = hf == Selected::Lfxo
+            || lfa == Lfa::Lfxo
+            || lfb == Lfb::Lfxo
+            || lfe == Lfe::Lfxo
+            || wdog == Some(Clksel::Lfxo)
+            || cryo == Some(Oscsel::Lfxo);
+        let is_lfrco_used = hf == Selected::Lfrco
+            || lfa == Lfa::Lfrco
+            || lfb == Lfb::Lfrco
+            || lfe == Lfe::Lfrco
+            || wdog == Some(Clksel::Lfrco)
+            || cryo == Some(Oscsel::Lfrco);
+        p.oscencmd().write(|w| {
+            w.set_lfxodis(!is_lfxo_used);
+            w.set_lfrcodis(!is_lfrco_used);
+        });
+    }
+
     /// Enable Low Frequency XO
     fn enable_lfxo_clock(&self) {
         let p = self.peri.regs();
         if !p.status().read().lfxoens() {
+            // It must not be enabled again while it stops, which takes about 40 µs (RM 10.3.2.1.1)
+            while p.status().read().lfxordy() {
+                nop();
+            }
             p.oscencmd().write(|w| w.set_lfxoen(true));
         }
         while !p.status().read().lfxordy() {
@@ -429,6 +473,10 @@ impl Cmu {
     fn enable_lfrco_clock(&self) {
         let p = self.peri.regs();
         if !p.status().read().lfrcoens() {
+            // It must not be enabled again while it stops, which takes about 40 µs (RM 10.3.2.1.1)
+            while p.status().read().lfrcordy() {
+                nop();
+            }
             p.oscencmd().write(|w| w.set_lfrcoen(true));
         }
         while !p.status().read().lfrcordy() {
@@ -682,7 +730,11 @@ impl Clocks {
     }
 }
 
-/// TODO:
+/// Source of the high frequency clocks, also of the one of the CPU
+///
+/// With one of the low frequency oscillators, the CPU can't read the counters of [`crate::timer_le`] and [`crate::rtcc`]
+/// (RM 10.3.1.1). Trying it is a HardFault on the EFM32PG1B and EFM32JG1B. The others return a wrong value: on the EFM32GG11B, it's
+/// mostly 0. An embassy time driver needs these counters, so both variants are missing with the `efemb-timdrv-*` features.
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HfClockSource {
@@ -691,8 +743,10 @@ pub enum HfClockSource {
     /// High Frequency Rco
     HfRco,
     /// Low Frequency external oscillator, outputting the given declared frequency in Hz
+    #[cfg(not(feature = "_timdrv"))]
     LfXO(u32),
     /// Low Frequency Rco
+    #[cfg(not(feature = "_timdrv"))]
     LfRco,
 }
 
