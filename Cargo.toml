@@ -11,8 +11,16 @@ license = "MIT/Apache-2.0"
 repository = "https://github.com/BogdanOlar/efm32-s1-hal"
 
 [package.metadata.docs.rs]
-# config for `document-features`
-all-features = true     # enable all features when creating the documentation
+# The part with the most peripherals and pins. `all-features` isn't possible, since some of them exclude each other
+features = [
+    "efm32gg11b820f2048gl192",
+    "defmt",
+    "crc-lib-compat",
+    "efemb-timdrv-letim0-hz-32_768",
+    "use_debug_pins_as_gpio",
+]
+default-target = "thumbv7em-none-eabihf"
+targets = []
 rustdoc-args = ["--cfg", "docsrs"]
 
 [workspace]
@@ -23,8 +31,9 @@ members = ["testsuite"]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("rt"))'] }
 
 [dependencies]
-# See `CLAUDE.md` for how to build with a local copy
-efm32-s1-pac = { version = "0.4.1", default-features = false, features = ["rt", "defmt"] }
+# See `CLAUDE.md` for how to build with a local copy. The features of the part numbers enable it, so that without one, the
+# only error is the one of `build.rs`
+efm32-s1-pac = { version = "0.4.1", default-features = false, features = ["rt"], optional = true }
 embassy-hal-internal = { version = "0.5", features = ["cortex-m", "prio-bits-3"] }
 embedded-hal = { version = "1.0" }
 embedded-hal-async = { version="1.0", optional = true }
@@ -43,14 +52,93 @@ crc = { version = "3.4", optional = true }
 
 [features]
 default = []
-#! ### Chip
-#! Pick exactly *ONE* of the features.
-## EFM32PG1B (Pearl Gecko)
-efm32pg1b = ["efm32-s1-pac/efm32pg1b"]
-## EFM32GG11B (Giant Gecko)
-efm32gg11 = ["efm32-s1-pac/efm32gg11"]
+#! ### Part number
+#! Pick exactly *ONE*: the part number in lower case, without the revision. For the `EFM32PG1B200F256GM48-C0`, this is
+#! `efm32pg1b200f256gm48`. It selects the peripherals and the pins which the part has. Every EFM32PG1B (Pearl Gecko) and
+#! EFM32GG11B (Giant Gecko) has a feature.
+
+# `build.rs` takes everything else from the name. A new device line or package needs an entry there
+_efm32pg1b = ["dep:efm32-s1-pac", "efm32-s1-pac/efm32pg1b"]
+_efm32gg11b = ["dep:efm32-s1-pac", "efm32-s1-pac/efm32gg11"]
+
+# EFM32PG1B
+efm32pg1b100f128gm32 = ["_efm32pg1b"]
+efm32pg1b100f128im32 = ["_efm32pg1b"]
+efm32pg1b100f256gm32 = ["_efm32pg1b"]
+efm32pg1b100f256im32 = ["_efm32pg1b"]
+efm32pg1b200f128gm32 = ["_efm32pg1b"]
+efm32pg1b200f128gm48 = ["_efm32pg1b"]
+efm32pg1b200f128im32 = ["_efm32pg1b"]
+efm32pg1b200f256gm32 = ["_efm32pg1b"]
+efm32pg1b200f256gm48 = ["_efm32pg1b"]
+efm32pg1b200f256im32 = ["_efm32pg1b"]
+efm32pg1b200f256im48 = ["_efm32pg1b"]
+# EFM32GG11B
+efm32gg11b110f2048gm64 = ["_efm32gg11b"]
+efm32gg11b110f2048gq64 = ["_efm32gg11b"]
+efm32gg11b110f2048im64 = ["_efm32gg11b"]
+efm32gg11b110f2048iq64 = ["_efm32gg11b"]
+efm32gg11b120f2048gm64 = ["_efm32gg11b"]
+efm32gg11b120f2048gq64 = ["_efm32gg11b"]
+efm32gg11b120f2048im64 = ["_efm32gg11b"]
+efm32gg11b120f2048iq64 = ["_efm32gg11b"]
+efm32gg11b310f2048gl112 = ["_efm32gg11b"]
+efm32gg11b310f2048gq100 = ["_efm32gg11b"]
+efm32gg11b320f2048gl112 = ["_efm32gg11b"]
+efm32gg11b320f2048gq100 = ["_efm32gg11b"]
+efm32gg11b420f2048gl112 = ["_efm32gg11b"]
+efm32gg11b420f2048gl120 = ["_efm32gg11b"]
+efm32gg11b420f2048gm64 = ["_efm32gg11b"]
+efm32gg11b420f2048gq100 = ["_efm32gg11b"]
+efm32gg11b420f2048gq64 = ["_efm32gg11b"]
+efm32gg11b420f2048il112 = ["_efm32gg11b"]
+efm32gg11b420f2048il120 = ["_efm32gg11b"]
+efm32gg11b420f2048im64 = ["_efm32gg11b"]
+efm32gg11b420f2048iq100 = ["_efm32gg11b"]
+efm32gg11b420f2048iq64 = ["_efm32gg11b"]
+efm32gg11b510f2048gl120 = ["_efm32gg11b"]
+efm32gg11b510f2048gm64 = ["_efm32gg11b"]
+efm32gg11b510f2048gq100 = ["_efm32gg11b"]
+efm32gg11b510f2048gq64 = ["_efm32gg11b"]
+efm32gg11b510f2048il120 = ["_efm32gg11b"]
+efm32gg11b510f2048im64 = ["_efm32gg11b"]
+efm32gg11b510f2048iq100 = ["_efm32gg11b"]
+efm32gg11b510f2048iq64 = ["_efm32gg11b"]
+efm32gg11b520f2048gl120 = ["_efm32gg11b"]
+efm32gg11b520f2048gm64 = ["_efm32gg11b"]
+efm32gg11b520f2048gq100 = ["_efm32gg11b"]
+efm32gg11b520f2048gq64 = ["_efm32gg11b"]
+efm32gg11b520f2048il120 = ["_efm32gg11b"]
+efm32gg11b520f2048im64 = ["_efm32gg11b"]
+efm32gg11b520f2048iq100 = ["_efm32gg11b"]
+efm32gg11b520f2048iq64 = ["_efm32gg11b"]
+efm32gg11b820f2048gl120 = ["_efm32gg11b"]
+efm32gg11b820f2048gl152 = ["_efm32gg11b"]
+efm32gg11b820f2048gl192 = ["_efm32gg11b"]
+efm32gg11b820f2048gm64 = ["_efm32gg11b"]
+efm32gg11b820f2048gq100 = ["_efm32gg11b"]
+efm32gg11b820f2048gq64 = ["_efm32gg11b"]
+efm32gg11b820f2048il120 = ["_efm32gg11b"]
+efm32gg11b820f2048il152 = ["_efm32gg11b"]
+efm32gg11b820f2048im64 = ["_efm32gg11b"]
+efm32gg11b820f2048iq100 = ["_efm32gg11b"]
+efm32gg11b820f2048iq64 = ["_efm32gg11b"]
+efm32gg11b840f1024gl120 = ["_efm32gg11b"]
+efm32gg11b840f1024gl152 = ["_efm32gg11b"]
+efm32gg11b840f1024gl192 = ["_efm32gg11b"]
+efm32gg11b840f1024gm64 = ["_efm32gg11b"]
+efm32gg11b840f1024gq100 = ["_efm32gg11b"]
+efm32gg11b840f1024gq64 = ["_efm32gg11b"]
+efm32gg11b840f1024il120 = ["_efm32gg11b"]
+efm32gg11b840f1024il152 = ["_efm32gg11b"]
+efm32gg11b840f1024im64 = ["_efm32gg11b"]
+efm32gg11b840f1024iq100 = ["_efm32gg11b"]
+efm32gg11b840f1024iq64 = ["_efm32gg11b"]
 
 #! ### General
+## Provide the `memory.x` with the memory sizes of the part, for the linker script of `cortex-m-rt`. Don't enable it if the
+## application has its own one, for example because of a bootloader.
+memory-x = []
 ## Allow changing the function of the debug pins (`PF0`, `PF1`, `PF2`, and `PF3`, or `PF5` on the EFM32GG11B).
 ##
 ## **⚠️ DANGER:** once the debug pins are reconfigured, the debugger can no longer connect to the device
@@ -59,18 +147,6 @@ efm32gg11 = ["efm32-s1-pac/efm32gg11"]
 ## through the AAP and issue a device erase, which **wipes the flash**. Silabs recommends waiting
 ## at least 3 seconds after reset before disabling the debug pins.
 use_debug_pins_as_gpio = []
-
-#! ### Controller package
-#! Pick either *ONE* of the features, or *NONE*. Without one, only the pins which all the packages of the chip have can
-#! be used.
-## EFM32PG1B: controller package QFN32 without DC-DC GPIO.
-qfn32 = []
-## EFM32PG1B: controller package QFN48 with DC-DC GPIO.
-qfn48 = []
-## EFM32GG11B8xx: controller package BGA152.
-bga152 = []
-## EFM32GG11B8xx: controller package BGA192.
-bga192 = []
 
 #! ### Embassy
 #! Embassy support (async drivers and an `embassy-time` driver) is enabled by picking *ONE* of the `efemb-timdrv-*`
@@ -112,7 +188,7 @@ log = ["dep:log"]
 ## Use `defmt` for debugging
 defmt = [
     "dep:defmt",
-    "efm32-s1-pac/defmt",
+    "efm32-s1-pac?/defmt",
     "embassy-hal-internal/defmt",
 ]
 #! ### Module level debugging

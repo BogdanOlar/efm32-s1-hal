@@ -12,9 +12,6 @@ use crate::{
 };
 use peripherals::*;
 
-#[cfg(any(feature = "bga152", feature = "bga192"))]
-compile_error!("The EFM32PG1B has the packages `qfn32` and `qfn48`");
-
 // ==== Peripheral singletons ====
 
 peripherals_definition!(
@@ -99,7 +96,7 @@ peripherals_definition!(
     DebugPins,
 );
 
-embassy_hal_internal::peripherals_struct!(
+peripherals_struct!(
     Acmp0,
     Acmp1,
     Adc0,
@@ -129,47 +126,6 @@ embassy_hal_internal::peripherals_struct!(
     Usart0,
     Usart1,
     Wdog0,
-    // Pins of the package, without the debug pins PF0..PF3
-    PA0,
-    PA1,
-    #[cfg(feature = "qfn48")]
-    PA2,
-    #[cfg(feature = "qfn48")]
-    PA3,
-    #[cfg(feature = "qfn48")]
-    PA4,
-    #[cfg(feature = "qfn48")]
-    PA5,
-    PB11,
-    PB12,
-    PB13,
-    PB14,
-    PB15,
-    #[cfg(feature = "qfn48")]
-    PC6,
-    #[cfg(any(feature = "qfn32", feature = "qfn48"))]
-    PC7,
-    #[cfg(any(feature = "qfn32", feature = "qfn48"))]
-    PC8,
-    #[cfg(any(feature = "qfn32", feature = "qfn48"))]
-    PC9,
-    PC10,
-    PC11,
-    PD9,
-    PD10,
-    PD11,
-    PD12,
-    PD13,
-    PD14,
-    PD15,
-    #[cfg(any(feature = "qfn32", feature = "qfn48"))]
-    PF4,
-    #[cfg(feature = "qfn48")]
-    PF5,
-    #[cfg(feature = "qfn48")]
-    PF6,
-    #[cfg(feature = "qfn48")]
-    PF7,
     // External interrupts
     Exti0,
     Exti1,
@@ -188,7 +144,13 @@ embassy_hal_internal::peripherals_struct!(
     Exti14,
     Exti15,
     #[cfg(feature = "use_debug_pins_as_gpio")]
-    DebugPins,
+    DebugPins;
+    // The pins which the package has. The debug pins PF0..PF3 come from `gpio::debug` instead
+    PA0 PA1 PA2 PA3 PA4 PA5
+    PB11 PB12 PB13 PB14 PB15
+    PC6 PC7 PC8 PC9 PC10 PC11
+    PD9 PD10 PD11 PD12 PD13 PD14 PD15
+    PF4 PF5 PF6 PF7
 );
 
 // ==== Interrupts ====

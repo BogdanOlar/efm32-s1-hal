@@ -1,7 +1,7 @@
 //! HAL for the Series 1 of the Silicon Labs EFM32 Gecko microcontrollers
 //!
-//! The EFM32PG1B (Pearl Gecko) and the EFM32GG11B (Giant Gecko) are supported so far. The chip is selected with a
-//! feature.
+//! The EFM32PG1B (Pearl Gecko) and the EFM32GG11B (Giant Gecko) are supported so far. The part number is selected with
+//! a feature, such as `efm32pg1b200f256gm48`.
 //!
 //! ## Feature flags
 #![doc = document_features::document_features!()]
@@ -11,11 +11,6 @@
 #![warn(clippy::missing_safety_doc)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 // #![warn(clippy::undocumented_unsafe_blocks)]
-
-#[cfg(not(any(feature = "efm32pg1b", feature = "efm32gg11")))]
-compile_error!("Select the chip with a feature: `efm32pg1b` or `efm32gg11`");
-#[cfg(all(feature = "efm32pg1b", feature = "efm32gg11"))]
-compile_error!("Select only one chip");
 
 pub use efm32_s1_pac as pac;
 
@@ -76,6 +71,18 @@ macro_rules! peripherals_definition {
     };
 }
 
+/// Define [`Peripherals`], with the peripherals before the `;`, and those of the pins after it which the part has
+///
+/// `build.rs` sets the `cfg` of a pin, which has the same name.
+macro_rules! peripherals_struct {
+    ($($(#[$cfg:meta])? $name:ident),* $(,)?; $($pin:ident)*) => {
+        embassy_hal_internal::peripherals_struct!(
+            $($(#[$cfg])? $name,)*
+            $(#[cfg($pin)] $pin,)*
+        );
+    };
+}
+
 /// Implement the pin traits of the drivers, such as `ChannelPin<Timer0, 0>`, for pins with their routing locations
 macro_rules! impl_locations {
     (@trait $trait:path => [$($loc:literal $pin:ident),* $(,)?]) => {
@@ -96,8 +103,8 @@ macro_rules! impl_locations {
 //
 // `interrupt_mod!`, which it uses, also re-exports `cortex_m_rt::interrupt` behind an `rt` feature, which this crate
 // doesn't have (the PAC's `rt` feature is always enabled), see `[lints.rust]` in `Cargo.toml`
-#[cfg_attr(feature = "efm32pg1b", path = "chip/efm32pg1b.rs")]
-#[cfg_attr(feature = "efm32gg11", path = "chip/efm32gg11.rs")]
+#[cfg_attr(efm32pg1b, path = "chip/efm32pg1b.rs")]
+#[cfg_attr(efm32gg11b, path = "chip/efm32gg11b.rs")]
 mod chip;
 
 pub use chip::{Peripherals, interrupt, peripherals};

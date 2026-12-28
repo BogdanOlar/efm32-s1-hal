@@ -12,9 +12,6 @@ use crate::{
 };
 use peripherals::*;
 
-#[cfg(any(feature = "qfn32", feature = "qfn48"))]
-compile_error!("The EFM32GG11B has the packages `bga152` and `bga192`");
-
 // ==== Peripheral singletons ====
 
 peripherals_definition!(
@@ -250,7 +247,7 @@ peripherals_definition!(
     DebugPins,
 );
 
-embassy_hal_internal::peripherals_struct!(
+peripherals_struct!(
     Acmp0,
     Acmp1,
     Acmp2,
@@ -265,6 +262,7 @@ embassy_hal_internal::peripherals_struct!(
     Csen,
     Ebi,
     Emu,
+    #[cfg(any(line = "4", line = "8"))]
     Eth,
     Fpueh,
     Gpcrc,
@@ -273,6 +271,7 @@ embassy_hal_internal::peripherals_struct!(
     I2c1,
     I2c2,
     Idac0,
+    #[cfg(not(line = "1"))]
     Lcd,
     Ldma,
     Lesense,
@@ -287,12 +286,14 @@ embassy_hal_internal::peripherals_struct!(
     Pcnt1,
     Pcnt2,
     Prs,
+    #[cfg(any(line = "4", line = "8"))]
     Qspi0,
     Rmu,
     Rtc,
     // Only there if the embassy time driver doesn't use it
     #[cfg(not(feature = "_timdrv-rtcc"))]
     Rtcc,
+    #[cfg(any(line = "4", line = "8"))]
     Sdio,
     Smu,
     Timer0,
@@ -311,6 +312,7 @@ embassy_hal_internal::peripherals_struct!(
     Usart3,
     Usart4,
     Usart5,
+    #[cfg(any(line = "4", line = "8"))]
     Usb,
     Vdac0,
     Wdog0,
@@ -319,261 +321,6 @@ embassy_hal_internal::peripherals_struct!(
     WTimer1,
     WTimer2,
     WTimer3,
-    // Pins of the package, without the debug pins PF0, PF1, PF2 and PF5.
-    //
-    // The other packages have different pins on each device (EFM32GG11B1xx to B8xx), so they have no feature yet: only the
-    // pins which all of the packages and devices have are always there
-    PA0,
-    PA1,
-    PA2,
-    PA3,
-    PA4,
-    PA5,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PA6,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PA7,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PA8,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PA9,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PA10,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PA11,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PA12,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PA13,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PA14,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PA15,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PB0,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PB1,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PB2,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PB3,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PB4,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PB5,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PB6,
-    PB7,
-    PB8,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PB9,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PB10,
-    PB11,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PB12,
-    PB13,
-    PB14,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PB15,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PC0,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PC1,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PC2,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PC3,
-    PC4,
-    PC5,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PC6,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PC7,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PC8,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PC9,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PC10,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PC11,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PC12,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PC13,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PC14,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PC15,
-    PD0,
-    PD1,
-    PD2,
-    PD3,
-    PD4,
-    PD5,
-    PD6,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PD7,
-    PD8,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PD9,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PD10,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PD11,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PD12,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PD13,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PD14,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PD15,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PE0,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PE1,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PE2,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PE3,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PE4,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PE5,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PE6,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PE7,
-    PE8,
-    PE9,
-    PE10,
-    PE11,
-    PE12,
-    PE13,
-    PE14,
-    PE15,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PF3,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PF4,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PF6,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PF7,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PF8,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PF9,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PF10,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PF11,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PF12,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PF13,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PF14,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PF15,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PG0,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PG1,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PG2,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PG3,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PG4,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PG5,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PG6,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PG7,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PG8,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PG9,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PG10,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PG11,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PG12,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PG13,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PG14,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PG15,
-    #[cfg(feature = "bga192")]
-    PH0,
-    #[cfg(feature = "bga192")]
-    PH1,
-    #[cfg(feature = "bga192")]
-    PH2,
-    #[cfg(feature = "bga192")]
-    PH3,
-    #[cfg(feature = "bga192")]
-    PH4,
-    #[cfg(feature = "bga192")]
-    PH5,
-    #[cfg(feature = "bga192")]
-    PH6,
-    #[cfg(feature = "bga192")]
-    PH7,
-    #[cfg(feature = "bga192")]
-    PH8,
-    #[cfg(feature = "bga192")]
-    PH9,
-    #[cfg(feature = "bga192")]
-    PH10,
-    #[cfg(feature = "bga192")]
-    PH11,
-    #[cfg(feature = "bga192")]
-    PH12,
-    #[cfg(feature = "bga192")]
-    PH13,
-    #[cfg(feature = "bga192")]
-    PH14,
-    #[cfg(feature = "bga192")]
-    PH15,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PI0,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PI1,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PI2,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PI3,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PI4,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PI5,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PI6,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PI7,
-    #[cfg(any(feature = "bga152", feature = "bga192"))]
-    PI8,
-    #[cfg(feature = "bga192")]
-    PI9,
-    #[cfg(feature = "bga192")]
-    PI10,
-    #[cfg(feature = "bga192")]
-    PI11,
-    #[cfg(feature = "bga192")]
-    PI12,
-    #[cfg(feature = "bga192")]
-    PI13,
-    #[cfg(feature = "bga192")]
-    PI14,
-    #[cfg(feature = "bga192")]
-    PI15,
     // External interrupts
     Exti0,
     Exti1,
@@ -592,7 +339,17 @@ embassy_hal_internal::peripherals_struct!(
     Exti14,
     Exti15,
     #[cfg(feature = "use_debug_pins_as_gpio")]
-    DebugPins,
+    DebugPins;
+    // The pins which the package has. The debug pins PF0, PF1, PF2 and PF5 come from `gpio::debug` instead
+    PA0 PA1 PA2 PA3 PA4 PA5 PA6 PA7 PA8 PA9 PA10 PA11 PA12 PA13 PA14 PA15
+    PB0 PB1 PB2 PB3 PB4 PB5 PB6 PB7 PB8 PB9 PB10 PB11 PB12 PB13 PB14 PB15
+    PC0 PC1 PC2 PC3 PC4 PC5 PC6 PC7 PC8 PC9 PC10 PC11 PC12 PC13 PC14 PC15
+    PD0 PD1 PD2 PD3 PD4 PD5 PD6 PD7 PD8 PD9 PD10 PD11 PD12 PD13 PD14 PD15
+    PE0 PE1 PE2 PE3 PE4 PE5 PE6 PE7 PE8 PE9 PE10 PE11 PE12 PE13 PE14 PE15
+    PF3 PF4 PF6 PF7 PF8 PF9 PF10 PF11 PF12 PF13 PF14 PF15
+    PG0 PG1 PG2 PG3 PG4 PG5 PG6 PG7 PG8 PG9 PG10 PG11 PG12 PG13 PG14 PG15
+    PH0 PH1 PH2 PH3 PH4 PH5 PH6 PH7 PH8 PH9 PH10 PH11 PH12 PH13 PH14 PH15
+    PI0 PI1 PI2 PI3 PI4 PI5 PI6 PI7 PI8 PI9 PI10 PI11 PI12 PI13 PI14 PI15
 );
 
 // ==== Interrupts ====

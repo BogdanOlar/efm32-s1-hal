@@ -21,7 +21,7 @@ it:
 
 ```toml
 [dependencies]
-efm32-s1-hal = { git = "https://github.com/BogdanOlar/efm32-s1-hal", features = ["defmt", "efm32pg1b", "qfn48"] }
+efm32-s1-hal = { git = "https://github.com/BogdanOlar/efm32-s1-hal", features = ["efm32pg1b200f256gm48", "memory-x", "defmt"] }
 cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
 cortex-m-rt = "0.7"
 defmt = "1.2"
@@ -34,9 +34,11 @@ The application has to choose the implementation of `critical-section`, as with 
 `cortex-m` above is the right one, unless something else provides it, such as an RTOS. Without any, linking fails with
 `undefined symbol: _critical_section_1_0_acquire`.
 
+The first feature is the part number, as it's printed on the chip, in lower case and without the revision (`-C0`).
+
 Build for `thumbv7em-none-eabihf`. The binary crate has to pass the linker arguments itself: `-Tlink.x`, `--nmagic`, and
-`-Tdefmt.x` with the `defmt` feature. It also has to provide the `memory.x` for its part number, since the HAL has none:
-`testsuite/build.rs` does both, and `testsuite/memory/` has a file to start from.
+`-Tdefmt.x` with the `defmt` feature, see `testsuite/build.rs`. The feature `memory-x` provides the `memory.x`. Leave it out
+if the application needs its own one, for example because of a bootloader.
 
 `defmt` only shows errors by default: set the `DEFMT_LOG=info` environment variable when building to see the other logs
 (for example under `[env]` in `.cargo/config.toml`).
@@ -110,9 +112,8 @@ async fn main(_spawner: embassy_executor::Spawner) {
 
 | Feature | Effect |
 |---|---|
-| `efm32pg1b` or `efm32gg11` | Chip. **Required**, since there is no default. Enable only one |
-| `qfn32` or `qfn48` | Package of the EFM32PG1B: adds the pins which only that package has. Enable at most one |
-| `bga152` or `bga192` | Same for the EFM32GG11B8xx. The other packages and device lines only have the pins which are common to all |
+| Part number, such as `efm32pg1b200f256gm48` | Selects the peripherals and pins which the part has. **Required**: enable exactly one. There is one for every EFM32PG1B and EFM32GG11B, see `Cargo.toml` |
+| `memory-x` | Provides the `memory.x`, with the memory sizes of the part |
 | `efemb-timdrv-letim0-hz-32_768`, `efemb-timdrv-letim0-hz-1_000` | Embassy support, with LETIMER0 as the time driver |
 | `efemb-timdrv-rtcc-hz-32_768`, `efemb-timdrv-rtcc-hz-1_000` | Embassy support, with the RTCC as the time driver |
 | `defmt` or `log` | Logging, and `defmt::Format` for the HAL types. Enable at most one |
@@ -180,32 +181,36 @@ the peripherals which only the EFM32GG11B has, such as WTIMER, USB, ETH or QSPI.
 `.cargo/config.toml` selects the target, and `probe-rs` as the runner.
 
 ```sh
-cargo clippy --features efm32pg1b,defmt,qfn48
-cargo clippy --features efm32gg11,defmt,bga192
-cargo doc --features efm32pg1b,defmt,qfn48,use_debug_pins_as_gpio,efemb-timdrv-letim0-hz-32_768 --open
+cargo clippy --features efm32pg1b200f256gm48,defmt
+cargo clippy --features efm32gg11b820f2048gl192,defmt
+cargo doc --features efm32pg1b200f256gm48,defmt,use_debug_pins_as_gpio,efemb-timdrv-letim0-hz-32_768 --open
 
 # On-device tests: these need a board with a debug probe, and reflash it
 cargo test-pg1                                             # all the blocking tests, on the SLSTK3401A kit
 cargo test-pg1 --features efemb                            # adds the async tests
 cargo test-pg1 --test gpio -- exti_edges                   # a single test
 cargo test-gg11                                            # same options, on the SLSTK3701A kit
-cargo test -p testsuite --features efm32pg1b               # only the chip tests, on any EFM32PG1B board
+cargo test -p testsuite --features efm32pg1b               # only the chip tests, on any board with this chip
 cargo test -p testsuite --features efm32pg1b,efemb         # same, with the async tests
 ```
 
 `cargo test-pg1` is an alias for `cargo test -p testsuite --features slstk3401a`. These environment variables replace the
-settings of `.cargo/config.toml`: `PROBE_RS_CHIP` is the chip to flash (default: `EFM32PG1B200F256IM48`), and `PROBE_RS_SPEED`
+settings of `.cargo/config.toml`: `PROBE_RS_CHIP` is the chip to flash (default: `EFM32PG1B200F256GM48`), and `PROBE_RS_SPEED`
 the speed of the debug probe in kHz (default: 10000). Set `PROBE_RS_PROBE` to select the debug probe, if there is more than
 one. To run only the chip tests on an EFM32GG11B board, set at least `PROBE_RS_CHIP`, for example to `EFM32GG11B820F2048GL192`,
-and use the feature `efm32gg11`.
+and use the feature `efm32gg11b`. For another part of these families, change the part number in `testsuite/Cargo.toml`.
 
 A plain `cargo test` in the root doesn't work, since the HAL crate has no host tests. Without a board, add `--no-run` to
 check that the tests build. Run the full tests with and without `efemb`: some tests only exist without it. After a change
 to a test, also run the chip tests alone, since they use other clocks.
 
-Before finishing a change, also run clippy for the feature sets which it can affect, each with `efm32pg1b` and with
-`efm32gg11`: none, `defmt`, `log`, each time driver, and `use_debug_pins_as_gpio`, with and without a package (`qfn48`,
-`bga192`).
+Before finishing a change, also run clippy for the feature sets which it can affect, each with an EFM32PG1B and with an
+EFM32GG11B: only the part number, `defmt`, `log`, each time driver, and `use_debug_pins_as_gpio`. After a change to `build.rs`
+or to the peripherals and pins in `src/chip/`, build all of the parts:
+
+```sh
+for part in $(grep -oE '^efm32\w+b[0-9]\w+' Cargo.toml); do cargo check --features $part,memory-x || break; done
+```
 
 ### Changing the PAC
 
@@ -221,8 +226,10 @@ which needs it.
 
 ### Layout
 
+- `build.rs`: takes the part number apart, and sets a `cfg` for the family (`efm32pg1b`), the device line (`line = "2"`, the
+  digit after the family), and each pin which the package has (`PA0`). Writes the `memory.x`
 - `src/lib.rs`: `init()`, `Config`, `bind_interrupts!`, `Registers`, `SingleCycleRMW`
-- `src/chip/<chip>.rs`: everything which differs between the chips: peripherals, interrupts, pins of the packages and of the
+- `src/chip/<family>.rs`: everything which differs between the families: peripherals, interrupts, pins, also those of the
   drivers, DMA requests, PRS signals, clock limits. The drivers have no `cfg` for a chip
 - `src/<module>/mod.rs`: driver. `efemb.rs`: its Embassy parts
 - `testsuite/`: on-device tests (`embedded-test`), a separate workspace member
@@ -249,6 +256,8 @@ which needs it.
 - Registers which several drivers share are only changed by the module which owns them, atomically: `cmu::PeripheralClock`
   enables the clock of a peripheral.
 - A pin trait takes the instance too (`spi::TxPin<T>`, `timer::ChannelPin<T, CN>`), since each instance can have its own pins.
+- The types of all the pins and peripherals of a family always exist, so that the tables don't depend on the part. Only the
+  fields of `Peripherals` do.
 - Check register behaviour in the reference manual **and** the errata, and cite the section in a comment when it isn't
   obvious.
 - Use `sc_set` / `sc_clear` for atomic bit changes, but never on the EMU, RMU and CRYOTIMER, nor on the ETH, SDIO, CAN, QSPI,
@@ -265,10 +274,9 @@ which needs it.
   the internal oscillator. They name the peripherals and pins with `peri!(p, SPI0_CLK)`, so that they can run on other
   chips. **Board tests** need the hardware of a development kit, such as a crystal or a sensor. Write a chip test if you
   can.
-- Features select the tests: one per chip (`efm32pg1b`, `efm32gg11`), one per board (`slstk3401a`, `slstk3701a`, which select
+- Features select the tests: one per chip (`efm32pg1b`, `efm32gg11b`), one per board (`slstk3401a`, `slstk3701a`, which select
   their chip), and `efemb` for the async ones.
-- A new chip needs a file in `src/chip/` and in `memory/` of the testsuite, and a new board one in `src/board/`, each with
-  its feature.
+- A new chip needs a file in `src/chip/` of the testsuite, and a new board one in `src/board/`, each with its feature.
 - Tests must run **unattended**: no buttons, no jumpers, no expected output for somebody to read. Use loopback modes,
   pull resistors (see `PinId::pull` in `gpio.rs`) or a second clock (see `board/clocks.rs`) as the stimulus or the
   reference.
@@ -278,4 +286,4 @@ which needs it.
 - A bug fix comes with a test which fails without it.
 - Each test runs after a reset, and gets the peripherals from the `#[init]` function.
 - On the EFM32PG1B, `PD10` and `PD11` must be left unconnected, and the SPI tests drive `PC6`, `PC8` and `PD9`. The pins of
-  the EFM32GG11B are in `testsuite/src/chip/efm32gg11.rs`.
+  the EFM32GG11B are in `testsuite/src/chip/efm32gg11b.rs`.

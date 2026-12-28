@@ -14,10 +14,12 @@ examples.
 Silicon Labs groups the Gecko microcontrollers into series, whose families have most of their peripherals in common. This
 crate targets the EFM32 families of Series 1. These are the first two:
 
-| Feature | Device | State |
+| Family | Example of a part number feature | State |
 |---|---|---|
-| `efm32pg1b` | [EFM32PG1B Pearl Gecko](https://www.silabs.com/mcu/32-bit/efm32-pearl-gecko/device.EFM32PG1B200F256GM48) | Supported, tested on hardware |
-| `efm32gg11` | [EFM32GG11B Giant Gecko](https://www.silabs.com/mcu/32-bit-microcontrollers/efm32-giant-gecko-gg11/device.efm32gg11b820f2048gl192) | Supported, tested on hardware |
+| [EFM32PG1B Pearl Gecko](https://www.silabs.com/mcu/32-bit/efm32-pearl-gecko/device.EFM32PG1B200F256GM48) | `efm32pg1b200f256gm48` | Supported, tested on hardware |
+| [EFM32GG11B Giant Gecko](https://www.silabs.com/mcu/32-bit-microcontrollers/efm32-giant-gecko-gg11/device.efm32gg11b820f2048gl192) | `efm32gg11b820f2048gl192` | Supported, tested on hardware |
+
+Every part number of these families has a feature.
 
 ## Documentation
 

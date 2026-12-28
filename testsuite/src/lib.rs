@@ -18,7 +18,7 @@ pub mod spi;
 pub mod time;
 
 #[cfg_attr(feature = "efm32pg1b", path = "chip/efm32pg1b.rs")]
-#[cfg_attr(feature = "efm32gg11", path = "chip/efm32gg11.rs")]
+#[cfg_attr(feature = "efm32gg11b", path = "chip/efm32gg11b.rs")]
 pub mod chip;
 
 #[cfg(feature = "_board")]

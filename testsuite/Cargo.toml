@@ -10,7 +10,7 @@ doctest = false
 bench = false
 
 [dependencies]
-efm32-s1-hal = { path = "..", default-features = false, features = ["defmt", "crc-lib-compat"] }
+efm32-s1-hal = { path = "..", default-features = false, features = ["defmt", "crc-lib-compat", "memory-x"] }
 cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
 cortex-m-rt = "0.7.5"
 defmt = "1.2"
@@ -32,14 +32,14 @@ crc = "3.4"
 [features]
 # Chip under test: select one of these, or one of the boards below.
 # The chip tests only need the chip, on any board which leaves a few pins unconnected (see `src/chip/`).
-efm32pg1b = ["efm32-s1-hal/efm32pg1b", "efm32-s1-hal/qfn48"]
-efm32gg11 = ["efm32-s1-hal/efm32gg11", "efm32-s1-hal/bga192"]
+efm32pg1b = ["efm32-s1-hal/efm32pg1b200f256gm48"]
+efm32gg11b = ["efm32-s1-hal/efm32gg11b820f2048gl192"]
 
 # Board under test. A board selects its chip, and adds the tests which need its hardware (see `src/board/`).
 # Silicon Labs EFM32PG1 starter kit
 slstk3401a = ["efm32pg1b", "_board"]
 # Silicon Labs EFM32GG11 starter kit
-slstk3701a = ["efm32gg11", "_board"]
+slstk3701a = ["efm32gg11b", "_board"]
 _board = []
 
 # Embassy support for the HAL, which adds the async tests, and removes the ones of LETIMER0 (used by the time driver)
@@ -50,8 +50,6 @@ efemb = ["efemb-timdrv-letim0-hz-32_768"]
 crc-lib-compat = []
 defmt = []
 efemb-timdrv-letim0-hz-32_768 = ["efm32-s1-hal/efemb-timdrv-letim0-hz-32_768"]
-qfn48 = ["efm32-s1-hal/qfn48"]
-bga192 = ["efm32-s1-hal/bga192"]
 use_debug_pins_as_gpio = ["efm32-s1-hal/use_debug_pins_as_gpio"]
 
 # ==== Chip tests ====
@@ -78,6 +76,10 @@ harness = false
 
 [[test]]
 name = "gpio"
+harness = false
+
+[[test]]
+name = "part"
 harness = false
 
 [[test]]

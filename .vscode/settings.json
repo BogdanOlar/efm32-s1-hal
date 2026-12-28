@@ -4,9 +4,8 @@
     "rust-analyzer.checkOnSave": true,
     "rust-analyzer.check.targets": "thumbv7em-none-eabihf",
     "rust-analyzer.cargo.features": [
-        "efm32pg1b",
+        "efm32pg1b200f256gm48",
         "defmt",
-        "qfn48",
         // "use_debug_pins_as_gpio",
         "efemb-timdrv-letim0-hz-32_768",
         // "efemb-timdrv-letim0-hz-1_000",
