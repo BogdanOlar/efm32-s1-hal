@@ -126,16 +126,18 @@ mod tests {
             )
         );
         #[cfg(feature = "efemb")]
-        info!(
-            "{}",
-            i2c::I2c::new(
+        {
+            let i2c = i2c::I2c::new(
                 peri!(p, I2C),
                 Irqs,
                 &clocks,
                 peri!(p, I2C_SCL),
                 peri!(p, I2C_SDA),
-                &config
-            )
-        );
+                &config,
+            );
+            info!("{}", i2c);
+            let dma = Dma::init(p.Ldma, Irqs);
+            info!("{}", i2c.with_dma(dma.ch0, dma.ch1));
+        }
     }
 }

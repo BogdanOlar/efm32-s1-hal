@@ -15,6 +15,8 @@ efm32_s1_hal::bind_interrupts!(struct Irqs {
     I2C0 => efm32_s1_hal::i2c::InterruptHandler<testsuite::chip::I2c>;
     #[cfg(all(feature = "efemb", feature = "efm32gg11b"))]
     I2C1 => efm32_s1_hal::i2c::InterruptHandler<testsuite::chip::I2c>;
+    #[cfg(feature = "efemb")]
+    LDMA => efm32_s1_hal::dma::InterruptHandler;
 });
 
 #[embedded_test::tests]
@@ -26,7 +28,10 @@ mod tests {
     use efm32_s1_hal::{
         cmu::{Clocks, Cmu},
         i2c::{Config, Error, I2cBlocking, NoAcknowledgeSource, Speed},
-        interrupt::{typelevel::Interrupt, Priority},
+        interrupt::{
+            typelevel::{Interrupt, LDMA},
+            Priority,
+        },
         Peripherals,
     };
     use embedded_hal::i2c::I2c;
@@ -48,6 +53,7 @@ mod tests {
         let p = testsuite::init();
         // The slave has the highest priority
         chip::I2cInterrupt::set_priority(Priority::P1);
+        LDMA::set_priority(Priority::P1);
         // Nor can it wait for the critical sections of the time driver, which these tests don't use
         #[cfg(feature = "efemb")]
         LETIMER0::disable();
@@ -79,6 +85,7 @@ mod tests {
         let slave = i2c::Slave::new(pins, &clocks);
         i2c::check_transfers(&mut i2c, &slave, i2c::TRANSFERS);
         i2c::check_refused(&mut i2c, &slave);
+        i2c::check_slow(&mut i2c, &slave);
     }
 
     #[test]
@@ -157,9 +164,18 @@ mod tests {
     #[cfg(feature = "efemb")]
     mod efemb {
         use super::*;
+        use efm32_s1_hal::dma::Dma;
         pub use testsuite::block::{polls, BlockOn};
 
         pub type I2c = efm32_s1_hal::i2c::I2c<'static, chip::I2c>;
+        pub type DmaI2c = efm32_s1_hal::i2c::dma::I2c<'static, chip::I2c>;
+
+        pub fn dma_driver(p: Peripherals, clocks: &Clocks) -> DmaI2c {
+            // SAFETY: `driver` doesn't use the LDMA
+            let ldma = unsafe { p.Ldma.clone_unchecked() };
+            let dma = Dma::init(ldma, crate::Irqs);
+            driver(p, clocks).with_dma(dma.ch0, peri!(dma, DMA_LAST))
+        }
 
         pub fn driver(p: Peripherals, clocks: &Clocks) -> I2c {
             efm32_s1_hal::i2c::I2c::new(
@@ -184,6 +200,7 @@ mod tests {
         let mut i2c = efemb::BlockOn(i2c);
         i2c::check_transfers(&mut i2c, &slave, i2c::TRANSFERS);
         i2c::check_refused(&mut i2c, &slave);
+        i2c::check_slow(&mut i2c, &slave);
     }
 
     #[cfg(feature = "efemb")]
@@ -235,5 +252,90 @@ mod tests {
             || efemb::driver(unsafe { Peripherals::steal() }, &clocks),
             &slave,
         );
+    }
+
+    /// Transfers without errors, with the async and the blocking functions of the driver with DMA
+    #[cfg(feature = "efemb")]
+    #[test]
+    #[timeout(10)]
+    fn dma_transfers(State { p, clocks, pins }: State) {
+        let mut i2c = efemb::dma_driver(p, &clocks);
+        let slave = i2c::Slave::new(pins, &clocks);
+        i2c::check_transfers(&mut i2c, &slave, i2c::TRANSFERS);
+        let mut i2c = efemb::BlockOn(i2c);
+        i2c::check_transfers(&mut i2c, &slave, i2c::TRANSFERS);
+        i2c::check_refused(&mut i2c, &slave);
+        i2c::check_slow(&mut i2c, &slave);
+        i2c::check_transfers(&mut i2c, &slave, i2c::LONG_TRANSFERS);
+    }
+
+    #[cfg(feature = "efemb")]
+    #[test]
+    #[timeout(5)]
+    fn dma_no_acknowledge(State { p, clocks, pins }: State) {
+        let mut i2c = efemb::BlockOn(efemb::dma_driver(p, &clocks));
+        let slave = i2c::Slave::new(pins, &clocks);
+        i2c::check_no_acknowledge(&mut i2c, &slave);
+    }
+
+    #[cfg(feature = "efemb")]
+    #[test]
+    #[timeout(5)]
+    fn dma_faults(State { p, clocks, pins }: State) {
+        let mut i2c = efemb::BlockOn(efemb::dma_driver(p, &clocks));
+        let slave = i2c::Slave::new(pins, &clocks);
+        i2c::check_faults(&mut i2c, &slave);
+    }
+
+    /// The task doesn't wake up for each byte
+    #[cfg(feature = "efemb")]
+    #[test]
+    #[timeout(5)]
+    fn dma_wakes(State { p, clocks, pins }: State) {
+        let mut i2c = efemb::BlockOn(efemb::dma_driver(p, &clocks));
+        let slave = i2c::Slave::new(pins, &clocks);
+        for direction in [i2c::Direction::Write, i2c::Direction::Read] {
+            efemb::polls();
+            let sizes = match direction {
+                i2c::Direction::Write => &[(i2c::Direction::Write, 40)],
+                i2c::Direction::Read => &[(i2c::Direction::Read, 40)],
+            };
+            i2c::check_transfers(&mut i2c, &slave, &[sizes]);
+            let polls = efemb::polls();
+            info!("{}: {} polls", sizes, polls);
+            assert!(polls <= 5);
+        }
+    }
+
+    #[cfg(feature = "efemb")]
+    #[test]
+    #[timeout(10)]
+    fn dma_cancel(State { p, clocks, pins }: State) {
+        let first = efemb::dma_driver(p, &clocks);
+        let slave = i2c::Slave::new(pins, &clocks);
+        drop(first);
+        // SAFETY: the check drops the driver before it creates the next one
+        i2c::check_cancel(
+            || efemb::dma_driver(unsafe { Peripherals::steal() }, &clocks),
+            &slave,
+        );
+    }
+
+    /// The bytes aren't in the memory
+    #[cfg(feature = "efemb")]
+    #[test]
+    #[timeout(5)]
+    fn dma_error(State { p, clocks, pins }: State) {
+        let mut i2c = efemb::BlockOn(efemb::dma_driver(p, &clocks));
+        let slave = i2c::Slave::new(pins, &clocks);
+        // SAFETY: only the DMA accesses it, which reports an error
+        let bytes = unsafe { core::slice::from_raw_parts_mut(chip::UNMAPPED as *mut u8, 20) };
+        let error = Err(Error::Dma(efm32_s1_hal::dma::Error::Transfer));
+        for _ in 0..2 {
+            assert_eq!(i2c.write(i2c::ADDRESS, bytes), error);
+            i2c::check_works(&mut i2c, &slave);
+            assert_eq!(i2c.read(i2c::ADDRESS, bytes), error);
+            i2c::check_works(&mut i2c, &slave);
+        }
     }
 }

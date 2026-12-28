@@ -51,6 +51,12 @@ impl Channel {
         }
     }
 
+    /// Wake a task when a transfer is done, or has failed. To be called before [`Channel::take_result`], by each poll of the
+    /// task.
+    pub(crate) fn register_waker(&self, waker: &core::task::Waker) {
+        DMA_WAKERS[self.id() as usize].register(waker);
+    }
+
     /// Perform an async DMA transfer with the given Descriptor.
     ///
     /// If `with_sw_trigger` is set then the DMA transfer will immediatelly be software-triggered.
@@ -74,7 +80,7 @@ impl Channel {
 impl<'tl, P: TransferParams<'tl>> ChannelTransfer<'tl, P> {
     /// Wake a task when the transfer is done. To be called before [`ChannelTransfer::try_resolve`], by each poll of the task.
     pub(crate) fn register_waker(&self, waker: &core::task::Waker) {
-        DMA_WAKERS[self.id() as usize].register(waker);
+        self.ch.register_waker(waker);
     }
 }
 

@@ -11,6 +11,7 @@ efm32_s1_hal::bind_interrupts!(struct Irqs {
     I2C0 => efm32_s1_hal::i2c::InterruptHandler<testsuite::board::SensorI2c>;
     #[cfg(feature = "slstk3701a")]
     I2C2 => efm32_s1_hal::i2c::InterruptHandler<testsuite::board::SensorI2c>;
+    LDMA => efm32_s1_hal::dma::InterruptHandler;
 });
 
 #[embedded_test::tests]
@@ -83,29 +84,68 @@ mod tests {
 
     #[cfg(feature = "efemb")]
     mod efemb {
+        use super::*;
         use crate::Irqs;
-        use efm32_s1_hal::i2c;
-        pub use testsuite::{
-            block::{block_on_for, BlockOn},
-            board::SensorI2c,
-        };
+        use efm32_s1_hal::{dma::Dma, i2c};
+        pub use testsuite::block::{block_on_for, BlockOn};
+        use testsuite::board::SensorI2c;
 
         pub type I2c = i2c::I2c<'static, SensorI2c>;
+        pub type DmaI2c = i2c::dma::I2c<'static, SensorI2c>;
 
         /// The async driver
-        pub fn i2c(
-            p: efm32_s1_hal::Peripherals,
-            clocks: &super::Clocks,
-            config: &super::Config,
-        ) -> I2c {
+        pub fn i2c(p: Peripherals, clocks: &Clocks, config: &Config) -> I2c {
             i2c::I2c::new(
-                testsuite::sensor!(p, I2C),
+                sensor!(p, I2C),
                 Irqs,
                 clocks,
-                testsuite::sensor!(p, SCL),
-                testsuite::sensor!(p, SDA),
+                sensor!(p, SCL),
+                sensor!(p, SDA),
                 config,
             )
+        }
+
+        /// The async driver with DMA
+        pub fn dma_i2c(p: Peripherals, clocks: &Clocks, config: &Config) -> DmaI2c {
+            // SAFETY: `i2c` doesn't use the LDMA
+            let dma = Dma::init(unsafe { p.Ldma.clone_unchecked() }, Irqs);
+            i2c(p, clocks, config).with_dma(dma.ch0, dma.ch1)
+        }
+
+        /// Drop the future at each moment of a transfer
+        pub fn check_cancel<D>(new: impl Fn(&Config) -> D)
+        where
+            D: embedded_hal_async::i2c::I2c<Error = Error> + super::I2c<Error = Error>,
+        {
+            for speed in SPEEDS {
+                let config = Config::new(speed);
+                let mut i2c = new(&config);
+                let mut cancelled = 0;
+                for cycles in (0..).step_by(97) {
+                    let mut id = [0; 8];
+                    let transfer = embedded_hal_async::i2c::I2c::write_read(
+                        &mut i2c,
+                        si7021::ADDRESS,
+                        &[0xFA, 0x0F],
+                        &mut id,
+                    );
+                    if block_on_for(transfer, cycles).is_some() {
+                        break;
+                    }
+                    cancelled += 1;
+                    match cancelled % 3 {
+                        0 => si7021::check_alive(&mut i2c),
+                        1 => si7021::check_alive(&mut BlockOn(&mut i2c)),
+                        // A new driver, as after a reset of the chip
+                        _ => {
+                            drop(i2c);
+                            i2c = new(&config);
+                            si7021::check_alive(&mut i2c);
+                        }
+                    }
+                }
+                info!("{}: cancelled {} transfers", speed, cancelled);
+            }
         }
     }
 
@@ -130,39 +170,41 @@ mod tests {
         check(i2c, efemb::I2c::set_config, &clocks);
     }
 
-    /// Drop the future at each moment of a transfer
+    #[cfg(feature = "efemb")]
+    #[test]
+    #[timeout(5)]
+    fn dma(State { p, clocks, _enable }: State) {
+        let i2c = efemb::dma_i2c(p, &clocks, &Config::default());
+        check(
+            efemb::BlockOn(i2c),
+            |i2c, config| i2c.0.set_config(config),
+            &clocks,
+        );
+    }
+
     #[cfg(feature = "efemb")]
     #[test]
     #[timeout(10)]
-    fn cancel(State { p, clocks, _enable }: State) {
-        use embedded_hal_async::i2c::I2c;
+    fn interrupt_cancel(
+        State {
+            clocks, _enable, ..
+        }: State,
+    ) {
+        // SAFETY: there is only one driver at a time
+        let p = || unsafe { Peripherals::steal() };
+        efemb::check_cancel(|config| efemb::i2c(p(), &clocks, config));
+    }
 
-        for speed in SPEEDS {
-            // SAFETY: there is only one driver at a time
-            let p = || unsafe { Peripherals::steal() };
-            let config = Config::new(speed);
-            let mut i2c = efemb::i2c(p(), &clocks, &config);
-            let mut cancelled = 0;
-            for cycles in (0..).step_by(97) {
-                let mut id = [0; 8];
-                let transfer = I2c::write_read(&mut i2c, si7021::ADDRESS, &[0xFA, 0x0F], &mut id);
-                if efemb::block_on_for(transfer, cycles).is_some() {
-                    break;
-                }
-                cancelled += 1;
-                match cancelled % 3 {
-                    0 => si7021::check_alive(&mut i2c),
-                    1 => si7021::check_alive(&mut efemb::BlockOn(&mut i2c)),
-                    // A new driver, as after a reset of the chip
-                    _ => {
-                        drop(i2c);
-                        i2c = efemb::i2c(p(), &clocks, &config);
-                        si7021::check_alive(&mut i2c);
-                    }
-                }
-            }
-            info!("{}: cancelled {} transfers", speed, cancelled);
-        }
-        let _ = p;
+    #[cfg(feature = "efemb")]
+    #[test]
+    #[timeout(10)]
+    fn dma_cancel(
+        State {
+            clocks, _enable, ..
+        }: State,
+    ) {
+        // SAFETY: there is only one driver at a time
+        let p = || unsafe { Peripherals::steal() };
+        efemb::check_cancel(|config| efemb::dma_i2c(p(), &clocks, config));
     }
 }

@@ -2,14 +2,14 @@
 
 use super::{
     Config, Error, Instance, LowLevel, SclPin, SdaPin, SealedInstance, Transaction,
-    subtract_timeouts,
+    bulk::{Bulk, NoBulk},
+    dma, subtract_timeouts,
 };
-use crate::{chip::I2C_COUNT, cmu::Clocks, interrupt, pac::i2c::regs::If};
+use crate::{chip::I2C_COUNT, cmu::Clocks, dma::Channel, interrupt, pac::i2c::regs::If};
 use core::{
     future::poll_fn,
     marker::PhantomData,
     sync::atomic::{AtomicU32, Ordering},
-    task::Poll,
 };
 use embassy_hal_internal::Peri;
 use embassy_sync::waitqueue::AtomicWaker;
@@ -98,6 +98,13 @@ impl<'d, T: Instance> I2c<'d, T> {
         Self { low_level }
     }
 
+    /// Have the DMA move the bytes, so that the task wakes up less often
+    ///
+    /// The channels can have any numbers.
+    pub fn with_dma(self, tx: Channel, rx: Channel) -> dma::I2c<'d, T> {
+        dma::I2c::new(self.low_level, tx, rx)
+    }
+
     /// Change the configuration
     pub fn set_config(&mut self, config: &Config) {
         self.low_level.set_config(config);
@@ -109,22 +116,20 @@ impl<'d, T: Instance> I2c<'d, T> {
     }
 }
 
-impl<T: Instance> Transaction<'_, '_, '_, T> {
+impl<T: Instance, B: Bulk> Transaction<'_, '_, '_, T, B> {
     /// Wait until the transfer is complete
-    async fn wait(mut self) -> Result<(), Error> {
+    pub(super) async fn wait(mut self) -> Result<(), Error> {
         let index = <T as SealedInstance>::INDEX;
         REMAINING[index].store(self.remaining, Ordering::Relaxed);
 
         poll_fn(|cx| {
             WAKERS[index].register(cx.waker());
+            self.bulk.register_waker(cx.waker());
 
             // The interrupts can still be enabled, if something else has woken the task
             let regs = self.bus.peri.regs();
             regs.ien().write(|_| {});
             self.remaining = REMAINING[index].load(Ordering::Relaxed);
-            if self.remaining == 0 {
-                return Poll::Ready(Err(Error::Timeout));
-            }
 
             let result = self.poll();
             if result.is_pending() {
@@ -158,7 +163,7 @@ impl<T: Instance> embedded_hal_async::i2c::I2c for I2c<'_, T> {
         address: SevenBitAddress,
         operations: &mut [Operation<'_>],
     ) -> Result<(), Self::Error> {
-        Transaction::start(&mut self.low_level, address, operations)?
+        Transaction::start(&mut self.low_level, NoBulk, address, operations)?
             .wait()
             .await
     }

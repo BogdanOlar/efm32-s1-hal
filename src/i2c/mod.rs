@@ -4,6 +4,7 @@
 //! |---|---|---|
 //! | [`I2cBlocking`] | blocking | |
 //! | `I2c` | blocking and async | the interrupt of the I2C, and one of the `efemb-timdrv-*` features |
+//! | `dma::I2c` | blocking and async | the same, and two DMA channels |
 //!
 //! ```rust,ignore
 //! use embedded_hal::i2c::I2c as _;
@@ -34,7 +35,15 @@
 //! first transfer of a new driver, since the chip may have been reset in the middle of a transfer.
 //!
 //! A device never gets a byte which isn't complete: it drops the part which it has received.
+//!
+//! # DMA
+//!
+//! `I2c` wakes its task for each byte or two. `I2c::with_dma` turns it into a `dma::I2c`, whose task only wakes up a few
+//! times for each operation. The bus isn't faster with it, and operations with less than 8 bytes don't use the DMA.
 
+mod bulk;
+#[cfg(feature = "_efemb")]
+pub mod dma;
 #[cfg(feature = "_efemb")]
 mod efemb;
 
@@ -45,7 +54,6 @@ pub use embedded_hal::i2c::NoAcknowledgeSource;
 use crate::{
     Registers,
     cmu::{Clocks, PeripheralClock},
-    dma::ChReqSel,
     gpio::{Drive, Flex, Pin},
     interrupt,
     pac::i2c::{
@@ -53,6 +61,7 @@ use crate::{
         vals::{Bito, Clhr, Clto, Sclloc, Sdaloc, State},
     },
 };
+use bulk::{Bulk, NoBulk};
 use core::{task::Poll, time::Duration};
 use cortex_m::asm::delay;
 use embassy_hal_internal::Peri;
@@ -62,11 +71,11 @@ pub(crate) trait SealedInstance: Registers<Block = crate::pac::i2c::I2c> {
     /// Number of this I2C
     const INDEX: usize;
     /// DMA request for the next byte to send
-    #[allow(dead_code)]
-    const TX_REQUEST: ChReqSel;
+    #[cfg(feature = "_efemb")]
+    const TX_REQUEST: crate::dma::ChReqSel;
     /// DMA request to take a received byte
-    #[allow(dead_code)]
-    const RX_REQUEST: ChReqSel;
+    #[cfg(feature = "_efemb")]
+    const RX_REQUEST: crate::dma::ChReqSel;
 }
 
 /// An I2C peripheral instance usable by the HAL I2C drivers.
@@ -83,7 +92,9 @@ macro_rules! impl_instances {
             $crate::impl_registers!($i2c: $crate::pac::i2c::I2c = $regs);
             impl $crate::i2c::SealedInstance for $crate::peripherals::$i2c {
                 const INDEX: usize = $index;
+                #[cfg(feature = "_efemb")]
                 const TX_REQUEST: $crate::dma::ChReqSel = $crate::dma::ChReqSel::$tx;
+                #[cfg(feature = "_efemb")]
                 const RX_REQUEST: $crate::dma::ChReqSel = $crate::dma::ChReqSel::$rx;
             }
             impl $crate::i2c::Instance for $crate::peripherals::$i2c {
@@ -205,7 +216,8 @@ impl Config {
     /// some sensors do so for a whole measurement.
     ///
     /// The time is measured by the I2C, in steps of about 1.3 ms at [`Speed::Standard`], and of less than that at the higher
-    /// speeds. The timeout is never shorter than one step.
+    /// speeds. The timeout is never shorter than one step. It can take twice as long, since the driver doesn't notice each
+    /// byte.
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
@@ -242,6 +254,8 @@ pub enum Error {
     AddressOutOfRange,
     /// Nothing to read. The device would already send its first byte, and prevent the end of the transfer.
     EmptyRead,
+    /// The DMA can't access the bytes. This only comes from `dma::I2c`.
+    Dma(crate::dma::Error),
 }
 
 impl core::fmt::Display for Error {
@@ -255,6 +269,7 @@ impl core::fmt::Display for Error {
             Self::Timeout => "timeout",
             Self::AddressOutOfRange => "address out of range",
             Self::EmptyRead => "empty read",
+            Self::Dma(_) => "DMA error",
         })
     }
 }
@@ -267,7 +282,9 @@ impl embedded_hal::i2c::Error for Error {
             Self::NoAcknowledge(source) => ErrorKind::NoAcknowledge(source),
             Self::ArbitrationLoss => ErrorKind::ArbitrationLoss,
             Self::Bus => ErrorKind::Bus,
-            Self::Timeout | Self::AddressOutOfRange | Self::EmptyRead => ErrorKind::Other,
+            Self::Timeout | Self::AddressOutOfRange | Self::EmptyRead | Self::Dma(_) => {
+                ErrorKind::Other
+            }
         }
     }
 }
@@ -506,7 +523,7 @@ impl<'d, T: Instance> LowLevel<'d, T> {
         address: SevenBitAddress,
         operations: &mut [Operation<'_>],
     ) -> Result<(), Error> {
-        let mut transaction = Transaction::start(self, address, operations)?;
+        let mut transaction = Transaction::start(self, NoBulk, address, operations)?;
         loop {
             if let Poll::Ready(result) = transaction.poll() {
                 return result;
@@ -573,22 +590,24 @@ enum Step {
 /// A transfer: a START condition, the operations, and a STOP condition
 ///
 /// If it's dropped before it's done, it leaves the driver in a state in which the next one frees the bus.
-struct Transaction<'t, 'd, 'o, T: Instance> {
+struct Transaction<'t, 'd, 'o, T: Instance, B: Bulk> {
     bus: &'t mut LowLevel<'d, T>,
+    bulk: B,
     address: SevenBitAddress,
     operations: &'t mut [Operation<'o>],
     /// The current operation
     index: usize,
-    /// The next byte of the current operation
+    /// The next byte of the current operation, after the ones which `bulk` moves
     position: usize,
     phase: Phase,
     /// How long the bus may still stand still, in prescaled clock cycles
     remaining: u32,
 }
 
-impl<'t, 'd, 'o, T: Instance> Transaction<'t, 'd, 'o, T> {
+impl<'t, 'd, 'o, T: Instance, B: Bulk> Transaction<'t, 'd, 'o, T, B> {
     fn start(
         bus: &'t mut LowLevel<'d, T>,
+        bulk: B,
         address: SevenBitAddress,
         operations: &'t mut [Operation<'o>],
     ) -> Result<Self, Error> {
@@ -610,6 +629,7 @@ impl<'t, 'd, 'o, T: Instance> Transaction<'t, 'd, 'o, T> {
         let mut transaction = Self {
             remaining: bus.timeout,
             bus,
+            bulk,
             address,
             operations,
             index: 0,
@@ -637,7 +657,11 @@ impl<'t, 'd, 'o, T: Instance> Transaction<'t, 'd, 'o, T> {
     ///
     /// If the last byte was received, `nack` tells the device that it was the last one.
     fn start_condition(&mut self, direction: Direction, nack: bool) {
+        self.phase = Phase::Transfer(direction);
         let p = self.bus.peri.regs();
+        if direction == Direction::Read && self.start_bulk(direction) {
+            p.ctrl().modify(|w| w.set_autoack(true));
+        }
         // The command has to come first: the address would be sent as data otherwise
         p.cmd().write(|w| {
             w.set_nack(nack);
@@ -645,13 +669,44 @@ impl<'t, 'd, 'o, T: Instance> Transaction<'t, 'd, 'o, T> {
         });
         p.txdata()
             .write(|w| w.set_txdata(self.address << 1 | u8::from(direction == Direction::Read)));
-        self.phase = Phase::Transfer(direction);
-        self.next_byte(direction);
+        // After the address, which comes first
+        if direction == Direction::Write {
+            self.start_bulk(direction);
+        }
+    }
+
+    /// Have the next bytes moved without the CPU. `false` if they are too few.
+    fn start_bulk(&mut self, direction: Direction) -> bool {
+        if !self.next_byte(direction) {
+            return false;
+        }
+        let regs = self.bus.peri.regs();
+        let count = match self.operations.get_mut(self.index) {
+            Some(Operation::Write(bytes)) => bytes
+                .get(self.position..)
+                .map_or(0, |bytes| self.bulk.write(regs, bytes)),
+            Some(Operation::Read(bytes)) => bytes
+                .get_mut(self.position..)
+                .map_or(0, |bytes| self.bulk.read(regs, bytes)),
+            None => 0,
+        };
+        self.position += count;
+        count > 0
+    }
+
+    /// The CPU takes over again, after an error
+    fn stop_bulk(&mut self) {
+        self.bulk.stop();
+        self.bus.peri.regs().ctrl().modify(|w| w.set_autoack(false));
     }
 
     /// Send a STOP condition, see [`Self::start_condition`] for `nack`
     fn stop_condition(&mut self, result: Result<(), Error>, nack: bool) {
-        self.bus.peri.regs().cmd().write(|w| {
+        let p = self.bus.peri.regs();
+        if result.is_err() {
+            self.stop_bulk();
+        }
+        p.cmd().write(|w| {
             w.set_nack(nack);
             w.set_stop(true);
             // The bytes which the device hasn't acknowledged
@@ -702,22 +757,25 @@ impl<'t, 'd, 'o, T: Instance> Transaction<'t, 'd, 'o, T> {
                         w.set_bito(true);
                     });
                 }
-                Ok(Step::Waiting) => return Poll::Pending,
-                Ok(Step::Done(result)) => {
-                    self.phase = Phase::Done;
-                    return Poll::Ready(result);
-                }
-                Err(error) => {
-                    self.phase = Phase::Done;
-                    return Poll::Ready(Err(error));
-                }
+                // Only now, since the time can also be over while other code keeps the driver from moving on
+                Ok(Step::Waiting) if !self.is_timed_out() => return Poll::Pending,
+                Ok(Step::Waiting) => return self.end(Err(Error::Timeout)),
+                Ok(Step::Done(result)) => return self.end(result),
+                Err(error) => return self.end(Err(error)),
             }
         }
+    }
+
+    /// The transfer is over, with this result
+    fn end(&mut self, result: Result<(), Error>) -> Poll<Result<(), Error>> {
+        self.phase = Phase::Done;
+        Poll::Ready(result)
     }
 
     /// Interrupts which tell that [`Self::poll`] can do something again
     #[cfg_attr(not(feature = "_efemb"), expect(dead_code))]
     fn interrupts(&mut self) -> Ien {
+        let is_busy = matches!(self.bulk.is_busy(), Ok(true));
         let mut ien = Ien(0);
         ien.set_arblost(true);
         ien.set_buserr(true);
@@ -728,7 +786,11 @@ impl<'t, 'd, 'o, T: Instance> Transaction<'t, 'd, 'o, T> {
             Phase::Transfer(direction) => {
                 ien.set_sstop(true);
                 ien.set_bushold(true);
-                ien.set_txbl(direction == Direction::Write && self.next_byte(direction));
+                match direction {
+                    Direction::Write => ien.set_txbl(!is_busy && self.next_byte(direction)),
+                    // See the errata I2C_E207 in `step`
+                    Direction::Read => ien.set_rxfull(is_busy),
+                }
             }
             Phase::Stop(_) | Phase::Done => ien.set_mstop(true),
         }
@@ -737,8 +799,11 @@ impl<'t, 'd, 'o, T: Instance> Transaction<'t, 'd, 'o, T> {
 
     fn step(&mut self) -> Result<Step, Error> {
         let p = self.bus.peri.regs();
-        // Clear this flag before looking at the state which it announces, so that no change gets lost
-        p.ifc().write(|w| w.set_bushold(true));
+        // Clear these flags before looking at the state which they announce, so that no change gets lost
+        p.ifc().write(|w| {
+            w.set_bushold(true);
+            w.set_rxfull(true);
+        });
         let flags = p.if_().read();
         let state = p.state().read();
         let status = p.status().read();
@@ -750,7 +815,7 @@ impl<'t, 'd, 'o, T: Instance> Transaction<'t, 'd, 'o, T> {
         if flags.buserr() || flags.clerr() {
             return Err(Error::Bus);
         }
-        self.count_timeouts(flags.clto(), flags.bito())?;
+        self.count_timeouts(flags.clto(), flags.bito());
 
         let direction = match self.phase {
             // While the I2C receives, a STOP condition in the middle of a byte doesn't set `BUSERR`. The I2C goes idle, which
@@ -776,13 +841,19 @@ impl<'t, 'd, 'o, T: Instance> Transaction<'t, 'd, 'o, T> {
             return Ok(Step::Moved);
         }
 
+        let is_busy = self.bulk.is_busy()?;
         match direction {
             Direction::Write => {
-                if self.next_byte(direction) {
+                if is_busy {
+                    return Ok(Step::Waiting);
+                } else if self.next_byte(direction) {
                     // The TX buffer is empty (`TXBIL` is 0). Fill it, although the device may still not acknowledge the byte
                     // before: the I2C keeps the next ones back then.
                     if !status.txbl() {
                         return Ok(Step::Waiting);
+                    }
+                    if self.start_bulk(direction) {
+                        return Ok(Step::Moved);
                     }
                     for _ in 0..TX_CAPACITY {
                         if !self.next_byte(direction) {
@@ -804,20 +875,38 @@ impl<'t, 'd, 'o, T: Instance> Transaction<'t, 'd, 'o, T> {
                 }
             }
             Direction::Read => {
-                // Each byte is acknowledged after it was read, so there is only one
-                if !(hold && status.rxdatav()) {
+                // Reading the RX buffer at the wrong moment makes it full and empty at the same time, until it's read once
+                // more (errata I2C_E207)
+                if status.rxfull() && !status.rxdatav() {
+                    p.rxdata().read();
+                    return Ok(Step::Moved);
+                }
+                // Each byte is acknowledged after it was read, except the ones which are read without the CPU
+                if is_busy || !(hold && status.rxdatav()) {
                     return Ok(Step::Waiting);
                 }
                 let received = p.rxdata().read().rxdata();
-                if let Some(Operation::Read(bytes)) = self.operations.get_mut(self.index)
+                if self.next_byte(direction)
+                    && let Some(Operation::Read(bytes)) = self.operations.get_mut(self.index)
                     && let Some(byte) = bytes.get_mut(self.position)
                 {
                     *byte = received;
+                    self.position += 1;
                 }
-                self.position += 1;
-                match self.next_byte(direction) {
-                    true => p.cmd().write(|w| w.set_ack(true)),
-                    false => self.next_part(true),
+                // The I2C waits for the acknowledge bit of the last byte in the buffer
+                if p.status().read().rxdatav() {
+                    return Ok(Step::Moved);
+                }
+                if !self.next_byte(direction) {
+                    self.next_part(true);
+                } else if self.start_bulk(direction) {
+                    // This byte still needs a command. The next one must not arrive before the automatic acknowledges are on.
+                    critical_section::with(|_| {
+                        p.cmd().write(|w| w.set_ack(true));
+                        p.ctrl().modify(|w| w.set_autoack(true));
+                    });
+                } else {
+                    p.cmd().write(|w| w.set_ack(true));
                 }
             }
         }
@@ -828,24 +917,39 @@ impl<'t, 'd, 'o, T: Instance> Transaction<'t, 'd, 'o, T> {
     ///
     /// `CLTO` is set each time when SCL has been low for 1024 prescaled clock cycles, and `BITO` when it has been high for 160.
     /// This works without a timer. The edges of SCL restart both counters.
-    fn count_timeouts(&mut self, clto: bool, bito: bool) -> Result<(), Error> {
+    fn count_timeouts(&mut self, clto: bool, bito: bool) {
         if clto || bito {
             self.bus.peri.regs().ifc().write(|w| {
                 w.set_clto(clto);
                 w.set_bito(bito);
             });
             self.remaining = subtract_timeouts(self.remaining, clto, bito);
-            if self.remaining == 0 {
-                return Err(Error::Timeout);
+        }
+    }
+
+    /// Whether the bus has been standing still for too long
+    ///
+    /// The driver doesn't notice each byte: the DMA moves some, and others wait in the TX buffer. It only looks for them when the
+    /// time is over, which can thus take twice as long.
+    fn is_timed_out(&mut self) -> bool {
+        if self.remaining == 0 {
+            let p = self.bus.peri.regs();
+            // Set for each byte which the device receives
+            let has_sent = p.if_().read().ack();
+            p.ifc().write(|w| w.set_ack(true));
+            if self.bulk.has_received() || has_sent {
+                self.remaining = self.bus.timeout;
             }
         }
-        Ok(())
+        self.remaining == 0
     }
 }
 
-impl<T: Instance> Drop for Transaction<'_, '_, '_, T> {
+impl<T: Instance, B: Bulk> Drop for Transaction<'_, '_, '_, T, B> {
     fn drop(&mut self) {
         if !self.bus.ready {
+            // First, since it may still write to `CTRL`
+            self.stop_bulk();
             self.bus.disable();
         }
     }

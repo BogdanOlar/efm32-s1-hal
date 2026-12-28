@@ -169,6 +169,7 @@ be bound. Features which start with `_` are private.
 | `usart::spi::dma` | `Spi::new(parts, &config, tx_channel, rx_channel)` | `SpiBus`, async `SpiBus` |
 | `i2c` | `I2cBlocking::new(p.I2c0, &clocks, scl, sda, &config)` | `I2c` |
 | `i2c` with an Embassy feature | `I2c::new(p.I2c0, Irqs, &clocks, scl, sda, &config)` | `I2c`, async `I2c` |
+| `i2c::dma` | the same, then `.with_dma(tx_channel, rx_channel)` | `I2c`, async `I2c` |
 | `prs` | `Prs::new(p.Prs).split()` | |
 | `crc` | `Driver::new(p.Gpcrc).into_algo_16(&algo)` or `.into_algo_32(&algo)` | |
 | `cmu` | `Cmu::new(p.Cmu)` | |

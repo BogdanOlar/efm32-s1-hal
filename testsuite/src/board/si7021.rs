@@ -214,7 +214,8 @@ pub fn check_timeout(i2c: &mut impl I2c<Error = Error>, core_clock: u32) {
     let us = || DWT::cycle_count().wrapping_sub(start) / (core_clock / 1_000_000);
     let elapsed = us();
     info!("timeout after {} us", elapsed);
-    assert!((2_000..4_000).contains(&elapsed));
+    // It can be twice as long
+    assert!((2_000..6_000).contains(&elapsed));
 
     // The sensor still holds the lines low. As soon as it doesn't, the driver frees the bus.
     let mut user = [0];

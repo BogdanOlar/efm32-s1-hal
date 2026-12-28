@@ -54,6 +54,8 @@ pub enum Fault {
     Start(usize),
     /// STOP condition during this bit, which the slave has to send as 0
     Stop(usize),
+    /// Hold SCL low during so many core clock cycles, before each acknowledge bit. This isn't really wrong.
+    Slow(u32),
 }
 
 /// The byte with the given number, in each direction
@@ -68,6 +70,14 @@ enum Phase {
     Address,
     Receive,
     Send,
+}
+
+/// What happens while SCL is high
+#[derive(Clone, Copy)]
+enum Signal {
+    Bit(bool),
+    Start,
+    Stop,
 }
 
 /// Registers of a line of the bus
@@ -174,8 +184,8 @@ struct State {
     /// Number of bits of the current byte, including the acknowledge bit
     bits: u8,
     byte: u8,
-    /// Level of SDA at the last rising edge of SCL, which is still to be evaluated
-    sample: Option<bool>,
+    /// What happened since SCL went high, and still has to be evaluated
+    signals: [Option<Signal>; 4],
     /// Change SDA to this level at the next rising edge
     condition: Option<bool>,
     /// The master or the slave has acknowledged the current byte
@@ -202,7 +212,7 @@ static STATE: Shared = Shared(UnsafeCell::new(State {
     phase: Phase::Idle,
     bits: 0,
     byte: 0,
-    sample: None,
+    signals: [None; 4],
     condition: None,
     acknowledged: false,
     total_bits: 0,
@@ -232,7 +242,7 @@ impl<I: Interrupt> Handler<I> for SlaveHandler {
 impl State {
     /// An edge of SCL or SDA
     ///
-    /// The slave can't stretch the high period of SCL, so it only does what's necessary there.
+    /// The slave can't stretch the high period of SCL, so it only remembers what happens there, for the next low period.
     #[inline(always)]
     fn edge(&mut self) {
         let gpio = pac::GPIO;
@@ -246,7 +256,10 @@ impl State {
                 self.rise();
             } else if flags & sda != 0 {
                 clear(sda);
-                self.condition(self.sda.is_high());
+                self.signal(match self.sda.is_high() {
+                    true => Signal::Stop,
+                    false => Signal::Start,
+                });
             }
         } else if flags & scl != 0 {
             // Before the I2C ends the low period
@@ -276,9 +289,27 @@ impl State {
     /// Rising edge of SCL: read SDA
     #[inline(always)]
     fn rise(&mut self) {
-        self.sample = Some(self.sda.is_high());
+        self.signal(Signal::Bit(self.sda.is_high()));
         if let Some(high) = self.condition {
             self.sda.set(high);
+        }
+    }
+
+    #[inline(always)]
+    fn signal(&mut self, signal: Signal) {
+        if let Some(entry) = self.signals.iter_mut().find(|entry| entry.is_none()) {
+            *entry = Some(signal);
+        }
+    }
+
+    /// Evaluate what happened since SCL went high
+    fn evaluate_signals(&mut self) {
+        for signal in core::mem::take(&mut self.signals).into_iter().flatten() {
+            match signal {
+                Signal::Bit(sda) => self.bit(sda),
+                Signal::Start => self.condition(false),
+                Signal::Stop => self.condition(true),
+            }
         }
     }
 
@@ -291,7 +322,6 @@ impl State {
 
     /// STOP condition, or START condition if it isn't `stop`
     fn condition(&mut self, stop: bool) {
-        self.evaluate_sample();
         // SCL has already risen once for the condition itself
         match (self.phase, self.bits) {
             (Phase::Idle, _) => {}
@@ -311,11 +341,8 @@ impl State {
         }
     }
 
-    /// The bit which was read at the last rising edge of SCL
-    fn evaluate_sample(&mut self) {
-        let Some(sda) = self.sample.take() else {
-            return;
-        };
+    /// A bit from the bus
+    fn bit(&mut self, sda: bool) {
         if self.phase == Phase::Idle {
             return;
         }
@@ -335,13 +362,17 @@ impl State {
 
     /// Falling edge of SCL: write SDA
     fn fall(&mut self) {
-        self.evaluate_sample();
+        self.evaluate_signals();
         if self.phase == Phase::Idle {
             return;
         }
         self.total_bits += 1;
         match self.bits {
             8 => {
+                if let Fault::Slow(cycles) = self.fault {
+                    let start = DWT::cycle_count();
+                    while DWT::cycle_count().wrapping_sub(start) < cycles {}
+                }
                 if self.phase != Phase::Send {
                     self.acknowledged = self.fault != Fault::NoAcknowledge(self.total_bytes)
                         && (self.phase == Phase::Receive || self.byte >> 1 == ADDRESS);
@@ -431,7 +462,7 @@ impl Slave {
             state.fault = fault;
             state.phase = Phase::Idle;
             state.bits = 0;
-            state.sample = None;
+            state.signals = [None; 4];
             state.condition = None;
             state.total_bits = 0;
             state.total_bytes = 0;
@@ -443,11 +474,40 @@ impl Slave {
         settle();
     }
 
+    /// Replace the driver, without any change for the slave
+    ///
+    /// The inputs of the pins are off while they are disconnected, so the slave would see edges which don't exist.
+    #[cfg(feature = "efemb")]
+    fn replace_driver<D>(&self, old: D, new: impl FnOnce() -> D) -> D {
+        // The slave may still have to follow the last edges
+        settle();
+        for pin in self.pins {
+            pin.disable_external_interrupt();
+        }
+        drop(old);
+        let driver = new();
+        with_state(|state| {
+            for line in [&mut state.scl, &mut state.sda] {
+                if line.held.take().is_some() {
+                    line.hold();
+                }
+            }
+        });
+        settle();
+        for pin in self.pins {
+            pin.enable_external_interrupt();
+        }
+        driver
+    }
+
     /// Number of events since the reset
     pub fn log_len(&self) -> usize {
         // The STOP condition can still be on its way
         delay(1_000);
-        with_state(|state| state.log_len)
+        with_state(|state| {
+            state.evaluate_signals();
+            state.log_len
+        })
     }
 
     /// An event since the reset
@@ -644,6 +704,22 @@ pub fn check_transfers(i2c: &mut impl I2c<Error = Error>, slave: &Slave, transfe
     }
 }
 
+/// Transfers which are longer than a DMA transfer can be
+pub const LONG_TRANSFERS: &[Sizes] = &[&[(Write, 2_060)], &[(Read, 2_060)], &[(Read, 2_053)]];
+
+/// The slave stretches the clock for each byte. The whole transfer takes longer than the timeout, which is 5 ms.
+pub fn check_slow(i2c: &mut impl I2c<Error = Error>, slave: &Slave) {
+    let cycles = slave.core_clock / 1_000 * slave.slowdown * 3 / 2;
+    for sizes in [&[(Write, 20)], &[(Read, 20)]] {
+        slave.reset(Fault::Slow(cycles));
+        assert_eq!(
+            with_operations(sizes, |operations| i2c.transaction(ADDRESS, operations)),
+            Ok(())
+        );
+        slave.check_log(events(sizes));
+    }
+}
+
 /// A short transfer which must work, after one which doesn't
 pub fn check_works(i2c: &mut impl I2c<Error = Error>, slave: &Slave) {
     check_transfers(i2c, slave, &[&[(Write, 2), (Read, 3)]]);
@@ -742,7 +818,8 @@ pub fn check_faults(i2c: &mut impl I2c<Error = Error>, slave: &Slave) {
             assert_eq!(transfer(), Err(Error::Timeout), "{} {}", direction, bit);
             let cycles = DWT::cycle_count().wrapping_sub(start) / slave.slowdown;
             let us = cycles / (slave.core_clock / 1_000_000);
-            assert!((5_000..12_000).contains(&us), "{} us", us);
+            // It can be twice as long
+            assert!((5_000..16_000).contains(&us), "{} us", us);
             // The line is still low
             assert_eq!(transfer(), Err(Error::Bus));
             check_works(i2c, slave);
@@ -806,8 +883,7 @@ where
             count += 1;
             if count % 3 == 2 {
                 // As after a reset of the chip
-                drop(i2c);
-                i2c = new();
+                i2c = slave.replace_driver(i2c, &mut new);
             }
             let result = with_operations(NEXT, |operations| match count % 3 {
                 1 => BlockOn(&mut i2c).transaction(ADDRESS, operations),

@@ -512,6 +512,14 @@ impl Channel {
         )))
     }
 
+    /// Take the result of the last [`Channel::raw_transfer`], once
+    ///
+    /// Only transfers which have failed have one, and the ones whose last descriptor sets the interrupt flag when it's done.
+    #[cfg(feature = "_efemb")]
+    pub(crate) fn take_result(&self) -> Option<Result<(), Error>> {
+        critical_section::with(|cs| irq::irq_ch_take(cs, self.id))
+    }
+
     /// Cancel any on-going transfer
     pub fn cancel(&mut self) {
         self.stop();
@@ -586,7 +594,7 @@ macro_rules! define_requests {
 crate::chip::dma_requests!(define_requests);
 
 /// DMA Error
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Error {
     /// The value in a DMA MMIO register is invalid
