@@ -2,14 +2,14 @@
 //!
 //! The part number is selected with a feature, such as `efm32pg1b200f256gm48`. These families are supported so far:
 //!
-//! | Family | Core | Target | Tested on hardware |
-//! |---|---|---|---|
-//! | EFM32PG1B (Pearl Gecko) | Cortex-M4F | `thumbv7em-none-eabihf` | Yes |
-//! | EFM32JG1B (Jade Gecko) | Cortex-M3 | `thumbv7m-none-eabi` | No |
-//! | EFM32PG12B (Pearl Gecko) | Cortex-M4F | `thumbv7em-none-eabihf` | No |
-//! | EFM32JG12B (Jade Gecko) | Cortex-M3 | `thumbv7m-none-eabi` | No |
-//! | EFM32GG11B (Giant Gecko) | Cortex-M4F | `thumbv7em-none-eabihf` | Yes |
-//! | EFM32GG12B (Giant Gecko) | Cortex-M4F | `thumbv7em-none-eabihf` | No |
+//! | Family                   | Core       | Target                  | Tested on hardware |
+//! |--------------------------|------------|-------------------------|--------------------|
+//! | EFM32PG1B (Pearl Gecko)  | Cortex-M4F | `thumbv7em-none-eabihf` | Yes                |
+//! | EFM32JG1B (Jade Gecko)   | Cortex-M3  | `thumbv7m-none-eabi`    | No                 |
+//! | EFM32PG12B (Pearl Gecko) | Cortex-M4F | `thumbv7em-none-eabihf` | No                 |
+//! | EFM32JG12B (Jade Gecko)  | Cortex-M3  | `thumbv7m-none-eabi`    | No                 |
+//! | EFM32GG11B (Giant Gecko) | Cortex-M4F | `thumbv7em-none-eabihf` | Yes                |
+//! | EFM32GG12B (Giant Gecko) | Cortex-M4F | `thumbv7em-none-eabihf` | No                 |
 //!
 //! ## Feature flags
 #![doc = document_features::document_features!()]

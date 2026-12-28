@@ -1,10 +1,10 @@
 //! Inter-Integrated Circuit bus (I2C), as the master
 //!
-//! | Driver | `embedded-hal` traits | Needs |
-//! |---|---|---|
-//! | [`I2cBlocking`] | blocking | |
-//! | `I2c` | blocking and async | the interrupt of the I2C, and one of the `efemb-timdrv-*` features |
-//! | `dma::I2c` | blocking and async | the same, and two DMA channels |
+//! | Driver          | `embedded-hal` traits | Needs                                                              |
+//! |-----------------|-----------------------|--------------------------------------------------------------------|
+//! | [`I2cBlocking`] | blocking              |                                                                    |
+//! | `I2c`           | blocking and async    | the interrupt of the I2C, and one of the `efemb-timdrv-*` features |
+//! | `dma::I2c`      | blocking and async    | the same, and two DMA channels                                     |
 //!
 //! ```rust,ignore
 //! use embedded_hal::i2c::I2c as _;

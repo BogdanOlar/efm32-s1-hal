@@ -8,14 +8,14 @@ This file is for people and agents who use the crate or work on it. The API docs
 **Status:** under development, not published on crates.io, and the API still changes. These families are implemented. The
 other ones of Series 1 aren't supported yet, and other series are out of scope.
 
-| Family | Core | Flash | RAM | Tests |
-|---|---|---|---|---|
-| **EFM32PG1B** (Pearl Gecko) | Cortex-M4F | up to 256 KB | 32 KB | on the SLSTK3401A kit |
-| **EFM32JG1B** (Jade Gecko) | Cortex-M3 | up to 256 KB | 32 KB | never on this chip, see below |
-| **EFM32PG12B** (Pearl Gecko) | Cortex-M4F | 1 MB | 256 KB | none |
-| **EFM32JG12B** (Jade Gecko) | Cortex-M3 | 1 MB | 256 KB | none |
-| **EFM32GG11B** (Giant Gecko) | Cortex-M4F | up to 2 MB | 512 KB | on the SLSTK3701A kit |
-| **EFM32GG12B** (Giant Gecko) | Cortex-M4F | up to 1 MB | 192 KB | none |
+| Family                       | Core       | Flash        | RAM    | Tests                         |
+|------------------------------|------------|--------------|--------|-------------------------------|
+| **EFM32PG1B** (Pearl Gecko)  | Cortex-M4F | up to 256 KB | 32 KB  | on the SLSTK3401A kit         |
+| **EFM32JG1B** (Jade Gecko)   | Cortex-M3  | up to 256 KB | 32 KB  | never on this chip, see below |
+| **EFM32PG12B** (Pearl Gecko) | Cortex-M4F | 1 MB         | 256 KB | none                          |
+| **EFM32JG12B** (Jade Gecko)  | Cortex-M3  | 1 MB         | 256 KB | none                          |
+| **EFM32GG11B** (Giant Gecko) | Cortex-M4F | up to 2 MB   | 512 KB | on the SLSTK3701A kit         |
+| **EFM32GG12B** (Giant Gecko) | Cortex-M4F | up to 1 MB   | 192 KB | none                          |
 
 The EFM32JG1B is an EFM32PG1B without FPU. Its build passed the tests on an EFM32PG1B, which can also run the code of a
 Cortex-M3. The families without tests have never run on hardware: their pins, DMA requests and PRS signals were only compared
@@ -123,16 +123,16 @@ async fn main(_spawner: embassy_executor::Spawner) {
 
 ### Features
 
-| Feature | Effect |
-|---|---|
-| Part number, such as `efm32pg1b200f256gm48` | Selects the peripherals and pins which the part has. **Required**: enable exactly one. There is one for every part of these families, see `Cargo.toml` |
-| `memory-x` | Provides the `memory.x`, with the memory sizes of the part |
-| `efemb-timdrv-letim0-hz-32_768`, `efemb-timdrv-letim0-hz-1_000` | Embassy support, with LETIMER0 as the time driver |
-| `efemb-timdrv-rtcc-hz-32_768`, `efemb-timdrv-rtcc-hz-1_000` | Embassy support, with the RTCC as the time driver |
-| `defmt` or `log` | Logging, and `defmt::Format` for the HAL types. Enable at most one |
-| `crc-lib-compat` | Conversions from the algorithms of the `crc` crate |
-| `use_debug_pins_as_gpio` | Lets `gpio::debug` release PF0..PF3 (EFM32GG11B and EFM32GG12B: PF0..PF2 and PF5). **Can lock the debugger out**, read its docs first |
-| `debug-spi-dma-info` | Extra logs from the SPI DMA transfers |
+| Feature                                                         | Effect                                                                                                                                                 |
+|-----------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Part number, such as `efm32pg1b200f256gm48`                     | Selects the peripherals and pins which the part has. **Required**: enable exactly one. There is one for every part of these families, see `Cargo.toml` |
+| `memory-x`                                                      | Provides the `memory.x`, with the memory sizes of the part                                                                                             |
+| `efemb-timdrv-letim0-hz-32_768`, `efemb-timdrv-letim0-hz-1_000` | Embassy support, with LETIMER0 as the time driver                                                                                                      |
+| `efemb-timdrv-rtcc-hz-32_768`, `efemb-timdrv-rtcc-hz-1_000`     | Embassy support, with the RTCC as the time driver                                                                                                      |
+| `defmt` or `log`                                                | Logging, and `defmt::Format` for the HAL types. Enable at most one                                                                                     |
+| `crc-lib-compat`                                                | Conversions from the algorithms of the `crc` crate                                                                                                     |
+| `use_debug_pins_as_gpio`                                        | Lets `gpio::debug` release PF0..PF3 (EFM32GG11B and EFM32GG12B: PF0..PF2 and PF5). **Can lock the debugger out**, read its docs first                  |
+| `debug-spi-dma-info`                                            | Extra logs from the SPI DMA transfers                                                                                                                  |
 
 Enable at most one `efemb-timdrv-*` feature. The timer it uses is then missing from `Peripherals`, and its interrupt can't
 be bound. Features which start with `_` are private.
@@ -153,26 +153,26 @@ be bound. Features which start with `_` are private.
 
 ### Drivers
 
-| Module | Created with | `embedded-hal` traits |
-|---|---|---|
-| `gpio` | `Input`, `Output`, `OutputOpenDrain`, `Flex`: `Output::new(p.PF4, ..)` | digital |
-| `gpio::exti` | `ExtiInput::new(p.PF6, p.Exti4, pull, Irqs)`, same group of 4 for pin and Exti number | digital, async `Wait` |
-| `timer` | `Timer::new(p.Timer0, Irqs, &config)` | |
-| `timer::delay` | `Delay::new(p.Timer0, &clocks)` | `DelayNs` |
-| `timer::pwm` | `Pwm::new(p.Timer0, &clocks, prescaler, ticks)`, then `channels.chN.into_output(pin)` | `SetDutyCycle` |
-| `timer_le` | `LeTimer::new(p.LeTimer0, Irqs, &config)` | |
-| `timer_le::pwm` | `Pwm::new(p.LeTimer0, &clocks, ticks)?`, then `.with_out0(pin)` and/or `.with_out1(pin)` | `SetDutyCycle` |
-| `rtcc` | `RtTimer::new(p.Rtcc, Irqs, &config)` | |
-| `acmp` | `Acmp::new(p.Acmp0, Irqs, &config)` | |
-| `dma` | `Dma::init(p.Ldma, Irqs)`, then `ch0`..`ch7` (EFM32GG11B: `ch23`, EFM32GG12B: `ch11`) | |
-| `usart::spi` | `SpiBlocking::new(Parts::new(p.Usart0, clk, tx, rx), &config)` | `SpiBus` |
-| `usart::spi::dma` | `Spi::new(parts, &config, tx_channel, rx_channel)` | `SpiBus`, async `SpiBus` |
-| `i2c` | `I2cBlocking::new(p.I2c0, &clocks, scl, sda, &config)` | `I2c` |
-| `i2c` with an Embassy feature | `I2c::new(p.I2c0, Irqs, &clocks, scl, sda, &config)` | `I2c`, async `I2c` |
-| `i2c::dma` | the same, then `.with_dma(tx_channel, rx_channel)` | `I2c`, async `I2c` |
-| `prs` | `Prs::new(p.Prs).split()` | |
-| `crc` | `Driver::new(p.Gpcrc).into_algo_16(&algo)` or `.into_algo_32(&algo)` | |
-| `cmu` | `Cmu::new(p.Cmu)` | |
+| Module                        | Created with                                                                             | `embedded-hal` traits    |
+|-------------------------------|------------------------------------------------------------------------------------------|--------------------------|
+| `gpio`                        | `Input`, `Output`, `OutputOpenDrain`, `Flex`: `Output::new(p.PF4, ..)`                   | digital                  |
+| `gpio::exti`                  | `ExtiInput::new(p.PF6, p.Exti4, pull, Irqs)`, same group of 4 for pin and Exti number    | digital, async `Wait`    |
+| `timer`                       | `Timer::new(p.Timer0, Irqs, &config)`                                                    |                          |
+| `timer::delay`                | `Delay::new(p.Timer0, &clocks)`                                                          | `DelayNs`                |
+| `timer::pwm`                  | `Pwm::new(p.Timer0, &clocks, prescaler, ticks)`, then `channels.chN.into_output(pin)`    | `SetDutyCycle`           |
+| `timer_le`                    | `LeTimer::new(p.LeTimer0, Irqs, &config)`                                                |                          |
+| `timer_le::pwm`               | `Pwm::new(p.LeTimer0, &clocks, ticks)?`, then `.with_out0(pin)` and/or `.with_out1(pin)` | `SetDutyCycle`           |
+| `rtcc`                        | `RtTimer::new(p.Rtcc, Irqs, &config)`                                                    |                          |
+| `acmp`                        | `Acmp::new(p.Acmp0, Irqs, &config)`                                                      |                          |
+| `dma`                         | `Dma::init(p.Ldma, Irqs)`, then `ch0`..`ch7` (EFM32GG11B: `ch23`, EFM32GG12B: `ch11`)    |                          |
+| `usart::spi`                  | `SpiBlocking::new(Parts::new(p.Usart0, clk, tx, rx), &config)`                           | `SpiBus`                 |
+| `usart::spi::dma`             | `Spi::new(parts, &config, tx_channel, rx_channel)`                                       | `SpiBus`, async `SpiBus` |
+| `i2c`                         | `I2cBlocking::new(p.I2c0, &clocks, scl, sda, &config)`                                   | `I2c`                    |
+| `i2c` with an Embassy feature | `I2c::new(p.I2c0, Irqs, &clocks, scl, sda, &config)`                                     | `I2c`, async `I2c`       |
+| `i2c::dma`                    | the same, then `.with_dma(tx_channel, rx_channel)`                                       | `I2c`, async `I2c`       |
+| `prs`                         | `Prs::new(p.Prs).split()`                                                                |                          |
+| `crc`                         | `Driver::new(p.Gpcrc).into_algo_16(&algo)` or `.into_algo_32(&algo)`                     |                          |
+| `cmu`                         | `Cmu::new(p.Cmu)`                                                                        |                          |
 
 There are no drivers yet for UART, LEUART, ADC, IDAC, PCNT, WDOG, CRYOTIMER, CRYPTO and EMU (sleep modes), nor for
 the peripherals which the EFM32PG1B doesn't have, such as WTIMER, USB, ETH or QSPI. Their singletons exist, but do nothing.

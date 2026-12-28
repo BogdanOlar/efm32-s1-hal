@@ -4,7 +4,7 @@
 //!
 //! While any Exti can be assigned to any port, only some of the pins of that port can be bound to an Exti.
 //!
-//! |  Id  |  Port  |      Pins      |
+//! |    Id    |  Port  |      Pins      |
 //! |----------|--------|----------------|
 //! |     0    |   any  |  0,  1,  2,  3 |
 //! |     1    |   any  |  0,  1,  2,  3 |
