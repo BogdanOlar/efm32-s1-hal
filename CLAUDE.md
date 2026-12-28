@@ -154,6 +154,8 @@ be bound. Features which start with `_` are private.
 
 ### Profiling
 
+- `tools/sample.py <elf>` shows in which functions the CPU spends its time, for any program which runs on a kit. Add `--flash`
+  to start the program first. It uses the J-Link tools.
 - With the feature `profile`, a program measures itself: `profile::stats()` returns the time awake, asleep (EM1) and in deep
   sleep (EM2 or EM3), and `profile::tasks()` the time of each task. Both can be logged with `defmt`.
 
@@ -268,6 +270,7 @@ which needs it.
 - `testsuite/`: on-device tests (`embedded-test`), a separate workspace member
   - `tests/`: chip tests, one file per driver. `tests/board/`: board tests
   - `src/chip/`, `src/board/`: what differs between the chips and between the boards. The rest of `src/`: shared checks
+- `tools/`: scripts for the computer
 - `doc/`: datasheet, reference manual (RM) and errata. `*.svd`: register descriptions for debuggers
 
 ### Conventions
