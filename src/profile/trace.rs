@@ -50,7 +50,7 @@ impl<const N: usize> defmt::Format for TraceBuffer<N> {
 ///
 /// The debug probe can only read while the CPU is awake or in EM1. So each time that the script wants to read, the executor of
 /// the thread mode waits for it before the CPU enters EM2 or EM3, for up to about 60 ms. It stops waiting when a task is ready.
-/// Without the script, it never waits.
+/// Without the script, it never waits, except for a few more times after the script was stopped.
 pub fn start_trace<const N: usize>(buffer: &'static TraceBuffer<N>) {
     super::with(|profiler| {
         profiler.trace = &buffer.0;
@@ -175,33 +175,44 @@ pub(super) fn executor_start() {
 /// of the thread mode always runs after them.
 pub(super) fn wait_for_script() {
     /// 50 ms
-    const TIMEOUT: u64 = TICK_HZ / 20;
+    const TIMEOUT: i32 = (TICK_HZ / 20) as i32;
     /// The script was stopped if it misses this many reads
     const MAX_MISSED: u32 = 5;
     static MISSED: AtomicU32 = AtomicU32::new(0);
+    /// Tick at which it started to wait, or `0`. Tasks can run meanwhile, and would keep the CPU awake forever otherwise
+    static SINCE: AtomicU32 = AtomicU32::new(0);
 
     // SAFETY: reading the register has no side effects
     let is_deep_sleep = || unsafe { (*SCB::PTR).scr.read() } & (1 << 2) != 0;
-    if !is_read_due() || !is_thread_mode() || !is_deep_sleep() {
+    if !is_thread_mode() || !is_deep_sleep() {
+        return;
+    }
+    if !is_read_due() {
+        SINCE.store(0, Relaxed);
         return;
     }
     HAS_WAITED.store(true, Relaxed);
-    let start = now();
+    if SINCE.load(Relaxed) == 0 {
+        SINCE.store(now() as u32 | 1, Relaxed);
+    }
+    let since = SINCE.load(Relaxed);
     while is_read_due() {
         if IS_TASK_READY.load(Relaxed) {
             return;
         }
-        if now() - start > TIMEOUT {
+        if (now() as u32).wrapping_sub(since) as i32 > TIMEOUT {
+            SINCE.store(0, Relaxed);
             let missed = MISSED.load(Relaxed) + 1;
             MISSED.store(missed, Relaxed);
             // Try it again after 1 s. `2`, since `0` and `1` mean something else
-            let retry_at = (start + TICK_HZ) as u32 | 2;
+            let retry_at = since.wrapping_add(TICK_HZ as u32) | 2;
             HEADER
                 .read_at
                 .store(if missed < MAX_MISSED { retry_at } else { 0 }, Relaxed);
             return;
         }
     }
+    SINCE.store(0, Relaxed);
     MISSED.store(0, Relaxed);
 }
 

@@ -416,19 +416,18 @@ mod tests {
 
         set_deep_sleep(true);
         profile::reset();
-        let start = Instant::now();
-        for _ in 0..10 {
-            Timer::after_millis(10).await;
-        }
-        let elapsed = start.elapsed().as_millis();
-        assert!((100..120).contains(&elapsed));
-        // It still waits to be read
-        assert_eq!(read_at.load(Relaxed), 1);
-
         for n in 1..=5 {
-            // The script doesn't come. It tries again 1 s later, but only a few times
+            // The script doesn't come. It tries again 1 s later, but only a few times. Tasks which run meanwhile aren't delayed, and
+            // don't make it wait for longer
             read_at.store(1, Relaxed);
-            Timer::after_millis(80).await;
+            let start = Instant::now();
+            let period = [80, 10][n % 2];
+            for ms in (period..=80).step_by(period) {
+                Timer::after_millis(period as u64).await;
+                assert!(ms > 40 || read_at.load(Relaxed) == 1);
+            }
+            let elapsed = start.elapsed().as_millis();
+            assert!((80..100).contains(&elapsed));
             let retry_at = read_at.load(Relaxed);
             let in_ms = (retry_at as u64).saturating_sub(Instant::now().as_ticks()) * 1_000
                 / embassy_time::TICK_HZ;
@@ -441,8 +440,8 @@ mod tests {
         let stats = profile::stats();
         info!("{}", stats);
         assert!(stats.sleep < Duration::from_millis(10));
-        // After waiting, the CPU can wake up once more before it sleeps
-        assert!((15..=20).contains(&stats.deep_sleeps));
+        // One for each timer. After waiting, the CPU can wake up once more before it sleeps
+        assert!((26..=31).contains(&stats.deep_sleeps));
     }
 
     /// The script can find out when the CPU wakes up again
