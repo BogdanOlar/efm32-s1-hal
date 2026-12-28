@@ -13,31 +13,33 @@ use std::{collections::BTreeSet, env, fs, path::PathBuf};
 /// Table 2.1 in the datasheet of the EFM32GG11B counts other numbers of pins for six of them (lines 5 and 8 in `m64`, `q64` and
 /// `q100`). The pinouts are right: the EFM32GG12B has the same ones, and there the numbers agree.
 #[rustfmt::skip]
-const PINOUTS: [(&str, &str, &str, &str); 24] = [
+const PINOUTS: [(&str, &str, &str, &str); 26] = [
     ("efm32pg1b efm32jg1b",   "1", "m32",  "PA0-1 PB11-15 PC7-11 PD9-15 PF0-4"),
     ("efm32pg1b efm32jg1b",   "2", "m32",  "PA0-1 PB11-15 PC10-11 PD9-15 PF0-3"),
     ("efm32pg1b efm32jg1b",   "2", "m48",  "PA0-5 PB11-15 PC6-11 PD9-15 PF0-7"),
     ("efm32pg12b efm32jg12b", "5", "l125", "PA0-9 PB6-15 PC0-11 PD8-15 PF0-15 PI0-3 PJ14-15 PK0-2"),
     ("efm32pg12b efm32jg12b", "5", "m48",  "PA0-5 PB11-15 PC6-11 PD8-15 PF0-7"),
-    ("efm32gg11b",            "1", "m64",  "PA0-6 PA8-10 PA15 PB7-8 PB11-14 PC0-15 PD0-8 PE8-15 PF0-5"),
-    ("efm32gg11b",            "1", "q64",  "PA0-5 PA8-10 PB7-8 PB11 PB13-14 PC0-15 PD0-8 PE8-15 PF0-5"),
-    ("efm32gg11b",            "3", "l112", "PA0-15 PB0-15 PC0-15 PD0-15 PE0-15 PF0-9"),
-    ("efm32gg11b",            "3", "q100", "PA0-15 PB0-14 PC0-15 PD0-12 PE0-15 PF0-9"),
-    ("efm32gg11b",            "4", "l112", "PA0-15 PB0-15 PC0-11 PD0-15 PE0-15 PF0-2 PF5-12"),
-    ("efm32gg11b",            "4", "l120", "PA0-15 PB0-15 PC0-15 PD0-15 PE0-15 PF0-12"),
-    ("efm32gg11b",            "4", "m64",  "PA0-6 PA12-15 PB3-8 PB11-14 PC4-7 PD0-8 PE4-15 PF0-2 PF5 PF10-12"),
-    ("efm32gg11b",            "4", "q100", "PA0-15 PB0-14 PC0-11 PD0-12 PE0-15 PF0-2 PF5-12"),
-    ("efm32gg11b",            "4", "q64",  "PA0-5 PA12-14 PB3-8 PB11 PB13-14 PC4-7 PD0-8 PE4-15 PF0-2 PF5 PF10-12"),
-    ("efm32gg11b",            "5", "l120", "PA0-15 PB0-15 PC0-15 PD0-15 PE0-15 PF0-14"),
-    ("efm32gg11b",            "5", "m64",  "PA0-6 PA8 PA12-15 PB3-8 PB11-14 PC4-5 PC7 PC12-13 PD0-8 PE4-15 PF0-5"),
-    ("efm32gg11b",            "5", "q100", "PA0-15 PB0-14 PC0-5 PC7-11 PD0-12 PE1-15 PF0-2 PF5-12"),
-    ("efm32gg11b",            "5", "q64",  "PA0-5 PA8 PA12 PA14 PB3-8 PB11-14 PC4-5 PC7 PC12-13 PD0-8 PE4-15 PF0-5"),
-    ("efm32gg11b",            "8", "l120", "PA0-15 PB0-15 PC0-15 PD0-15 PE0-15 PF0-14"),
+    ("efm32gg11b efm32gg12b", "1", "m64",  "PA0-6 PA8-10 PA15 PB7-8 PB11-14 PC0-15 PD0-8 PE8-15 PF0-5"),
+    ("efm32gg11b efm32gg12b", "1", "q64",  "PA0-5 PA8-10 PB7-8 PB11 PB13-14 PC0-15 PD0-8 PE8-15 PF0-5"),
+    ("efm32gg11b efm32gg12b", "3", "l112", "PA0-15 PB0-15 PC0-15 PD0-15 PE0-15 PF0-9"),
+    ("efm32gg11b efm32gg12b", "3", "q100", "PA0-15 PB0-14 PC0-15 PD0-12 PE0-15 PF0-9"),
+    ("efm32gg11b efm32gg12b", "4", "l112", "PA0-15 PB0-15 PC0-11 PD0-15 PE0-15 PF0-2 PF5-12"),
+    ("efm32gg11b efm32gg12b", "4", "l120", "PA0-15 PB0-15 PC0-15 PD0-15 PE0-15 PF0-12"),
+    ("efm32gg11b efm32gg12b", "4", "m64",  "PA0-6 PA12-15 PB3-8 PB11-14 PC4-7 PD0-8 PE4-15 PF0-2 PF5 PF10-12"),
+    ("efm32gg11b efm32gg12b", "4", "q100", "PA0-15 PB0-14 PC0-11 PD0-12 PE0-15 PF0-2 PF5-12"),
+    ("efm32gg11b efm32gg12b", "4", "q64",  "PA0-5 PA12-14 PB3-8 PB11 PB13-14 PC4-7 PD0-8 PE4-15 PF0-2 PF5 PF10-12"),
+    ("efm32gg12b",            "5", "l112", "PA0-15 PB0-15 PC0-15 PD0-15 PE0-15 PF0-11"),
+    ("efm32gg11b efm32gg12b", "5", "l120", "PA0-15 PB0-15 PC0-15 PD0-15 PE0-15 PF0-14"),
+    ("efm32gg11b efm32gg12b", "5", "m64",  "PA0-6 PA8 PA12-15 PB3-8 PB11-14 PC4-5 PC7 PC12-13 PD0-8 PE4-15 PF0-5"),
+    ("efm32gg11b efm32gg12b", "5", "q100", "PA0-15 PB0-14 PC0-5 PC7-11 PD0-12 PE1-15 PF0-2 PF5-12"),
+    ("efm32gg11b efm32gg12b", "5", "q64",  "PA0-5 PA8 PA12 PA14 PB3-8 PB11-14 PC4-5 PC7 PC12-13 PD0-8 PE4-15 PF0-5"),
+    ("efm32gg12b",            "8", "l112", "PA0-15 PB0-15 PC0-12 PD0-12 PD14-15 PE0-15 PF0-12"),
+    ("efm32gg11b efm32gg12b", "8", "l120", "PA0-15 PB0-15 PC0-15 PD0-15 PE0-15 PF0-14"),
     ("efm32gg11b",            "8", "l152", "PA0-15 PB0-15 PC0-15 PD0-15 PE0-15 PF0-15 PG0-15 PI0-8"),
     ("efm32gg11b",            "8", "l192", "PA0-15 PB0-15 PC0-15 PD0-15 PE0-15 PF0-15 PG0-15 PH0-15 PI0-15"),
-    ("efm32gg11b",            "8", "m64",  "PA0-6 PA8 PA12-15 PB3-8 PB11-14 PC4-5 PD0-6 PD8 PE4-15 PF0-2 PF5 PF10-12"),
-    ("efm32gg11b",            "8", "q100", "PA0-15 PB0-14 PC0-5 PC7-11 PD0-12 PE1-15 PF0-2 PF5-12"),
-    ("efm32gg11b",            "8", "q64",  "PA0-5 PA8 PA12 PA14 PB3-8 PB11-14 PC4-5 PD0-6 PD8 PE4-15 PF0-2 PF5 PF10-12"),
+    ("efm32gg11b efm32gg12b", "8", "m64",  "PA0-6 PA8 PA12-15 PB3-8 PB11-14 PC4-5 PD0-6 PD8 PE4-15 PF0-2 PF5 PF10-12"),
+    ("efm32gg11b efm32gg12b", "8", "q100", "PA0-15 PB0-14 PC0-5 PC7-11 PD0-12 PE1-15 PF0-2 PF5-12"),
+    ("efm32gg11b efm32gg12b", "8", "q64",  "PA0-5 PA8 PA12 PA14 PB3-8 PB11-14 PC4-5 PD0-6 PD8 PE4-15 PF0-2 PF5 PF10-12"),
 ];
 
 /// Size of the RAM in KB. `number` is the three digits after the family.
@@ -47,6 +49,7 @@ fn ram_size(family: &str, number: &str) -> u32 {
         ("efm32pg12b" | "efm32jg12b", _) => 256,
         ("efm32gg11b", "110" | "310" | "510") => 384,
         ("efm32gg11b", _) => 512,
+        ("efm32gg12b", _) => 192,
         _ => panic!("no RAM size for the {family}"),
     }
 }

@@ -15,6 +15,7 @@ other ones of Series 1 aren't supported yet, and other series are out of scope.
 | **EFM32PG12B** (Pearl Gecko) | Cortex-M4F | 1 MB | 256 KB | none |
 | **EFM32JG12B** (Jade Gecko) | Cortex-M3 | 1 MB | 256 KB | none |
 | **EFM32GG11B** (Giant Gecko) | Cortex-M4F | up to 2 MB | 512 KB | on the SLSTK3701A kit |
+| **EFM32GG12B** (Giant Gecko) | Cortex-M4F | up to 1 MB | 192 KB | none |
 
 The EFM32JG1B is an EFM32PG1B without FPU. Its build passed the tests on an EFM32PG1B, which can also run the code of a
 Cortex-M3. The families without tests have never run on hardware: their pins, DMA requests and PRS signals were only compared
@@ -130,7 +131,7 @@ async fn main(_spawner: embassy_executor::Spawner) {
 | `efemb-timdrv-rtcc-hz-32_768`, `efemb-timdrv-rtcc-hz-1_000` | Embassy support, with the RTCC as the time driver |
 | `defmt` or `log` | Logging, and `defmt::Format` for the HAL types. Enable at most one |
 | `crc-lib-compat` | Conversions from the algorithms of the `crc` crate |
-| `use_debug_pins_as_gpio` | Lets `gpio::debug` release PF0..PF3 (EFM32GG11B: PF0..PF2 and PF5). **Can lock the debugger out**, read its docs first |
+| `use_debug_pins_as_gpio` | Lets `gpio::debug` release PF0..PF3 (EFM32GG11B and EFM32GG12B: PF0..PF2 and PF5). **Can lock the debugger out**, read its docs first |
 | `debug-spi-dma-info` | Extra logs from the SPI DMA transfers |
 
 Enable at most one `efemb-timdrv-*` feature. The timer it uses is then missing from `Peripherals`, and its interrupt can't
@@ -163,7 +164,7 @@ be bound. Features which start with `_` are private.
 | `timer_le::pwm` | `Pwm::new(p.LeTimer0, &clocks, ticks)?`, then `.with_out0(pin)` and/or `.with_out1(pin)` | `SetDutyCycle` |
 | `rtcc` | `RtTimer::new(p.Rtcc, Irqs, &config)` | |
 | `acmp` | `Acmp::new(p.Acmp0, Irqs, &config)` | |
-| `dma` | `Dma::init(p.Ldma, Irqs)`, then `ch0`..`ch7` (EFM32GG11B: `ch23`) | |
+| `dma` | `Dma::init(p.Ldma, Irqs)`, then `ch0`..`ch7` (EFM32GG11B: `ch23`, EFM32GG12B: `ch11`) | |
 | `usart::spi` | `SpiBlocking::new(Parts::new(p.Usart0, clk, tx, rx), &config)` | `SpiBus` |
 | `usart::spi::dma` | `Spi::new(parts, &config, tx_channel, rx_channel)` | `SpiBus`, async `SpiBus` |
 | `prs` | `Prs::new(p.Prs).split()` | |
@@ -218,9 +219,9 @@ A plain `cargo test` in the root doesn't work, since the HAL crate has no host t
 check that the tests build. Run the full tests with and without `efemb`: some tests only exist without it. After a change
 to a test, also run the chip tests alone, since they use other clocks.
 
-Before finishing a change, also run clippy for the feature sets which it can affect, each with an EFM32PG1B and with an
-EFM32GG11B: only the part number, `defmt`, `log`, each time driver, and `use_debug_pins_as_gpio`. After a change to `build.rs`
-or to the peripherals and pins in `src/chip/`, build all of the parts:
+Before finishing a change, also run clippy for the feature sets which it can affect, each with a part of every family: only the
+part number, `defmt`, `log`, each time driver, and `use_debug_pins_as_gpio`. After a change to `build.rs` or to the peripherals
+and pins in `src/chip/`, build all of the parts:
 
 ```sh
 for part in $(grep -oE '^efm32\w+b[0-9]\w+' Cargo.toml); do

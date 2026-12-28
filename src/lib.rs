@@ -9,6 +9,7 @@
 //! | EFM32PG12B (Pearl Gecko) | Cortex-M4F | `thumbv7em-none-eabihf` | No |
 //! | EFM32JG12B (Jade Gecko) | Cortex-M3 | `thumbv7m-none-eabi` | No |
 //! | EFM32GG11B (Giant Gecko) | Cortex-M4F | `thumbv7em-none-eabihf` | Yes |
+//! | EFM32GG12B (Giant Gecko) | Cortex-M4F | `thumbv7em-none-eabihf` | No |
 //!
 //! ## Feature flags
 #![doc = document_features::document_features!()]
@@ -113,6 +114,7 @@ macro_rules! impl_locations {
 #[cfg_attr(any(efm32pg1b, efm32jg1b), path = "chip/efm32pg1b.rs")]
 #[cfg_attr(any(efm32pg12b, efm32jg12b), path = "chip/efm32pg12b.rs")]
 #[cfg_attr(efm32gg11b, path = "chip/efm32gg11b.rs")]
+#[cfg_attr(efm32gg12b, path = "chip/efm32gg12b.rs")]
 mod chip;
 
 pub use chip::{Peripherals, interrupt, peripherals};

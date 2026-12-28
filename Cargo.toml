@@ -55,7 +55,8 @@ default = []
 #! ### Part number
 #! Pick exactly *ONE*: the part number in lower case, without the revision. For the `EFM32PG1B200F256GM48-C0`, this is
 #! `efm32pg1b200f256gm48`. It selects the peripherals and the pins which the part has. Every EFM32PG1B and
-#! EFM32PG12B (Pearl Gecko), EFM32JG1B and EFM32JG12B (Jade Gecko), and EFM32GG11B (Giant Gecko) has a feature.
+#! EFM32PG12B (Pearl Gecko), EFM32JG1B and EFM32JG12B (Jade Gecko), and EFM32GG11B and EFM32GG12B (Giant
+#! Gecko) has a feature.
 
 # `build.rs` takes everything else from the name. A new device line or package needs an entry there
 _efm32pg1b = ["dep:efm32-s1-pac", "efm32-s1-pac/efm32pg1b"]
@@ -63,6 +64,7 @@ _efm32jg1b = ["dep:efm32-s1-pac", "efm32-s1-pac/efm32jg1b"]
 _efm32pg12b = ["dep:efm32-s1-pac", "efm32-s1-pac/efm32pg12b"]
 _efm32jg12b = ["dep:efm32-s1-pac", "efm32-s1-pac/efm32jg12b"]
 _efm32gg11b = ["dep:efm32-s1-pac", "efm32-s1-pac/efm32gg11"]
+_efm32gg12b = ["dep:efm32-s1-pac", "efm32-s1-pac/efm32gg12b"]
 
 # EFM32PG1B
 efm32pg1b100f128gm32 = ["_efm32pg1b"]
@@ -157,12 +159,86 @@ efm32gg11b840f1024il152 = ["_efm32gg11b"]
 efm32gg11b840f1024im64 = ["_efm32gg11b"]
 efm32gg11b840f1024iq100 = ["_efm32gg11b"]
 efm32gg11b840f1024iq64 = ["_efm32gg11b"]
+# EFM32GG12B
+efm32gg12b110f1024gm64 = ["_efm32gg12b"]
+efm32gg12b110f1024gq64 = ["_efm32gg12b"]
+efm32gg12b110f1024im64 = ["_efm32gg12b"]
+efm32gg12b110f1024iq64 = ["_efm32gg12b"]
+efm32gg12b130f512gm64 = ["_efm32gg12b"]
+efm32gg12b130f512gq64 = ["_efm32gg12b"]
+efm32gg12b130f512im64 = ["_efm32gg12b"]
+efm32gg12b130f512iq64 = ["_efm32gg12b"]
+efm32gg12b310f1024gl112 = ["_efm32gg12b"]
+efm32gg12b310f1024gq100 = ["_efm32gg12b"]
+efm32gg12b330f512gl112 = ["_efm32gg12b"]
+efm32gg12b330f512gq100 = ["_efm32gg12b"]
+efm32gg12b410f1024gl112 = ["_efm32gg12b"]
+efm32gg12b410f1024gl120 = ["_efm32gg12b"]
+efm32gg12b410f1024gm64 = ["_efm32gg12b"]
+efm32gg12b410f1024gq100 = ["_efm32gg12b"]
+efm32gg12b410f1024gq64 = ["_efm32gg12b"]
+efm32gg12b410f1024il112 = ["_efm32gg12b"]
+efm32gg12b410f1024il120 = ["_efm32gg12b"]
+efm32gg12b410f1024im64 = ["_efm32gg12b"]
+efm32gg12b410f1024iq100 = ["_efm32gg12b"]
+efm32gg12b410f1024iq64 = ["_efm32gg12b"]
+efm32gg12b430f512gl112 = ["_efm32gg12b"]
+efm32gg12b430f512gl120 = ["_efm32gg12b"]
+efm32gg12b430f512gm64 = ["_efm32gg12b"]
+efm32gg12b430f512gq100 = ["_efm32gg12b"]
+efm32gg12b430f512gq64 = ["_efm32gg12b"]
+efm32gg12b430f512il112 = ["_efm32gg12b"]
+efm32gg12b430f512il120 = ["_efm32gg12b"]
+efm32gg12b430f512im64 = ["_efm32gg12b"]
+efm32gg12b430f512iq100 = ["_efm32gg12b"]
+efm32gg12b430f512iq64 = ["_efm32gg12b"]
+efm32gg12b510f1024gl112 = ["_efm32gg12b"]
+efm32gg12b510f1024gl120 = ["_efm32gg12b"]
+efm32gg12b510f1024gm64 = ["_efm32gg12b"]
+efm32gg12b510f1024gq100 = ["_efm32gg12b"]
+efm32gg12b510f1024gq64 = ["_efm32gg12b"]
+efm32gg12b510f1024il112 = ["_efm32gg12b"]
+efm32gg12b510f1024il120 = ["_efm32gg12b"]
+efm32gg12b510f1024im64 = ["_efm32gg12b"]
+efm32gg12b510f1024iq100 = ["_efm32gg12b"]
+efm32gg12b510f1024iq64 = ["_efm32gg12b"]
+efm32gg12b530f512gl112 = ["_efm32gg12b"]
+efm32gg12b530f512gl120 = ["_efm32gg12b"]
+efm32gg12b530f512gm64 = ["_efm32gg12b"]
+efm32gg12b530f512gq100 = ["_efm32gg12b"]
+efm32gg12b530f512gq64 = ["_efm32gg12b"]
+efm32gg12b530f512il112 = ["_efm32gg12b"]
+efm32gg12b530f512il120 = ["_efm32gg12b"]
+efm32gg12b530f512im64 = ["_efm32gg12b"]
+efm32gg12b530f512iq100 = ["_efm32gg12b"]
+efm32gg12b530f512iq64 = ["_efm32gg12b"]
+efm32gg12b810f1024gl112 = ["_efm32gg12b"]
+efm32gg12b810f1024gl120 = ["_efm32gg12b"]
+efm32gg12b810f1024gm64 = ["_efm32gg12b"]
+efm32gg12b810f1024gq100 = ["_efm32gg12b"]
+efm32gg12b810f1024gq64 = ["_efm32gg12b"]
+efm32gg12b810f1024il112 = ["_efm32gg12b"]
+efm32gg12b810f1024il120 = ["_efm32gg12b"]
+efm32gg12b810f1024im64 = ["_efm32gg12b"]
+efm32gg12b810f1024iq100 = ["_efm32gg12b"]
+efm32gg12b810f1024iq64 = ["_efm32gg12b"]
+efm32gg12b830f512gl112 = ["_efm32gg12b"]
+efm32gg12b830f512gl120 = ["_efm32gg12b"]
+efm32gg12b830f512gm64 = ["_efm32gg12b"]
+efm32gg12b830f512gq100 = ["_efm32gg12b"]
+efm32gg12b830f512gq64 = ["_efm32gg12b"]
+efm32gg12b830f512il112 = ["_efm32gg12b"]
+efm32gg12b830f512il120 = ["_efm32gg12b"]
+efm32gg12b830f512im64 = ["_efm32gg12b"]
+efm32gg12b830f512iq100 = ["_efm32gg12b"]
+efm32gg12b830f512iq64 = ["_efm32gg12b"]
 
 #! ### General
 ## Provide the `memory.x` with the memory sizes of the part, for the linker script of `cortex-m-rt`. Don't enable it if the
 ## application has its own one, for example because of a bootloader.
 memory-x = []
-## Allow changing the function of the debug pins (`PF0`, `PF1`, `PF2`, and `PF3`, or `PF5` on the EFM32GG11B).
+## Allow changing the function of the debug pins (`PF0`, `PF1`, `PF2`, and `PF3`, or `PF5` on the EFM32GG11B and
+## EFM32GG12B).
 ##
 ## **⚠️ DANGER:** once the debug pins are reconfigured, the debugger can no longer connect to the device
 ## (EFM32PG1 RM §26.3.4.2.3). If this happens early after reset, regular flashing/debugging stops working,

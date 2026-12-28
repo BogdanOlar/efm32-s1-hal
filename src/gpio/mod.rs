@@ -2,8 +2,8 @@
 //!
 //! Each GPIO pin of the package is a singleton in [`crate::Peripherals`] (`p.PF4`, `p.PC6`, ...). The pins that exist
 //! depend on the part number, which is selected with a feature flag (such as `efm32pg1b200f256gm48`). The debug pins
-//! `PF0`..`PF3` (on the EFM32GG11B: `PF0`, `PF1`, `PF2` and `PF5`) are only available through [`debug::release`], with
-//! the `use_debug_pins_as_gpio` feature flag.
+//! `PF0`..`PF3` (on the EFM32GG11B and EFM32GG12B: `PF0`, `PF1`, `PF2` and `PF5`) are only available through
+//! [`debug::release`], with the `use_debug_pins_as_gpio` feature flag.
 //!
 //! A pin is used through one of the drivers in this module, which take the pin (`p.PF4`, or `p.PF4.reborrow()` to
 //! get it back later) and configure its mode. Dropping a driver disconnects the pin.

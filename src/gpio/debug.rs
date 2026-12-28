@@ -1,7 +1,7 @@
 //! Debug pins
 //!
 //! With the `use_debug_pins_as_gpio` feature flag, the debug (SWD/JTAG) pins can be used as GPIO pins: `PF0`, `PF1`,
-//! `PF2`, and `PF3` (`PF5` on the EFM32GG11B).
+//! `PF2`, and `PF3` (`PF5` on the EFM32GG11B and EFM32GG12B).
 //!
 //! They are not part of [`crate::Peripherals`]: release them from the debug function with [`release`], which takes
 //! the `p.DebugPins` singleton.
