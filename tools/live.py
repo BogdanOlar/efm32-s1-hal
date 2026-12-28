@@ -1,0 +1,870 @@
+#!/usr/bin/env python3
+"""Shows in the browser, in real time, how much current the chip needs, and what its tasks and interrupts do.
+
+    tools/live.py [--flash] [--port N] [--no-browser] [<elf>]
+
+The current is measured by the kit itself (AEM), and works with any program. The power switch of the kit has to be in the
+position AEM. The chip isn't disturbed by it, and can sleep in EM2 and EM3.
+
+The tasks, interrupts and sleep modes need the ELF file of the program, which has to be built with the feature `profile` of the
+HAL, and has to call `profile::start_trace`.
+
+The chip needs about 3 mA more while the debug probe is powered, and can't enter EM2 and EM3 (RM 5.3.2). So the probe is only
+powered to read the events: for 5 to 60 ms, at most twice per second unless there are many of them. The page shows when that was,
+and its average current doesn't include it, with an error of about 5 % or 20 uA. To measure the current more accurately, leave
+out the ELF file: the probe is never powered then.
+
+On the EFM32PG1B, EFM32JG1B, and revision A of the EFM32PG12B and EFM32JG12B, the chip can lock up if it enters EM2 while the
+probe is powered and the LDMA is enabled (errata EMU_E209).
+
+It needs a J-Link, such as the one of the kits, with the J-Link tools, nm, and Python 3.12. It was only tested on Linux. Other
+programs can't use the probe meanwhile, such as probe-rs. The probe and the chip are selected with the same environment
+variables as for the tests: PROBE_RS_PROBE, PROBE_RS_CHIP and PROBE_RS_SPEED. With --flash, the program is flashed and started
+first.
+"""
+
+import argparse
+import array
+import base64
+import bisect
+import collections
+import ctypes
+import http.server
+import itertools
+import json
+import os
+import pathlib
+import re
+import shutil
+import signal
+import statistics
+import struct
+import subprocess
+import sys
+import threading
+import time
+import webbrowser
+
+# How long the page can look back when it's opened or loaded again, in s
+HISTORY = 600
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("elf", nargs="?", help="the program which runs on the chip. Without it, only the current is shown")
+    parser.add_argument("--flash", action="store_true", help="flash and start the program first")
+    parser.add_argument("--port", type=int, default=8537, help="port of the page, on this computer only (default: %(default)s)")
+    parser.add_argument("--no-browser", action="store_true", help="don't open the page")
+    args = parser.parse_args()
+
+    program = Program(args.elf) if args.elf else None
+    if args.flash:
+        if not program:
+            parser.error("--flash needs the ELF file")
+        os.environ.setdefault("PROBE_RS_CHIP", "EFM32PG1B200F256GM48")
+        subprocess.run(["probe-rs", "download", args.elf], check=True)
+        subprocess.run(["probe-rs", "reset"], check=True)
+
+    # The probe has to be closed properly, or it can hang until the kit is unplugged
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    probe = Probe()
+    try:
+        recording = Recording()
+        server = start_server(recording, args.port)
+        url = f"http://localhost:{server.server_port}/"
+        print(f"{url}\nPress Ctrl-C to stop")
+        if not args.no_browser:
+            webbrowser.open(url)
+
+        current = Current(probe, recording)
+        trace = Trace(probe, program, current, recording) if program else None
+        while True:
+            current.poll()
+            if trace:
+                trace.poll()
+            time.sleep(0.004)
+    except KeyboardInterrupt:
+        print()
+    finally:
+        probe.close()
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# The debug probe
+
+
+class Probe:
+    """The library of the J-Link tools"""
+
+    # Debug port register CTRL/STAT, and its bits which request the power, and which acknowledge it
+    CTRL_STAT, POWER_REQUEST = 1, 0x5000_0000
+    # Debug halting control and status register, and the key to write to it
+    DHCSR, DHCSR_KEY = 0xE000EDF0, 0xA05F0000
+
+    def __init__(self):
+        exe = shutil.which("JLinkExe") or sys.exit("The J-Link tools (JLinkExe) aren't in the PATH")
+        name = "libjlinkarm.dylib" if sys.platform == "darwin" else "libjlinkarm.so"
+        self.library = ctypes.CDLL(str(pathlib.Path(exe).resolve().parent / name))
+
+        if probe := os.environ.get("PROBE_RS_PROBE"):
+            # VID:PID:serial number
+            serial = int(probe.split(":")[-1])
+            if self.library.JLINKARM_EMU_SelectByUSBSN(ctypes.c_uint32(serial)) < 0:
+                sys.exit(f"There is no J-Link with the serial number {serial}")
+        elif self.library.JLINKARM_EMU_GetNumDevices() > 1:
+            sys.exit("There is more than one J-Link: set PROBE_RS_PROBE, `probe-rs list` shows them")
+        self.library.JLINKARM_OpenEx.restype = ctypes.c_char_p
+        if error := self.library.JLINKARM_OpenEx(None, None):
+            sys.exit(f"Can't open the J-Link: {error.decode()}")
+        self.connected = False
+
+    def close(self):
+        if self.connected:
+            self.power(False)
+        self.library.JLINKARM_Close()
+
+    def connect(self):
+        """Connect to the core, while it runs"""
+        chip = os.environ.get("PROBE_RS_CHIP", "EFM32PG1B200F256GM48")
+        # Only the core matters, and not all the versions of the J-Link tools know all the parts
+        core = "Cortex-M3" if re.match("efm32jg", chip, re.IGNORECASE) else "Cortex-M4"
+        self.library.JLINKARM_ExecCommand(f"device = {core}".encode(), ctypes.create_string_buffer(256), 256)
+        self.library.JLINKARM_TIF_Select(1)  # SWD
+        self.library.JLINKARM_SetSpeed(int(os.environ.get("PROBE_RS_SPEED", "2500")))
+        if self.library.JLINKARM_Connect() < 0:
+            sys.exit("Can't connect to the chip")
+        self.connected = True
+        # Halting debug isn't needed
+        self.library.JLINKARM_WriteU32(ctypes.c_uint32(self.DHCSR), ctypes.c_uint32(self.DHCSR_KEY))
+        self.power(False)
+
+    def power(self, on):
+        """Power the debug hardware. As long as it's on, the chip doesn't enter EM2 and EM3. Returns when it was switched"""
+        before = host_time()
+        value = ctypes.c_uint32(self.POWER_REQUEST if on else 0)
+        self.library.JLINKARM_CORESIGHT_WriteAPDPReg(ctypes.c_uint8(self.CTRL_STAT), ctypes.c_uint8(0), value)
+        # The library may keep the write until the next access
+        acknowledged = ctypes.byref(ctypes.c_uint32())
+        self.library.JLINKARM_CORESIGHT_ReadAPDPReg(ctypes.c_uint8(self.CTRL_STAT), ctypes.c_uint8(0), acknowledged)
+        return (before + host_time()) / 2
+
+    def read(self, address, count):
+        """Read 32 bit words from the memory of the chip"""
+        words = (ctypes.c_uint32 * count)()
+        self.library.JLINKARM_ReadMemEx(ctypes.c_uint32(address), ctypes.c_uint32(4 * count), words, ctypes.c_uint32(4))
+        return list(words)
+
+    def write(self, address, word):
+        """Write a 32 bit word to the memory of the chip"""
+        self.library.JLINKARM_WriteU32(ctypes.c_uint32(address), ctypes.c_uint32(word))
+
+    def read_channel(self, channel):
+        """Read what the board controller of the kit sends"""
+        data = (ctypes.c_uint8 * 4096)()
+        length = self.library.JLINKARM_EMU_COM_Read(ctypes.c_uint32(channel), ctypes.c_uint32(len(data)), data)
+        return bytes(data[: max(length, 0)])
+
+    def write_channel(self, channel, data):
+        """Send something to the board controller of the kit"""
+        return self.library.JLINKARM_EMU_COM_Write(ctypes.c_uint32(channel), ctypes.c_uint32(len(data)), data) == len(data)
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# The current
+
+
+class Current:
+    """The current measurement of the kit (AEM)
+
+    The protocol is from https://github.com/karlp/jlink-aem. The time of the page is the one of this measurement, in us.
+    """
+
+    CHANNEL = 0x10002
+    MAGIC = 0xAEAEEAEA
+    START, SAMPLES = 0x8010, 1
+    # How much later the samples of a block are received than the time stamps say, in addition to the length of the block
+    LATENCY = 2_000
+    # Number of blocks which are kept for the events, see `Trace`. They have to last for a few seconds, and better for one sleep
+    RECENT = 1500
+
+    def __init__(self, probe, recording):
+        self.probe = probe
+        self.recording = recording
+        # Start of each recent block, and all of their samples in mA
+        self.starts, self.samples = [], array.array("f")
+        self.block_size, self.rate = 0, 0
+        self.time, self.stamp, self.zero = 0, None, 0
+        self.delays = collections.deque(maxlen=500)
+        self.is_available = probe.write_channel(self.CHANNEL, struct.pack("<IIHH", self.MAGIC, 0, self.START, 32) + bytes(20))
+        if not self.is_available:
+            print("This probe can't measure the current", file=sys.stderr)
+
+    def poll(self):
+        if not self.is_available:
+            return
+        data = self.probe.read_channel(self.CHANNEL)
+        received = host_time()
+        while len(data) >= 12:
+            magic, _, kind, length = struct.unpack_from("<IIHH", data)
+            if magic != self.MAGIC or not 12 <= length <= len(data):
+                break
+            if kind == self.SAMPLES:
+                self.add(data[:length], received)
+            data = data[length:]
+
+    def add(self, block, received):
+        rate, count = struct.unpack_from("<IH", block, 32)
+        volts, stamp = struct.unpack_from("<fI", block, 64)
+        # The same block is sent again until the next one is ready
+        if stamp == self.stamp:
+            return
+        if self.stamp is None:
+            self.zero = stamp
+        self.time += (stamp - (self.zero if self.stamp is None else self.stamp)) & 0xFFFFFFFF
+        self.stamp = stamp
+        self.block_size, self.rate = count, rate
+
+        samples = block[96 : 96 + 4 * count]
+        self.starts.append(self.time)
+        self.samples.frombytes(samples)
+        if len(self.starts) > self.RECENT + 100:
+            del self.starts[:100], self.samples[: 100 * count]
+
+        # The fastest transfer is the one which had to wait the least
+        self.delays.append(received - self.time)
+        self.delay = min(self.delays)
+        self.recording.add({"current": [self.time, rate, volts, base64.b64encode(samples).decode()]})
+
+    def from_host(self, moment):
+        """Convert the time of this computer to the one of the samples. This is only accurate to a few ms"""
+        if not self.is_available:
+            return moment
+        return moment - self.delay + self.block_size * 1e6 / self.rate + self.LATENCY
+
+    def is_known(self, moment):
+        return not self.is_available or bool(self.starts) and moment < self.starts[-1] + self.block_size * 1e6 / self.rate
+
+    def index(self, moment):
+        """Index of the sample at this time, or None"""
+        block = bisect.bisect(self.starts, moment) - 1
+        offset = int((moment - self.starts[max(block, 0)]) * self.rate / 1e6)
+        return block * self.block_size + offset if block >= 0 and offset < self.block_size + 2 else None
+
+    def indices(self, start, end):
+        """Indices of the samples between two moments"""
+
+        def nearest(moment):
+            block = max(bisect.bisect(self.starts, moment) - 1, 0)
+            offset = int((moment - self.starts[block]) * self.rate / 1e6)
+            return block * self.block_size + max(0, min(offset, self.block_size))
+
+        return range(nearest(start), nearest(end))
+
+    def drops(self, moment, before, after, width=3):
+        """How much the current drops at each of the samples around this time, as `(time from the moment, drop in mA)`"""
+        first, last = self.index(moment - before), self.index(moment + after)
+        if first is None or last is None or first < width or last + width > len(self.samples):
+            return []
+        return [
+            (
+                (n - first) * 1e6 / self.rate - before,
+                (sum(self.samples[n - width : n]) - sum(self.samples[n : n + width])) / width,
+            )
+            for n in range(first, last + 1)
+        ]
+
+
+def host_time():
+    return time.monotonic() * 1e6
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# The events
+
+
+class Program:
+    """What the script needs from the ELF file"""
+
+    TRACE = "EFM32_S1_HAL_TRACE"
+
+    def __init__(self, elf):
+        with open(elf, "rb") as file:
+            self.data = file.read()
+        if self.data[:6] != b"\x7fELF\x01\x01":
+            sys.exit(f"{elf} isn't a program for the chip")
+        offset, size, count = struct.unpack_from("<I", self.data, 28)[0], *struct.unpack_from("<HH", self.data, 42)
+        headers = [struct.unpack_from("<5I", self.data, offset + n * size) for n in range(count)]
+        # PT_LOAD: address, offset in the file, length
+        self.segments = [(address, start, length) for kind, start, address, _, length in headers if kind == 1]
+
+        nm = subprocess.run(["nm", "--demangle", "--print-size", elf], check=True, capture_output=True, text=True)
+        self.symbols = []
+        for line in nm.stdout.splitlines():
+            if match := re.match(r"([0-9a-f]+) ([0-9a-f]+ )?(\w) (.*)", line):
+                address, length, _, name = match.groups()
+                self.symbols.append((int(address, 16), int(length or "0", 16), name))
+        self.trace = next((address for address, _, name in self.symbols if name == self.TRACE), None)
+        self.vectors = next((address for address, _, name in self.symbols if name == "__INTERRUPTS"), None)
+        if self.trace is None:
+            print("The program has no trace: build it with the feature `profile`, and call `profile::start_trace`", file=sys.stderr)
+
+    def task(self, address):
+        """Name of the task at this address, such as `blink` for the symbol `app::blink::POOL`"""
+        for start, length, name in self.symbols:
+            if start <= address < start + length:
+                parts = [part for part in name.split("::") if part != "POOL" and not part.startswith("{")]
+                return re.sub("^__embassy_", "", parts[-1])
+        return f"{address:#010x}"
+
+    def interrupt(self, number):
+        """Name of the interrupt with this number, from the vector table"""
+        for handler in self.handlers(number, 1):
+            for address, _, name in self.symbols:
+                if address & ~1 == handler & ~1 and name.isupper():
+                    return name
+        return f"Interrupt {number}"
+
+    def handlers(self, first, count):
+        """Part of the vector table: the addresses of the interrupt handlers"""
+        for start, offset, length in self.segments:
+            entry = (self.vectors or 0) + 4 * first - start
+            if self.vectors is not None and 0 <= entry <= length - 4 * count:
+                return list(struct.unpack_from(f"<{count}I", self.data, offset + entry))
+        return []
+
+
+class Trace:
+    """The events of `profile::start_trace`, see `src/profile/trace.rs`
+
+    The memory of the chip can only be read while the CPU is awake or in EM1. So this tells the program from which tick on it
+    wants to read again, and the program waits for it before it sleeps the next time.
+
+    The chip and the probe have their own clocks. The time stamps of the events are converted in these steps:
+
+    1. While the CPU is awake, all the times are relative to the moment at which it falls asleep, with the cycle counter.
+    2. Together with the events, the probe reads the cycle counter and the tick of the chip. This gives their time on this
+       computer.
+    3. The current rises and drops when the probe is powered while the CPU sleeps. This gives the time of the samples. If the
+       CPU doesn't enter EM2 or EM3, then the drops of the current when it falls asleep are compared instead.
+    4. The drop which is closest to the expected time tells exactly when the CPU fell asleep.
+    """
+
+    MAGIC = 0x7ACE_0001
+    # Offsets of what is written to the header
+    READ_AT, IS_NEW = 36, 40
+    WAKE_UP, WAKE_UP_DEEP, SLEEP, TASK_START, TASK_END, INTERRUPT_START, INTERRUPT_END = range(1, 8)
+    # DWT_CTRL, and the cycle counter after it. The J-Link library returns an old value if only the counter is read
+    DWT = 0xE0001000
+    # The rows of the page which always exist
+    ACTIVE, EM1, DEEP, PROBE = range(4)
+    # Time between two reads, if the CPU doesn't sleep longer. The first ones are faster, to find out how fast the clock
+    # of the chip is
+    PERIOD, FIRST_PERIOD = 500_000, 100_000
+    # Time between two attempts to read while the CPU sleeps. The program waits for up to 50 ms
+    RETRY, SLOW_RETRY = 5_000, 30_000
+    # Number of events which are read at once
+    BLOCK = 128
+    # Smallest drop of the current which counts, in mA
+    DROP = 0.2
+    # Time which the crystal needs to start again before the CPU wakes up from EM2 or EM3
+    RESTART = 400
+
+    def __init__(self, probe, program, current, recording):
+        self.probe = probe
+        self.program = program
+        self.current = current
+        self.recording = recording
+        self.lanes = {}
+        for number, (name, group) in enumerate((("Active", "cpu"), ("EM1", "cpu"), ("EM2/EM3", "cpu"), ("Debug probe", "probe"))):
+            self.recording.add_lane({"id": number, "name": name, "group": group})
+        self.header, self.is_found = None, False
+        self.started = host_time()
+        self.next_read = self.last_poll = 0
+        self.restart()
+        if program.trace is not None:
+            probe.connect()
+
+    def restart(self):
+        """Forget everything about the program, which was started again"""
+        self.read = None
+        # Moments on this computer, with the tick of the chip
+        self.ticks = collections.deque(maxlen=60)
+        self.newest_tick = None
+        # The events since the CPU woke up, and the finished ones which weren't sent to the page yet
+        self.awake = None
+        self.waiting = collections.deque()
+        # The last one which was finished, and the last one which was sent
+        self.newest, self.sent = {}, {}
+        # When the probe was powered, and the current in EM2 or EM3 without it
+        self.powered = []
+        self.deep_current = 0
+        # When the probe was powered while the CPU was in EM2 or EM3, and how far away the change of the current was
+        self.pulses, self.was_deep = collections.deque(maxlen=50), False
+        self.offsets = collections.deque(maxlen=15)
+        # Correction of the time from the changes of the current, in us
+        self.shift, self.is_aligned = 0, not self.current.is_available
+        self.end = 0
+        # Moment and number of the last event at the end of the last read
+        self.last_read = 0, 0
+        self.is_asleep = False
+
+    def poll(self):
+        if self.program.trace is None:
+            return
+        if self.header is None or host_time() - self.last_poll > 1e6:
+            # At the start, or this computer was asleep
+            self.find()
+        elif host_time() >= self.next_read:
+            start = self.probe.power(True)
+            try:
+                if not self.read_events():
+                    late = start - self.expected
+                    self.next_read = host_time() + (self.RETRY if late < 50_000 else self.SLOW_RETRY)
+                    if late > 1e6 and self.probe.read(self.program.trace, 1)[0] not in (0, self.MAGIC):
+                        self.header, self.is_found, self.started = None, False, None
+                        self.recording.add({"status": "Something else runs on the chip, such as its bootloader: reset it"})
+            finally:
+                end = self.probe.power(False)
+            self.powered.append((start, end))
+            if self.was_deep:
+                self.pulses.append((start, end))
+        self.last_poll = host_time()
+        self.send()
+
+    # Reading
+
+    def find(self):
+        """Wait until the trace is started. Nothing is written to the memory before, since it could be another program"""
+        since = self.probe.power(True)
+        # The CPU may only be awake for a moment. The current has to be read too, so this can't take long
+        until = host_time() + 20_000
+        while host_time() < until:
+            if not self.is_found:
+                self.is_found = self.probe.read(self.program.trace, 1)[0] == self.MAGIC
+                continue
+            # Now the program can be asked to stay awake for longer
+            self.probe.write(self.program.trace + self.READ_AT, 1)
+            header = self.probe.read(self.program.trace, 8)
+            if header[0] == self.MAGIC and header[7] in (1, 0xFFFFFFFF) and header == self.probe.read(self.program.trace, 8):
+                _, self.events, self.capacity, _, self.tick_hz, _, self.counter, self.direction = self.header = header
+                self.expected = self.next_read = host_time()
+                # Almost every change of the program moves them
+                handlers = self.program.handlers(0, 32)
+                if handlers and self.probe.read(self.program.vectors, 32) != handlers:
+                    self.probe.write(self.program.trace + self.READ_AT, 0)
+                    self.probe.power(False)
+                    self.program.trace = None
+                    self.recording.add({"status": "The program on the chip is another version than the ELF file: use --flash"})
+                break
+        self.powered.append((since, host_time()))
+        if self.started and host_time() - self.started > 5e6:
+            self.started = None
+            self.recording.add({"status": "No events yet: is this the program on the chip, and does it call start_trace?"})
+
+    def read_events(self):
+        """Returns whether the CPU was awake"""
+        # If the CPU just woke up, then it waits before it sleeps again
+        self.probe.write(self.program.trace + self.READ_AT, 1)
+        # While the CPU sleeps, the tick is 0 on the EFM32GG11B, and the memory is 0 on the EFM32PG1B
+        is_awake = self.probe.read(self.counter, 1)[0] != 0
+        header = self.probe.read(self.program.trace, 11) if is_awake else [0] * 11
+        self.was_deep = header[0] == 0
+        magic, _, _, written, _, core_clock, _, _, alarm, _, is_new = header
+        if [header[n] for n in (0, 1, 2, 4, 6, 7)] != [self.header[n] for n in (0, 1, 2, 4, 6, 7)]:
+            # The program was started again, and has no trace yet
+            return False
+        if self.read is None or is_new:
+            if self.read is not None:
+                self.cut()
+                self.restart()
+            self.probe.write(self.program.trace + self.IS_NEW, 0)
+            # What was before isn't interesting, since there are no samples of the current from that time. The last event tells
+            # whether the CPU sleeps
+            self.read = max(written - 1, 0)
+        self.core_clock = core_clock
+        until = host_time() + 40_000
+        while self.read < written and host_time() < until:
+            start = self.read % self.capacity
+            count = min(written - self.read, self.capacity - start, self.BLOCK)
+            words = self.probe.read(self.events + 8 * start, 2 * count)
+            magic, _, _, written = self.probe.read(self.program.trace, 4)
+            if magic != self.MAGIC or 0 in words[1::2] or words[0] == 0:
+                # It fell asleep meanwhile
+                return False
+            if written - self.read > self.capacity:
+                # Some were overwritten meanwhile
+                self.cut()
+                self.recording.add({"lost": written - self.read})
+                self.read = written
+                break
+            for stamp, what in zip(words[::2], words[1::2]):
+                self.add(stamp, what >> 29, what & 0x1FFFFFFF)
+            self.read += count
+            # The probe only keeps the newest samples
+            self.current.poll()
+        before = host_time()
+        cycles = self.probe.read(self.DWT, 2)[1]
+        between = host_time()
+        tick = self.probe.read(self.counter, 1)[0]
+        now = (between + host_time()) / 2
+        self.reference = ((before + between) / 2, cycles)
+        if self.waiting and self.is_asleep:
+            # It waited for this, so the cycle counter is still running, and the current isn't low yet
+            self.waiting[-1]["reference"] = self.reference
+        self.add_tick(now, tick * self.direction & 0xFFFF)
+        if not self.ticks or not self.is_asleep and now - self.expected < 50_000:
+            # It's going to wait after it has finished its work, and only then the next alarm is known
+            return False
+        self.schedule(now, alarm)
+        return True
+
+    def schedule(self, now, alarm):
+        """Tell the program when to wait the next time"""
+        period = self.PERIOD if self.is_aligned else self.FIRST_PERIOD
+        moment, position = self.last_read
+        if moment and self.read > position:
+            # The buffer should only be half full
+            period = min(period, max(20_000, (now - moment) * self.capacity / 2 / (self.read - position)))
+        self.last_read = now, self.read
+
+        tick = self.ticks[-1][1]
+        due = tick + round(period / self.tick_length)
+        # The time at which the CPU wakes up again is known. This saves a lot of attempts, unless it's soon
+        sleep = alarm - tick & 0xFFFFFFFF
+        if alarm != 0xFFFFFFFF and period / 5 < sleep * self.tick_length < 2**31 * self.tick_length:
+            due = tick + sleep
+        # 0 and 1 mean something else
+        self.probe.write(self.program.trace + self.READ_AT, max(due & 0xFFFFFFFF, 2))
+        self.expected = now + (due - tick) * self.tick_length
+        accuracy = 0.01 if self.ticks[-1][0] - self.ticks[0][0] > 2e6 else 0.15
+        self.next_read = self.expected - (self.expected - now) * accuracy
+
+    def add(self, cycles, kind, value):
+        """Collect the events until the CPU falls asleep"""
+        self.is_asleep = kind == self.SLEEP
+        if kind in (self.WAKE_UP, self.WAKE_UP_DEEP, self.SLEEP):
+            # 29 bits of the tick
+            self.newest_tick = value if self.newest_tick is None else self.newest_tick + (value - self.newest_tick & 0x1FFFFFFF)
+        if kind == self.SLEEP:
+            if self.awake:
+                self.newest = {**self.awake, "sleep": self.newest_tick, "cycles": cycles}
+                self.waiting.append(self.newest)
+                self.awake = None
+        elif kind in (self.WAKE_UP, self.WAKE_UP_DEEP):
+            if self.newest:
+                self.newest["until"] = self.newest_tick
+                # The cycle counter only runs in EM2 and EM3 as long as the program waits to be read
+                self.newest["waited"] = self.cycles_length(cycles - self.newest["cycles"]) if kind == self.WAKE_UP_DEEP else 0
+            self.awake = {"wake": self.newest_tick, "is_deep": kind == self.WAKE_UP_DEEP, "start": cycles, "events": []}
+        elif self.awake:
+            self.awake["events"].append((cycles, kind, value))
+
+    def add_tick(self, now, low):
+        """The tick of the chip at this moment, of which only the lowest 16 bits are known"""
+        if self.ticks:
+            expected = self.ticks[-1][1] + (now - self.ticks[-1][0]) / self.tick_length
+        elif self.newest_tick is None:
+            return
+        else:
+            # The newest event was before this, or a moment later
+            expected = self.newest_tick + 0x7000
+        tick = round(expected) + ((low - round(expected) + 0x8000) & 0xFFFF) - 0x8000
+        self.ticks.append((now, tick))
+
+        # Length of a tick in us. The RC oscillators can be several percent off
+        self.tick_length = 1e6 / self.tick_hz
+        if self.ticks[-1][0] - self.ticks[0][0] > 200_000:
+            self.tick_length = statistics.linear_regression([tick for _, tick in self.ticks], [now for now, _ in self.ticks]).slope
+        # Time of the tick 0. The probe reads a tick in the middle of it, on average
+        self.tick_zero = statistics.fmean(now - (tick + 0.5) * self.tick_length for now, tick in self.ticks)
+
+    # Converting
+
+    def from_host(self, moment):
+        return self.current.from_host(moment) + self.shift
+
+    def tick_time(self, tick):
+        """Time at which this tick started, before the comparison with the current"""
+        return self.from_host(self.tick_zero + tick * self.tick_length)
+
+    def groups(self):
+        """The times between two sleeps which are waiting, as lists. The cycle counter didn't stop within each of the lists"""
+        group = []
+        for period, following in itertools.zip_longest(list(self.waiting), list(self.waiting)[1:]):
+            group.append(period)
+            if following and not self.has_drop(period) and self.is_counting(period, following):
+                continue
+            yield group
+            group = []
+
+    def is_counting(self, period, following):
+        """Whether the cycle counter was running while the CPU slept: only in EM1, or if the program waited to be read"""
+        ticks = following["wake"] - period["sleep"]
+        return not following["is_deep"] or (
+            ticks > 1 and self.cycles_length(following["start"] - period["cycles"]) > (ticks - 1) * self.tick_length
+        )
+
+    def group_time(self, group):
+        """Time at which the CPU fell asleep at the end of the group, before the comparison with the current"""
+        end = group[-1]["cycles"]
+        # The ticks can be 1 ms long. The time has to be after the start of all of them
+        moment = max(
+            self.tick_time(tick) + self.cycles_length(end - cycles)
+            for period in group
+            for tick, cycles in ((period["wake"], period["start"]), (period["sleep"], period["cycles"]))
+        )
+        if reference := group[-1].get("reference"):
+            exact = self.from_host(reference[0]) - self.cycles_length(reference[1] - end)
+            if abs(exact - moment) < 3_000:
+                return exact
+        return moment
+
+    def cycles_length(self, cycles):
+        return (cycles & 0xFFFFFFFF) * 1e6 / self.core_clock
+
+    def send(self):
+        """Send the events to the page, as soon as their time is known"""
+        if len(self.ticks) < 5 or self.ticks[-1][0] - self.ticks[0][0] < 1e6:
+            return
+        if self.current.is_available and not self.current.starts:
+            return
+        self.align_pulses()
+        if not self.is_aligned:
+            self.align_sleeps()
+
+        for group in self.groups():
+            moment = self.group_time(group)
+            if not self.end - 1e6 < moment < self.from_host(host_time()) + 1e6:
+                # This can't be right
+                self.cut()
+                self.restart()
+                break
+            if not self.current.is_known(moment + 10_000):
+                break
+            if self.is_aligned and self.has_drop(group[-1]):
+                moment += self.compare(moment)
+            for period in group:
+                self.waiting.popleft()
+                self.send_period(period, moment - self.cycles_length(group[-1]["cycles"] - period["cycles"]))
+
+        # A task which doesn't let the CPU sleep
+        if self.awake and not self.waiting and self.awake["events"]:
+            now, cycles = self.reference
+            if self.cycles_length(cycles - self.awake["start"]) > 300_000:
+                self.send_period({**self.awake, "cycles": cycles}, self.from_host(now), is_done=False)
+                self.awake["events"] = []
+
+    def has_drop(self, period):
+        """Whether the current drops after this, and stays low for 2 ms"""
+        is_long = "until" not in period or period["until"] - period["sleep"] > self.tick_hz / 500
+        return is_long and "reference" not in period and period.get("waited", 0) < 200
+
+    def align_pulses(self):
+        """Find out how many ms the expected times are off, from the moments at which the probe was powered during a sleep"""
+        while self.pulses and self.current.is_known(self.current.from_host(self.pulses[0][1]) + 5_000):
+            on, off = (self.current.drops(self.current.from_host(moment), 3_000, 3_000) for moment in self.pulses.popleft())
+            changes = [(end - start, offset) for (offset, start), (_, end) in zip(on, off)]
+            # The current changes by about 3 mA, two times
+            if changes and max(changes)[0] > 2:
+                self.offsets.append(max(changes)[1])
+        if len(self.offsets) >= 3:
+            self.shift, self.is_aligned = statistics.median(self.offsets), True
+
+    def align_sleeps(self):
+        """The same, but from the moments at which the CPU fell asleep. The program could repeat itself every few ms"""
+        known = [group for group in self.groups() if "until" in group[-1] and self.has_drop(group[-1])]
+        times = [moment for moment in map(self.group_time, known[-40:]) if self.current.is_known(moment + 10_000)]
+        if len(times) < 8 and self.ticks[-1][0] - self.ticks[0][0] < 4e6:
+            return
+        total = collections.Counter()
+        for moment in times:
+            for offset, drop in self.current.drops(moment, 7_000, 7_000):
+                # A few big drops shouldn't outweigh the others
+                total[round(offset)] += min(max(drop, 0), 2)
+        if total:
+            # Prefer the closest one
+            offset, drop = max(total.items(), key=lambda item: item[1] * (1 - abs(item[0]) / 50_000))
+            if drop > self.DROP * len(times):
+                self.shift += offset
+        self.is_aligned = True
+
+    def compare(self, moment):
+        """How far away the drop of the current is from the expected time"""
+        # The CPU can wake up in the middle of a tick, and only the number of the tick is known
+        tolerance = max(500, 0.9e6 / self.tick_hz)
+        drops = self.current.drops(moment, tolerance, tolerance)
+        if not drops:
+            return 0
+        offset, drop = max(drops, key=lambda item: item[1])
+        if drop < self.DROP:
+            return 0
+        if not self.offsets:
+            # The clocks drift
+            self.shift += max(-20, min(20, offset / 10))
+        return offset
+
+    def send_period(self, period, moment, is_done=True):
+        """Send everything since a wake-up, relative to the moment at which the CPU fell asleep"""
+
+        def at(cycles):
+            nonlocal end
+            end = max(end, moment - self.cycles_length(period["cycles"] - cycles))
+            return round(end)
+
+        end = self.end
+        changes = []
+        if not period.get("is_sent"):
+            start = at(period["start"])
+            if self.end:
+                changes += [[self.DEEP if period["is_deep"] else self.EM1, round(self.end), start]]
+            changes += [[self.ACTIVE, start, None]]
+            self.send_powered(self.end, start, period["is_deep"])
+        for cycles, kind, value in period["events"]:
+            is_task = kind in (self.TASK_START, self.TASK_END)
+            lane = self.lane(is_task, value)
+            changes += [[lane, at(cycles), None] if kind in (self.TASK_START, self.INTERRUPT_START) else [lane, None, at(cycles)]]
+        if is_done:
+            changes += [[self.ACTIVE, None, at(period["cycles"])]]
+        else:
+            self.awake["is_sent"] = True
+        self.end = end
+        self.sent = period
+        self.recording.add({"changes": changes, "until": round(end)})
+
+    def send_powered(self, asleep, awake, is_deep):
+        """Send when the probe was powered before this wake-up, and how much charge the chip only needed because of that"""
+        times = [[self.from_host(start), self.from_host(end)] for start, end in self.powered]
+        waited = self.sent.get("waited", 0)
+        if is_deep and waited > 200:
+            # The program waited to be read
+            times = sorted([*times, [asleep, min(asleep + waited, awake)]])
+        before = [time for time in times if time[0] < awake]
+        # The rest belongs to the next wake-up
+        offset = self.from_host(0)
+        self.powered = [(max(start, awake) - offset, end - offset) for start, end in times if end > awake]
+
+        parts = []
+        for start, end in before:
+            if parts and start <= parts[-1][1]:
+                parts[-1][1] = max(parts[-1][1], min(end, awake))
+            else:
+                parts.append([start, min(end, awake)])
+        margin = 1_000
+        near = [self.current.indices(max(start - margin, asleep), min(end + margin, awake - self.RESTART)) for start, end in parts]
+        if is_deep and asleep and self.current.starts:
+            others = set(self.current.indices(asleep + margin, awake - margin)).difference(*near)
+            if len(others) > 5:
+                self.deep_current = statistics.fmean(self.current.samples[n] for n in others)
+        else:
+            near = [()] * len(parts)
+        for (start, end), samples in zip(parts, near):
+            charge = sum(self.current.samples[n] - self.deep_current for n in samples) * 1e6 / max(self.current.rate, 1)
+            self.recording.add({"probe": [round(start), round(end), round(charge, 1)]})
+
+    def cut(self):
+        """Some events are missing: nothing is known about what runs"""
+        self.waiting.clear()
+        self.awake, self.newest, self.sent = None, {}, {}
+        self.end = 0
+        self.recording.add({"cut": True})
+
+    def lane(self, is_task, value):
+        """The row of the page for a task or an interrupt"""
+        if (is_task, value) not in self.lanes:
+            # The upper 3 bits of the address are missing: the RAM starts at 0x2000_0000
+            name = self.program.task(value | 0x20000000) if is_task else self.program.interrupt(value)
+            same = sum(1 for lane in self.lanes.values() if re.sub(r" \(\d+\)$", "", lane["name"]) == name)
+            lane = {
+                "id": len(self.lanes) + 4,
+                "name": f"{name} ({same + 1})" if same else name,
+                "group": "task" if is_task else "interrupt",
+            }
+            self.lanes[is_task, value] = lane
+            self.recording.add_lane(lane)
+        return self.lanes[is_task, value]["id"]
+
+
+# ---------------------------------------------------------------------------------------------------------------------------------
+# The page
+
+
+class Recording:
+    """The messages for the page, as JSON"""
+
+    def __init__(self):
+        self.changed = threading.Condition()
+        self.lanes = []
+        self.messages = collections.deque()
+        # Number of the first message which wasn't deleted yet
+        self.first = 0
+
+    def add(self, message):
+        with self.changed:
+            now = time.monotonic()
+            self.messages.append((now, json.dumps(message, separators=(",", ":"))))
+            while self.messages[0][0] < now - HISTORY:
+                self.messages.popleft()
+                self.first += 1
+            self.changed.notify_all()
+
+    def add_lane(self, lane):
+        self.lanes.append(lane)
+        self.add({"lane": lane})
+
+    def follow(self):
+        """All of the messages, in lists, and an empty list if there are no new ones for a while"""
+        yield [json.dumps({"start": self.lanes})]
+        position = 0
+        while True:
+            with self.changed:
+                self.changed.wait_for(lambda: self.first + len(self.messages) > position, timeout=2)
+                position = max(position, self.first)
+                new = [message for _, message in itertools.islice(self.messages, position - self.first, None)]
+                position += len(new)
+            yield from itertools.batched(new, 500) if new else [[]]
+
+
+def start_server(recording, port):
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            # Other pages in the browser can't get here with a name which they control
+            if self.headers.get("Host", "").split(":")[0] not in ("localhost", "127.0.0.1"):
+                self.send_error(403)
+            elif self.path == "/":
+                page = pathlib.Path(__file__).with_suffix(".html").read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(page)))
+                self.end_headers()
+                self.wfile.write(page)
+            elif self.path == "/events":
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    for messages in recording.follow():
+                        self.wfile.write(f"data: [{','.join(messages)}]\n\n".encode())
+                except OSError:
+                    # The page was closed
+                    pass
+            else:
+                self.send_error(404)
+
+        def log_message(self, *_):
+            pass
+
+    try:
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    except OSError as error:
+        sys.exit(f"Can't use port {port} ({error.strerror}): choose another one with --port")
+    server.daemon_threads = True
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, subprocess.CalledProcessError) as error:
+        sys.exit(f"{error}")

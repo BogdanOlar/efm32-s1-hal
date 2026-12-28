@@ -158,6 +158,14 @@ be bound. Features which start with `_` are private.
   to start the program first. It uses the J-Link tools.
 - With the feature `profile`, a program measures itself: `profile::stats()` returns the time awake, asleep (EM1) and in deep
   sleep (EM2 or EM3), and `profile::tasks()` the time of each task. Both can be logged with `defmt`.
+- `tools/live.py` shows the current consumption in the browser, in real time, for any program which runs on a kit. Give it the ELF
+  file of a program with the feature `profile`, which calls `profile::start_trace` at its start, and it also shows when each task
+  and interrupt runs, and when the CPU sleeps. The chip can still enter EM2 and EM3 meanwhile:
+
+```rust
+static TRACE: profile::TraceBuffer<512> = profile::TraceBuffer::new();
+profile::start_trace(&TRACE);
+```
 
 ### Drivers
 
