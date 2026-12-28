@@ -12,14 +12,16 @@ examples.
 ## Supported chips
 
 Silicon Labs groups the Gecko microcontrollers into series, whose families have most of their peripherals in common. This
-crate targets the EFM32 families of Series 1. These are the first two:
+crate targets the EFM32 families of Series 1. These are supported so far:
 
-| Family | Example of a part number feature | State |
-|---|---|---|
-| [EFM32PG1B Pearl Gecko](https://www.silabs.com/mcu/32-bit/efm32-pearl-gecko/device.EFM32PG1B200F256GM48) | `efm32pg1b200f256gm48` | Supported, tested on hardware |
-| [EFM32GG11B Giant Gecko](https://www.silabs.com/mcu/32-bit-microcontrollers/efm32-giant-gecko-gg11/device.efm32gg11b820f2048gl192) | `efm32gg11b820f2048gl192` | Supported, tested on hardware |
+| Family | Core | Example of a part number feature | Tested on hardware |
+|---|---|---|---|
+| [EFM32PG1B Pearl Gecko](https://www.silabs.com/mcu/32-bit/efm32-pearl-gecko/device.EFM32PG1B200F256GM48) | Cortex-M4F | `efm32pg1b200f256gm48` | Yes |
+| [EFM32JG1B Jade Gecko](https://www.silabs.com/mcu/32-bit-microcontrollers/efm32-jade-gecko) | Cortex-M3 | `efm32jg1b200f256gm48` | No |
+| [EFM32GG11B Giant Gecko](https://www.silabs.com/mcu/32-bit-microcontrollers/efm32-giant-gecko-gg11/device.efm32gg11b820f2048gl192) | Cortex-M4F | `efm32gg11b820f2048gl192` | Yes |
 
-Every part number of these families has a feature.
+Every part number of these families has a feature. Build for the target `thumbv7em-none-eabihf`, or for `thumbv7m-none-eabi`
+if the core is a Cortex-M3.
 
 ## Documentation
 
@@ -31,6 +33,12 @@ Vendor supplied documents:
 - [Reference Manual](https://www.silabs.com/documents/public/reference-manuals/EFM32PG1-ReferenceManual.pdf)
 - [Errata](https://www.silabs.com/documents/public/errata/efm32pg1-errata.pdf)
 - [CMSIS Pack](https://www.keil.arm.com/devices/silicon-labs-efm32pg1b200f256gm48/processors/)
+
+### EFM32JG1B
+
+- [Datasheet](https://www.silabs.com/documents/public/data-sheets/efm32jg1-datasheet.pdf)
+- [Reference Manual](https://www.silabs.com/documents/public/reference-manuals/efm32jg1-rm.pdf)
+- [Errata](https://www.silabs.com/documents/public/errata/efm32jg1-errata.pdf)
 
 ### EFM32GG11
 

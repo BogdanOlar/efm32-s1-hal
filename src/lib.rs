@@ -1,7 +1,12 @@
 //! HAL for the Series 1 of the Silicon Labs EFM32 Gecko microcontrollers
 //!
-//! The EFM32PG1B (Pearl Gecko) and the EFM32GG11B (Giant Gecko) are supported so far. The part number is selected with
-//! a feature, such as `efm32pg1b200f256gm48`.
+//! The part number is selected with a feature, such as `efm32pg1b200f256gm48`. These families are supported so far:
+//!
+//! | Family | Core | Target | Tested on hardware |
+//! |---|---|---|---|
+//! | EFM32PG1B (Pearl Gecko) | Cortex-M4F | `thumbv7em-none-eabihf` | Yes |
+//! | EFM32JG1B (Jade Gecko) | Cortex-M3 | `thumbv7m-none-eabi` | No |
+//! | EFM32GG11B (Giant Gecko) | Cortex-M4F | `thumbv7em-none-eabihf` | Yes |
 //!
 //! ## Feature flags
 #![doc = document_features::document_features!()]
@@ -103,7 +108,7 @@ macro_rules! impl_locations {
 //
 // `interrupt_mod!`, which it uses, also re-exports `cortex_m_rt::interrupt` behind an `rt` feature, which this crate
 // doesn't have (the PAC's `rt` feature is always enabled), see `[lints.rust]` in `Cargo.toml`
-#[cfg_attr(efm32pg1b, path = "chip/efm32pg1b.rs")]
+#[cfg_attr(any(efm32pg1b, efm32jg1b), path = "chip/efm32pg1b.rs")]
 #[cfg_attr(efm32gg11b, path = "chip/efm32gg11b.rs")]
 mod chip;
 

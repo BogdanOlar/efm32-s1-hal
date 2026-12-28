@@ -1,4 +1,6 @@
-//! EFM32PG1B (Pearl Gecko)
+//! EFM32PG1B (Pearl Gecko) and EFM32JG1B (Jade Gecko)
+//!
+//! They only differ in the core: the EFM32JG1B has a Cortex-M3, without FPU.
 
 use crate::{
     acmp,
@@ -22,6 +24,7 @@ peripherals_definition!(
     Crypto0,
     Cryotimer,
     Emu,
+    #[cfg(efm32pg1b)]
     Fpueh,
     Gpcrc,
     Gpio,
@@ -104,6 +107,7 @@ peripherals_struct!(
     Crypto0,
     Cryotimer,
     Emu,
+    #[cfg(efm32pg1b)]
     Fpueh,
     Gpcrc,
     Gpio,
@@ -155,11 +159,20 @@ peripherals_struct!(
 
 // ==== Interrupts ====
 
-embassy_hal_internal::interrupt_mod!(
-    ACMP0, ADC0, CMU, CRYOTIMER, CRYPTO0, EMU, FPUEH, GPIO_EVEN, GPIO_ODD, I2C0, IDAC0, LDMA,
-    LETIMER0, LEUART0, MSC, PCNT0, RTCC, TIMER0, TIMER1, USART0_RX, USART0_TX, USART1_RX,
-    USART1_TX, WDOG0,
-);
+/// Define the interrupts, with the ones which not every chip has as arguments
+macro_rules! interrupts {
+    ($($irq:ident),*) => {
+        embassy_hal_internal::interrupt_mod!(
+            ACMP0, ADC0, CMU, CRYOTIMER, CRYPTO0, EMU, GPIO_EVEN, GPIO_ODD, I2C0, IDAC0, LDMA,
+            LETIMER0, LEUART0, MSC, PCNT0, RTCC, TIMER0, TIMER1, USART0_RX, USART0_TX, USART1_RX,
+            USART1_TX, WDOG0, $($irq),*
+        );
+    };
+}
+#[cfg(efm32pg1b)]
+interrupts!(FPUEH);
+#[cfg(efm32jg1b)]
+interrupts!();
 
 // ==== Clocks ====
 

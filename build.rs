@@ -1,12 +1,12 @@
 //! Takes the part number apart, which is the feature of the selected part, and:
-//!   - sets `cfg(efm32pg1b)` or `cfg(efm32gg11b)` for its family
+//!   - sets `cfg(efm32pg1b)`, etc. for its family
 //!   - sets `cfg(line = "8")` for its device line, the digit after the family, which some peripherals depend on
 //!   - sets `cfg(PA0)`, etc. for the pins of its package
 //!   - writes its `memory.x`, with the feature `memory-x`
 
 use std::{collections::BTreeSet, env, fs, path::PathBuf};
 
-/// GPIO pins of each family, device line and package, from the pinouts in the datasheets
+/// GPIO pins of each device line and package of the families, from the pinouts in the datasheets
 ///
 /// The package is the end of the part number: `m` is a QFN, `q` a QFP, and `l` a BGA.
 ///
@@ -14,34 +14,34 @@ use std::{collections::BTreeSet, env, fs, path::PathBuf};
 /// `q100`). The pinouts are right: the EFM32GG12B has the same ones, and there the numbers agree.
 #[rustfmt::skip]
 const PINOUTS: [(&str, &str, &str, &str); 22] = [
-    ("efm32pg1b",  "1", "m32",  "PA0-1 PB11-15 PC7-11 PD9-15 PF0-4"),
-    ("efm32pg1b",  "2", "m32",  "PA0-1 PB11-15 PC10-11 PD9-15 PF0-3"),
-    ("efm32pg1b",  "2", "m48",  "PA0-5 PB11-15 PC6-11 PD9-15 PF0-7"),
-    ("efm32gg11b", "1", "m64",  "PA0-6 PA8-10 PA15 PB7-8 PB11-14 PC0-15 PD0-8 PE8-15 PF0-5"),
-    ("efm32gg11b", "1", "q64",  "PA0-5 PA8-10 PB7-8 PB11 PB13-14 PC0-15 PD0-8 PE8-15 PF0-5"),
-    ("efm32gg11b", "3", "l112", "PA0-15 PB0-15 PC0-15 PD0-15 PE0-15 PF0-9"),
-    ("efm32gg11b", "3", "q100", "PA0-15 PB0-14 PC0-15 PD0-12 PE0-15 PF0-9"),
-    ("efm32gg11b", "4", "l112", "PA0-15 PB0-15 PC0-11 PD0-15 PE0-15 PF0-2 PF5-12"),
-    ("efm32gg11b", "4", "l120", "PA0-15 PB0-15 PC0-15 PD0-15 PE0-15 PF0-12"),
-    ("efm32gg11b", "4", "m64",  "PA0-6 PA12-15 PB3-8 PB11-14 PC4-7 PD0-8 PE4-15 PF0-2 PF5 PF10-12"),
-    ("efm32gg11b", "4", "q100", "PA0-15 PB0-14 PC0-11 PD0-12 PE0-15 PF0-2 PF5-12"),
-    ("efm32gg11b", "4", "q64",  "PA0-5 PA12-14 PB3-8 PB11 PB13-14 PC4-7 PD0-8 PE4-15 PF0-2 PF5 PF10-12"),
-    ("efm32gg11b", "5", "l120", "PA0-15 PB0-15 PC0-15 PD0-15 PE0-15 PF0-14"),
-    ("efm32gg11b", "5", "m64",  "PA0-6 PA8 PA12-15 PB3-8 PB11-14 PC4-5 PC7 PC12-13 PD0-8 PE4-15 PF0-5"),
-    ("efm32gg11b", "5", "q100", "PA0-15 PB0-14 PC0-5 PC7-11 PD0-12 PE1-15 PF0-2 PF5-12"),
-    ("efm32gg11b", "5", "q64",  "PA0-5 PA8 PA12 PA14 PB3-8 PB11-14 PC4-5 PC7 PC12-13 PD0-8 PE4-15 PF0-5"),
-    ("efm32gg11b", "8", "l120", "PA0-15 PB0-15 PC0-15 PD0-15 PE0-15 PF0-14"),
-    ("efm32gg11b", "8", "l152", "PA0-15 PB0-15 PC0-15 PD0-15 PE0-15 PF0-15 PG0-15 PI0-8"),
-    ("efm32gg11b", "8", "l192", "PA0-15 PB0-15 PC0-15 PD0-15 PE0-15 PF0-15 PG0-15 PH0-15 PI0-15"),
-    ("efm32gg11b", "8", "m64",  "PA0-6 PA8 PA12-15 PB3-8 PB11-14 PC4-5 PD0-6 PD8 PE4-15 PF0-2 PF5 PF10-12"),
-    ("efm32gg11b", "8", "q100", "PA0-15 PB0-14 PC0-5 PC7-11 PD0-12 PE1-15 PF0-2 PF5-12"),
-    ("efm32gg11b", "8", "q64",  "PA0-5 PA8 PA12 PA14 PB3-8 PB11-14 PC4-5 PD0-6 PD8 PE4-15 PF0-2 PF5 PF10-12"),
+    ("efm32pg1b efm32jg1b", "1", "m32",  "PA0-1 PB11-15 PC7-11 PD9-15 PF0-4"),
+    ("efm32pg1b efm32jg1b", "2", "m32",  "PA0-1 PB11-15 PC10-11 PD9-15 PF0-3"),
+    ("efm32pg1b efm32jg1b", "2", "m48",  "PA0-5 PB11-15 PC6-11 PD9-15 PF0-7"),
+    ("efm32gg11b",          "1", "m64",  "PA0-6 PA8-10 PA15 PB7-8 PB11-14 PC0-15 PD0-8 PE8-15 PF0-5"),
+    ("efm32gg11b",          "1", "q64",  "PA0-5 PA8-10 PB7-8 PB11 PB13-14 PC0-15 PD0-8 PE8-15 PF0-5"),
+    ("efm32gg11b",          "3", "l112", "PA0-15 PB0-15 PC0-15 PD0-15 PE0-15 PF0-9"),
+    ("efm32gg11b",          "3", "q100", "PA0-15 PB0-14 PC0-15 PD0-12 PE0-15 PF0-9"),
+    ("efm32gg11b",          "4", "l112", "PA0-15 PB0-15 PC0-11 PD0-15 PE0-15 PF0-2 PF5-12"),
+    ("efm32gg11b",          "4", "l120", "PA0-15 PB0-15 PC0-15 PD0-15 PE0-15 PF0-12"),
+    ("efm32gg11b",          "4", "m64",  "PA0-6 PA12-15 PB3-8 PB11-14 PC4-7 PD0-8 PE4-15 PF0-2 PF5 PF10-12"),
+    ("efm32gg11b",          "4", "q100", "PA0-15 PB0-14 PC0-11 PD0-12 PE0-15 PF0-2 PF5-12"),
+    ("efm32gg11b",          "4", "q64",  "PA0-5 PA12-14 PB3-8 PB11 PB13-14 PC4-7 PD0-8 PE4-15 PF0-2 PF5 PF10-12"),
+    ("efm32gg11b",          "5", "l120", "PA0-15 PB0-15 PC0-15 PD0-15 PE0-15 PF0-14"),
+    ("efm32gg11b",          "5", "m64",  "PA0-6 PA8 PA12-15 PB3-8 PB11-14 PC4-5 PC7 PC12-13 PD0-8 PE4-15 PF0-5"),
+    ("efm32gg11b",          "5", "q100", "PA0-15 PB0-14 PC0-5 PC7-11 PD0-12 PE1-15 PF0-2 PF5-12"),
+    ("efm32gg11b",          "5", "q64",  "PA0-5 PA8 PA12 PA14 PB3-8 PB11-14 PC4-5 PC7 PC12-13 PD0-8 PE4-15 PF0-5"),
+    ("efm32gg11b",          "8", "l120", "PA0-15 PB0-15 PC0-15 PD0-15 PE0-15 PF0-14"),
+    ("efm32gg11b",          "8", "l152", "PA0-15 PB0-15 PC0-15 PD0-15 PE0-15 PF0-15 PG0-15 PI0-8"),
+    ("efm32gg11b",          "8", "l192", "PA0-15 PB0-15 PC0-15 PD0-15 PE0-15 PF0-15 PG0-15 PH0-15 PI0-15"),
+    ("efm32gg11b",          "8", "m64",  "PA0-6 PA8 PA12-15 PB3-8 PB11-14 PC4-5 PD0-6 PD8 PE4-15 PF0-2 PF5 PF10-12"),
+    ("efm32gg11b",          "8", "q100", "PA0-15 PB0-14 PC0-5 PC7-11 PD0-12 PE1-15 PF0-2 PF5-12"),
+    ("efm32gg11b",          "8", "q64",  "PA0-5 PA8 PA12 PA14 PB3-8 PB11-14 PC4-5 PD0-6 PD8 PE4-15 PF0-2 PF5 PF10-12"),
 ];
 
 /// Size of the RAM in KB. `number` is the three digits after the family.
 fn ram_size(family: &str, number: &str) -> u32 {
     match (family, number) {
-        ("efm32pg1b", _) => 32,
+        ("efm32pg1b" | "efm32jg1b", _) => 32,
         ("efm32gg11b", "110" | "310" | "510") => 384,
         ("efm32gg11b", _) => 512,
         _ => panic!("no RAM size for the {family}"),
@@ -51,7 +51,10 @@ fn ram_size(family: &str, number: &str) -> u32 {
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
 
-    let families: BTreeSet<_> = PINOUTS.iter().map(|pinout| pinout.0).collect();
+    let families: BTreeSet<_> = PINOUTS
+        .iter()
+        .flat_map(|pinout| pinout.0.split(' '))
+        .collect();
     let all_pins: BTreeSet<_> = PINOUTS.iter().flat_map(|pinout| pins(pinout.3)).collect();
     for cfg in families
         .into_iter()
@@ -84,12 +87,26 @@ fn main() {
         return;
     };
 
-    let (family, line, _, pinout) = PINOUTS
+    let (family, line, pinout) = PINOUTS
         .into_iter()
-        .find(|(family, line, package, _)| {
-            part.starts_with(&format!("{family}{line}")) && part.ends_with(package)
+        .filter(|(_, _, package, _)| part.ends_with(package))
+        .find_map(|(families, line, _, pinout)| {
+            families
+                .split(' ')
+                .find(|family| part.starts_with(&format!("{family}{line}")))
+                .map(|family| (family, line, pinout))
         })
         .unwrap_or_else(|| panic!("no pinout for the {part}"));
+
+    // Code for a Cortex-M4F would start with a fault: the startup code of `cortex-m-rt` enables the FPU
+    if family.starts_with("efm32jg") && env::var("TARGET").unwrap().starts_with("thumbv7em") {
+        println!(
+            "cargo::error=The {} has a Cortex-M3: build for the target `thumbv7m-none-eabi`",
+            part.to_uppercase()
+        );
+        return;
+    }
+
     println!("cargo::rustc-cfg={family}");
     println!("cargo::rustc-cfg=line=\"{line}\"");
     for pin in pins(pinout) {

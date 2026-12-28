@@ -5,9 +5,17 @@ implements the `embedded-hal` 1.0 traits, and optionally `embedded-hal-async` wi
 
 This file is for people and agents who use the crate or work on it. The API docs (`cargo doc`) have the details.
 
-**Status:** under development, not published on crates.io, and the API still changes. Two chips are implemented, both with a
-Cortex-M4F: the **EFM32PG1B** (Pearl Gecko, up to 256 KB flash and 32 KB RAM) and the **EFM32GG11B** (Giant Gecko, up to
-2 MB flash and 512 KB RAM). The other families of Series 1 aren't supported yet, and other series are out of scope.
+**Status:** under development, not published on crates.io, and the API still changes. These families are implemented. The
+other ones of Series 1 aren't supported yet, and other series are out of scope.
+
+| Family | Core | Flash | RAM | Tests |
+|---|---|---|---|---|
+| **EFM32PG1B** (Pearl Gecko) | Cortex-M4F | up to 256 KB | 32 KB | on the SLSTK3401A kit |
+| **EFM32JG1B** (Jade Gecko) | Cortex-M3 | up to 256 KB | 32 KB | never on this chip, see below |
+| **EFM32GG11B** (Giant Gecko) | Cortex-M4F | up to 2 MB | 512 KB | on the SLSTK3701A kit |
+
+The EFM32JG1B is an EFM32PG1B without FPU. Its build passed the tests on an EFM32PG1B, which can also run the code of a
+Cortex-M3.
 
 There is no `examples/` directory on purpose: until the API settles, use this file and the tests in `testsuite/tests/`,
 which are always up to date, as examples.
@@ -36,9 +44,10 @@ The application has to choose the implementation of `critical-section`, as with 
 
 The first feature is the part number, as it's printed on the chip, in lower case and without the revision (`-C0`).
 
-Build for `thumbv7em-none-eabihf`. The binary crate has to pass the linker arguments itself: `-Tlink.x`, `--nmagic`, and
-`-Tdefmt.x` with the `defmt` feature, see `testsuite/build.rs`. The feature `memory-x` provides the `memory.x`. Leave it out
-if the application needs its own one, for example because of a bootloader.
+Build for `thumbv7em-none-eabihf`, or for `thumbv7m-none-eabi` if the core is a Cortex-M3. The binary crate has to pass the
+linker arguments itself: `-Tlink.x`, `--nmagic`, and `-Tdefmt.x` with the `defmt` feature, see `testsuite/build.rs`. The
+feature `memory-x` provides the `memory.x`. Leave it out if the application needs its own one, for example because of a
+bootloader.
 
 `defmt` only shows errors by default: set the `DEFMT_LOG=info` environment variable when building to see the other logs
 (for example under `[env]` in `.cargo/config.toml`).
@@ -112,7 +121,7 @@ async fn main(_spawner: embassy_executor::Spawner) {
 
 | Feature | Effect |
 |---|---|
-| Part number, such as `efm32pg1b200f256gm48` | Selects the peripherals and pins which the part has. **Required**: enable exactly one. There is one for every EFM32PG1B and EFM32GG11B, see `Cargo.toml` |
+| Part number, such as `efm32pg1b200f256gm48` | Selects the peripherals and pins which the part has. **Required**: enable exactly one. There is one for every part of these families, see `Cargo.toml` |
 | `memory-x` | Provides the `memory.x`, with the memory sizes of the part |
 | `efemb-timdrv-letim0-hz-32_768`, `efemb-timdrv-letim0-hz-1_000` | Embassy support, with LETIMER0 as the time driver |
 | `efemb-timdrv-rtcc-hz-32_768`, `efemb-timdrv-rtcc-hz-1_000` | Embassy support, with the RTCC as the time driver |
@@ -183,6 +192,7 @@ the peripherals which only the EFM32GG11B has, such as WTIMER, USB, ETH or QSPI.
 ```sh
 cargo clippy --features efm32pg1b200f256gm48,defmt
 cargo clippy --features efm32gg11b820f2048gl192,defmt
+cargo clippy --features efm32jg1b200f256gm48,defmt --target thumbv7m-none-eabi     # Cortex-M3
 cargo doc --features efm32pg1b200f256gm48,defmt,use_debug_pins_as_gpio,efemb-timdrv-letim0-hz-32_768 --open
 
 # On-device tests: these need a board with a debug probe, and reflash it
@@ -209,7 +219,10 @@ EFM32GG11B: only the part number, `defmt`, `log`, each time driver, and `use_deb
 or to the peripherals and pins in `src/chip/`, build all of the parts:
 
 ```sh
-for part in $(grep -oE '^efm32\w+b[0-9]\w+' Cargo.toml); do cargo check --features $part,memory-x || break; done
+for part in $(grep -oE '^efm32\w+b[0-9]\w+' Cargo.toml); do
+  case $part in efm32jg*) target=thumbv7m-none-eabi ;; *) target=thumbv7em-none-eabihf ;; esac
+  cargo check --target $target --features $part,memory-x || break
+done
 ```
 
 ### Changing the PAC
@@ -230,7 +243,8 @@ which needs it.
   digit after the family), and each pin which the package has (`PA0`). Writes the `memory.x`
 - `src/lib.rs`: `init()`, `Config`, `bind_interrupts!`, `Registers`, `SingleCycleRMW`
 - `src/chip/<family>.rs`: everything which differs between the families: peripherals, interrupts, pins, also those of the
-  drivers, DMA requests, PRS signals, clock limits. The drivers have no `cfg` for a chip
+  drivers, DMA requests, PRS signals, clock limits. The drivers have no `cfg` for a chip. The EFM32JG1B shares the file of
+  the EFM32PG1B
 - `src/<module>/mod.rs`: driver. `efemb.rs`: its Embassy parts
 - `testsuite/`: on-device tests (`embedded-test`), a separate workspace member
   - `tests/`: chip tests, one file per driver. `tests/board/`: board tests
