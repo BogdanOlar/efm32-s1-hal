@@ -198,7 +198,7 @@ class Current:
         # Start of each recent block, and all of their samples in mA
         self.starts, self.samples = [], array.array("f")
         self.block_size, self.rate = 0, 0
-        self.time, self.stamp, self.zero = 0, None, 0
+        self.time, self.stamp, self.zero, self.last_poll = 0, None, 0, 0
         self.delays = collections.deque(maxlen=500)
         self.is_available = probe.write_channel(self.CHANNEL, struct.pack("<IIHH", self.MAGIC, 0, self.START, 32) + bytes(20))
         if not self.is_available:
@@ -208,7 +208,7 @@ class Current:
         if not self.is_available:
             return
         data = self.probe.read_channel(self.CHANNEL)
-        received = host_time()
+        received = self.last_poll = host_time()
         while len(data) >= 12:
             magic, _, kind, length = struct.unpack_from("<IIHH", data)
             if magic != self.MAGIC or not 12 <= length <= len(data):
@@ -385,10 +385,16 @@ class Trace:
     PERIOD, FIRST_PERIOD = 500_000, 100_000
     # Time between two attempts to read while the CPU sleeps. The program waits for up to 50 ms
     RETRY, SLOW_RETRY = 5_000, 30_000
+    # Time in which a task usually finishes its work
+    WORK = 15_000
+    # `poll` is called again before this time is over
+    LOOP = 8_000
+    # The probe is powered during a sleep at least this often, to compare the times. It's done this long before the CPU wakes up
+    PULSE_PERIOD, PULSE = 5_000_000, 7_000
     # Shortest time between two halts of the CPU, as long as the trace wasn't found
     HALT_PERIOD = 1_000_000
-    # Number of events which are read at once
-    BLOCK = 128
+    # Number of events in one access, and about how many there should be in one read. These take 25 ms on the EFM32PG1B
+    BLOCK, AT_ONCE = 128, 160
     # Smallest drop of the current which counts, in mA
     DROP = 0.2
     # Time which the crystal needs to start again before the CPU wakes up from EM2 or EM3
@@ -430,14 +436,17 @@ class Trace:
         # and at the ones for which it's known
         self.lag, self.asleep_lag, self.lags = 250, 250, collections.deque([250], maxlen=15)
         # When the probe was powered while the CPU was in EM2 or EM3, and how far away the change of the current was
-        self.pulses, self.was_deep = collections.deque(maxlen=50), False
+        self.pulses, self.was_deep, self.last_pulse = collections.deque(maxlen=50), False, 0
         self.offsets = collections.deque(maxlen=15)
         # Correction of the time from the changes of the current, in us
         self.shift, self.is_aligned = 0, not self.current.is_available
         self.end = 0
+        # How far off the expected times were, relative to the time until then, and the best moment for the next read
+        self.errors, self.best_read = collections.deque(maxlen=15), 0
         # Moment and number of the last event at the end of the last read
         self.last_read = 0, 0
-        self.is_asleep = False
+        # How long to wait for the CPU to finish its work
+        self.is_asleep, self.patience = False, self.WORK
 
     def poll(self):
         if self.program.trace is None:
@@ -445,20 +454,30 @@ class Trace:
         if self.header is None or host_time() - self.last_poll > 1e6:
             # At the start, or this computer was asleep
             self.find()
-        elif host_time() >= self.next_read:
+        elif (remaining := self.next_read - host_time()) < self.LOOP:
+            # In time, since the program may already wait for it. The probe only keeps the newest samples of the current, so these
+            # come shortly before
+            if remaining > 3_000:
+                time.sleep((remaining - 3_000) / 1e6)
+                self.current.poll()
+            time.sleep(max(self.next_read - host_time(), 0) / 1e6)
             start = self.probe.power(True)
             try:
                 if not self.read_events():
                     late = start - self.expected
                     self.next_read = host_time() + (self.RETRY if late < 50_000 else self.SLOW_RETRY)
+                    if start < self.best_read:
+                        self.next_read = max(self.best_read, host_time() + 1_000)
                     if late > 1e6 and self.probe.read(self.program.trace, 1)[0] not in (0, self.MAGIC):
                         self.header, self.is_found, self.started = None, False, None
                         self.recording.add({"status": "Something else runs on the chip, such as its bootloader: reset it"})
             finally:
                 end = self.probe.power(False)
+            self.current.poll()
             self.powered.append((start, end))
             if self.was_deep:
                 self.pulses.append((start, end))
+                self.last_pulse = end
         self.last_poll = host_time()
         self.send()
 
@@ -502,8 +521,9 @@ class Trace:
 
     def read_events(self):
         """Returns whether the CPU was awake"""
-        # If the CPU just woke up, then it waits before it sleeps again
-        self.probe.write(self.program.trace + self.READ_AT, 1)
+        # If the CPU just woke up, then it waits before it sleeps again. At the expected time, it does that anyway
+        if not 0 < host_time() - self.expected < 10_000:
+            self.probe.write(self.program.trace + self.READ_AT, 1)
         # While the CPU sleeps, the tick is 0 on the EFM32GG11B, and the memory is 0 on the EFM32PG1B
         is_awake = self.probe.read(self.counter, 1)[0] != 0
         header = self.probe.read(self.program.trace, 11) if is_awake else [0] * 11
@@ -521,13 +541,15 @@ class Trace:
             # whether the CPU sleeps
             self.read = max(written - 1, 0)
         self.core_clock = core_clock
-        until = host_time() + 40_000
-        while self.read < written and host_time() < until:
+        until, finished = host_time() + 40_000, math.inf
+        # Also wait for a task which still runs, unless the CPU didn't sleep the last time either
+        while (self.read < written or not self.is_asleep) and host_time() < min(until, finished):
             start = self.read % self.capacity
             count = min(written - self.read, self.capacity - start, self.BLOCK)
-            words = self.probe.read(self.events + 8 * start, 2 * count)
-            magic, _, _, written = self.probe.read(self.program.trace, 4)
-            if magic != self.MAGIC or 0 in words[1::2] or words[0] == 0:
+            words = self.probe.read(self.events + 8 * start, 2 * count) if count else []
+            # The next alarm is only right once the CPU has nothing else to do
+            magic, _, _, written, _, _, _, _, alarm = self.probe.read(self.program.trace, 9)
+            if magic != self.MAGIC or 0 in words[1::2] or words[:1] == [0]:
                 # It fell asleep meanwhile
                 return False
             if written - self.read > self.capacity:
@@ -539,8 +561,15 @@ class Trace:
             for stamp, what in zip(words[::2], words[1::2]):
                 self.add(stamp, what >> 29, what & 0x1FFFFFFF)
             self.read += count
-            # The probe only keeps the newest samples
-            self.current.poll()
+            if self.read == written:
+                finished = min(finished, host_time() + self.patience)
+            if (self.read < written or not self.is_asleep) and host_time() - self.current.last_poll > 10_000:
+                # The probe only keeps the newest samples. After a short read, there is enough time for them later
+                self.current.poll()
+        never_sleeps, self.patience = self.patience == 0, self.WORK if self.is_asleep else 0
+        if self.read < written or not self.is_asleep:
+            # Not known
+            alarm = None
         before = host_time()
         cycles = self.probe.read(self.DWT, 2)[1]
         between = host_time()
@@ -554,25 +583,29 @@ class Trace:
             # It waited for this, so the cycle counter is still running, and the current isn't low yet
             self.waiting[-1]["reference"] = self.reference
         self.add_tick(now, tick * self.direction & 0xFFFF)
-        if not self.ticks or not self.is_asleep and now - self.expected < 50_000:
+        if not self.ticks or not self.is_asleep and not never_sleeps and now - self.expected < 50_000:
             # It's going to wait after it has finished its work, and only then the next alarm is known
             return False
         self.schedule(now, alarm)
         return True
 
     def schedule(self, now, alarm):
-        """Tell the program when to wait the next time"""
+        """Tell the program when to wait the next time. The alarm is the tick at which the CPU wakes up, if that's known"""
         period = self.PERIOD if self.is_aligned else self.FIRST_PERIOD
         moment, position = self.last_read
         if moment and self.read > position:
-            # The buffer should only be half full
-            period = min(period, max(20_000, (now - moment) * self.capacity / 2 / (self.read - position)))
+            # The buffer should only be half full, and a program which sleeps doesn't wait for more than 50 ms
+            events = min(self.capacity / 2, self.AT_ONCE if self.patience else math.inf)
+            period = min(period, max(20_000, (now - moment) * events / (self.read - position)))
         self.last_read = now, self.read
 
         tick = self.ticks[-1][1]
         due = tick + round(period / self.tick_length)
         # The time at which the CPU wakes up again is known. This saves a lot of attempts, unless it's soon
-        sleep = alarm - tick & 0xFFFFFFFF if alarm != 0xFFFFFFFF else 2**31
+        sleep = 0 if alarm is None else 2**31 if alarm == 0xFFFFFFFF else alarm - tick & 0xFFFFFFFF
+        if sleep > 2**31:
+            # It was a moment ago
+            sleep = 0
         if self.direction != 1:
             # The LETIMER, which counts down, also wakes up the CPU every 0x8000 ticks. With 1 kHz, that's too rare
             wake_up = 0x8000 - tick % 0x8000
@@ -585,8 +618,15 @@ class Trace:
         # 0 and 1 mean something else
         self.probe.write(self.program.trace + self.READ_AT, max(due & 0xFFFFFFFF, 2))
         self.expected = now + (due - tick) * self.tick_length
-        accuracy = 0.01 if self.ticks[-1][0] - self.ticks[0][0] > 2e6 else 0.15
-        self.next_read = self.expected - (self.expected - now) * accuracy
+        if not self.is_aligned or len(self.errors) < 5:
+            self.next_read, self.best_read = self.expected - (self.expected - now) * 0.15, 0
+            return
+        # Better a moment too late than too early: then the program waits, and that's shorter than another attempt. But it doesn't
+        # wait for more than 50 ms. The largest error doesn't count: this computer was probably busy
+        error = max(200, sorted(self.errors)[-2] * (self.expected - now))
+        self.next_read = self.best_read = self.expected + min(error, 5_000, 45_000 - error)
+        if self.current.is_available and self.patience and self.expected - self.last_pulse > self.PULSE_PERIOD:
+            self.next_read = self.expected - error - self.PULSE
 
     def add(self, cycles, kind, value):
         """Collect the events until the CPU falls asleep"""
@@ -618,6 +658,8 @@ class Trace:
             # The newest event was before this, or a moment later
             expected = self.newest_tick + 0x7000
         tick = round(expected) + ((low - round(expected) + 0x8000) & 0xFFFF) - 0x8000
+        if self.ticks and (length := now - self.ticks[-1][0]) > 100_000:
+            self.errors.append(abs(length - (tick - self.ticks[-1][1]) * self.tick_length) / length)
         self.ticks.append((now, tick))
 
         # Length of a tick in us. The RC oscillators can be several percent off

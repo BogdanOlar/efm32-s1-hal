@@ -60,7 +60,7 @@ These environment variables select the kit. They are the same as for the tests:
 |------------------|------------------------------------------------------------------------------------------------|
 | `PROBE_RS_CHIP`  | The part number of the chip, `EFM32PG1B200F256GM48` by default                                 |
 | `PROBE_RS_PROBE` | The debug probe, if there is more than one, as `probe-rs list` shows it: `1366:1015:000440...` |
-| `PROBE_RS_SPEED` | Speed of the debug probe in kHz, 2500 by default                                               |
+| `PROBE_RS_SPEED` | Speed of the debug probe in kHz, 2500 by default. More doesn't help: its USB side is slower    |
 
 Only one program can use a debug probe at a time: stop the script before `cargo run`, `cargo test` or `probe-rs`. To watch two kits
 at once, start the script twice, with another `PROBE_RS_PROBE` and `--port`.
@@ -123,9 +123,9 @@ The page keeps the last 30 minutes. After it's loaded again, it still has the la
 ## Accuracy
 
 - **Debug probe:** the chip can only be read while its debug hardware is powered, which costs about 3 mA and keeps it out of EM2 and
-  EM3. So the script only does that for 5 to 60 ms at once, usually twice per second or less. If it doesn't know when the CPU wakes
-  up next, it tries for about 3 ms, 30 times per second. That's the case if no task waits for a time, and the time driver is the RTCC
-  or runs at 1 kHz.
+  EM3. So the script comes right after a wake-up, and only for as long as it has to: about 6 to 10 ms once per second for the
+  blinky, and up to 50 ms several times per second for a busy program. If it doesn't know when the CPU wakes up next, it tries for
+  about 3 ms, 30 times per second. That's the case if no task waits for a time, and the time driver is the RTCC or runs at 1 kHz.
 - **Without probe:** while this button is on, that current isn't shown, and all the values are without it. The script finds in the
   samples when the current rose and dropped, and replaces them with the sleep current right before or after. So the line is flat
   there. The chip needs the current of an active CPU only until it would have fallen asleep.
