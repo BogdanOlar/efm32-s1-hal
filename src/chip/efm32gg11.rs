@@ -617,9 +617,9 @@ pub(crate) fn set_ram_wait_states(hf_clk: u32) {
     // With `RAMxPREFETCHEN` instead of `RAMxWSEN`, bursts would only wait once, but it doesn't work together with the
     // ECC (errata CORE_E204)
     crate::pac::MSC.ramctrl().modify(|w| {
-        w.set_ramwsen(wait);
-        w.set_ram1wsen(wait);
-        w.set_ram2wsen(wait);
+        w.set_ram_wsen(0, wait);
+        w.set_ram_wsen(1, wait);
+        w.set_ram_wsen(2, wait);
     });
 }
 
@@ -628,13 +628,11 @@ pub(crate) fn set_ram_wait_states(hf_clk: u32) {
 /// Some peripherals have a clock with its own divider: TIMER0 and USART2 (`HFPERBCLK`), and the ones which are also
 /// analog, such as the ACMPs (`HFPERCCLK`). All of them get the same frequency.
 pub(crate) fn set_hf_per_prescaler(cmu: crate::pac::cmu::Cmu, prescaler: u16) {
-    use crate::pac::cmu::vals::{HfperprescPresc, HfperprescbPresc, HfperpresccPresc};
-    cmu.hfperpresc()
-        .write(|w| w.set_presc(HfperprescPresc::from_bits(prescaler)));
-    cmu.hfperprescb()
-        .write(|w| w.set_presc(HfperprescbPresc::from_bits(prescaler)));
-    cmu.hfperprescc()
-        .write(|w| w.set_presc(HfperpresccPresc::from_bits(prescaler)));
+    use crate::pac::cmu::vals::HfperprescPresc;
+    let prescaler = HfperprescPresc::from_bits(prescaler);
+    cmu.hfperpresc().write(|w| w.set_presc(prescaler));
+    cmu.hfperprescb().write(|w| w.set_presc(prescaler));
+    cmu.hfperprescc().write(|w| w.set_presc(prescaler));
 }
 
 /// Divider of the bus clock

@@ -126,10 +126,10 @@ impl<'d, T: Instance> LeTimer<'d, T> {
             w.set_debugrun(config.debug_run);
         });
         p.cnt().write(|w| w.set_cnt(config.count));
-        p.comp0().write(|w| w.set_comp0(config.comp0));
-        p.comp1().write(|w| w.set_comp1(config.comp1));
-        p.rep0().write(|w| w.set_rep0(config.rep0));
-        p.rep1().write(|w| w.set_rep1(config.rep1));
+        p.comp(0).write(|w| w.set_comp(config.comp0));
+        p.comp(1).write(|w| w.set_comp(config.comp1));
+        p.rep(0).write(|w| w.set_rep(config.rep0));
+        p.rep(1).write(|w| w.set_rep(config.rep1));
 
         self.enable_interrupts(config.interrupts);
         T::Interrupt::unpend();
@@ -183,38 +183,28 @@ impl<'d, T: Instance> LeTimer<'d, T> {
 
     /// Get compare value (`COMPn`) of the given channel
     pub fn compare(&self, channel: ChannelId) -> u16 {
-        let p = self.peri.regs();
-        match channel {
-            ChannelId::Ch0 => p.comp0().read().comp0(),
-            ChannelId::Ch1 => p.comp1().read().comp1(),
-        }
+        self.peri.regs().comp(channel as usize).read().comp()
     }
 
     /// Set compare value (`COMPn`) of the given channel
     pub fn set_compare(&mut self, channel: ChannelId, value: u16) {
-        let p = self.peri.regs();
-        match channel {
-            ChannelId::Ch0 => p.comp0().write(|w| w.set_comp0(value)),
-            ChannelId::Ch1 => p.comp1().write(|w| w.set_comp1(value)),
-        }
+        self.peri
+            .regs()
+            .comp(channel as usize)
+            .write(|w| w.set_comp(value));
     }
 
     /// Get repeat counter value (`REPn`) of the given channel
     pub fn repeat(&self, channel: ChannelId) -> u8 {
-        let p = self.peri.regs();
-        match channel {
-            ChannelId::Ch0 => p.rep0().read().rep0(),
-            ChannelId::Ch1 => p.rep1().read().rep1(),
-        }
+        self.peri.regs().rep(channel as usize).read().rep()
     }
 
     /// Set repeat counter value (`REPn`) of the given channel
     pub fn set_repeat(&mut self, channel: ChannelId, value: u8) {
-        let p = self.peri.regs();
-        match channel {
-            ChannelId::Ch0 => p.rep0().write(|w| w.set_rep0(value)),
-            ChannelId::Ch1 => p.rep1().write(|w| w.set_rep1(value)),
-        }
+        self.peri
+            .regs()
+            .rep(channel as usize)
+            .write(|w| w.set_rep(value));
     }
 
     /// Wait for timer flag by polling the peripheral interrupt flag

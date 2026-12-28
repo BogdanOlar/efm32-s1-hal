@@ -62,8 +62,8 @@ impl<'d, T: Instance> SpiBlocking<'d, T> {
     /// Send two bytes, without a pause in between. The TX buffer must have space for them.
     fn send_double(&mut self, b0: u8, b1: u8) {
         self.low_level.peri.regs().txdouble().write(|w| {
-            w.set_txdata0(b0);
-            w.set_txdata1(b1)
+            w.set_txdata(0, b0);
+            w.set_txdata(1, b1)
         });
         self.in_flight += 2;
     }
@@ -87,7 +87,7 @@ impl<'d, T: Instance> SpiBlocking<'d, T> {
         self.in_flight -= 2;
         // A read takes both bytes out of the buffer
         let received = usart_p.rxdouble().read();
-        Ok([received.rxdata0(), received.rxdata1()])
+        Ok([received.rxdata(0), received.rxdata(1)])
     }
 
     /// Wait until there is space for two bytes, by discarding received bytes

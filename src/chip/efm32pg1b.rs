@@ -194,7 +194,7 @@ embassy_hal_internal::peripherals_struct!(
 // ==== Interrupts ====
 
 embassy_hal_internal::interrupt_mod!(
-    ACMP0, ADC0, CMU, CRYOTIMER, CRYPTO, EMU, FPUEH, GPIO_EVEN, GPIO_ODD, I2C0, IDAC0, LDMA,
+    ACMP0, ADC0, CMU, CRYOTIMER, CRYPTO0, EMU, FPUEH, GPIO_EVEN, GPIO_ODD, I2C0, IDAC0, LDMA,
     LETIMER0, LEUART0, MSC, PCNT0, RTCC, TIMER0, TIMER1, USART0_RX, USART0_TX, USART1_RX,
     USART1_TX, WDOG0,
 );

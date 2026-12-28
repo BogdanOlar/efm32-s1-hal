@@ -207,7 +207,7 @@ impl<'d, T: Instance> Acmp<'d, T> {
 
     /// Set Hysteresis 0
     pub fn set_hysteresis_0(&mut self, hysteresis: Hysteresis) {
-        self.peri.regs().hysteresis0().write(|w| {
+        self.peri.regs().hysteresis(0).write(|w| {
             w.set_divvb(hysteresis.div_vb.as_inner());
             w.set_divva(hysteresis.div_va.as_inner());
             w.set_hyst(HysteresisHyst::from_bits(hysteresis.hyst as u8));
@@ -216,7 +216,7 @@ impl<'d, T: Instance> Acmp<'d, T> {
 
     /// Set Hysteresis 1
     pub fn set_hysteresis_1(&mut self, hysteresis: Hysteresis) {
-        self.peri.regs().hysteresis1().write(|w| {
+        self.peri.regs().hysteresis(1).write(|w| {
             w.set_divvb(hysteresis.div_vb.as_inner());
             w.set_divva(hysteresis.div_va.as_inner());
             w.set_hyst(HysteresisHyst::from_bits(hysteresis.hyst as u8));

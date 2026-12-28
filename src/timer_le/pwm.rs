@@ -17,7 +17,7 @@ use crate::{
     cmu::Clocks,
     gpio::{Drive, Flex},
     interrupt::typelevel::Interrupt as _,
-    pac::letimer::vals::{Out0loc, Out1loc, Ufoa0, Ufoa1},
+    pac::letimer::vals::{OutLoc, Ufoa},
     timer::{div_round, scale_duty},
 };
 use core::convert::Infallible;
@@ -57,8 +57,8 @@ impl<'d, T: Instance> Pwm<'d, T> {
         let p = timer.peri.regs();
         // The outputs only work if the repeat counters aren't 0 (RM 19.3.4). They don't change in the free-running
         // mode.
-        p.rep0().write(|w| w.set_rep0(1));
-        p.rep1().write(|w| w.set_rep1(1));
+        p.rep(0).write(|w| w.set_rep(1));
+        p.rep(1).write(|w| w.set_rep(1));
 
         let mut pwm = Self {
             timer,
@@ -92,8 +92,8 @@ impl<'d, T: Instance> Pwm<'d, T> {
     pub fn with_out0(mut self, pin: Peri<'d, impl OutPin<T, 0>>) -> Self {
         let p = self.timer.peri.regs();
         p.routeloc0()
-            .modify(|w| w.set_out0loc(Out0loc::from_bits(pin.loc())));
-        p.routepen().modify(|w| w.set_out0pen(true));
+            .modify(|w| w.set_out_loc(0, OutLoc::from_bits(pin.loc())));
+        p.routepen().modify(|w| w.set_out_pen(0, true));
         let pin = self.out0.insert(Flex::new(pin));
         pin.set_as_output(Drive::Primary);
         self
@@ -106,8 +106,8 @@ impl<'d, T: Instance> Pwm<'d, T> {
     pub fn with_out1(mut self, pin: Peri<'d, impl OutPin<T, 1>>) -> Self {
         let p = self.timer.peri.regs();
         p.routeloc0()
-            .modify(|w| w.set_out1loc(Out1loc::from_bits(pin.loc())));
-        p.routepen().modify(|w| w.set_out1pen(true));
+            .modify(|w| w.set_out_loc(1, OutLoc::from_bits(pin.loc())));
+        p.routepen().modify(|w| w.set_out_pen(1, true));
         let pin = self.out1.insert(Flex::new(pin));
         pin.set_as_output(Drive::Primary);
         self
@@ -154,14 +154,14 @@ impl<'d, T: Instance> Pwm<'d, T> {
         let full = self.duty >= self.period.get();
 
         let p = self.timer.peri.regs();
-        p.comp0().write(|w| w.set_comp0(self.period.get() - 1));
-        p.comp1().write(|w| w.set_comp1(self.duty));
+        p.comp(0).write(|w| w.set_comp(self.period.get() - 1));
+        p.comp(1).write(|w| w.set_comp(self.duty));
         p.ctrl().write(|w| {
             w.set_comp0top(true);
-            w.set_opol0(full);
-            w.set_opol1(full);
-            w.set_ufoa0(Ufoa0::Pwm);
-            w.set_ufoa1(Ufoa1::Pwm);
+            w.set_opol(0, full);
+            w.set_opol(1, full);
+            w.set_ufoa(0, Ufoa::Pwm);
+            w.set_ufoa(1, Ufoa::Pwm);
         });
     }
 }
