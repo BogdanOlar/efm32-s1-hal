@@ -16,6 +16,7 @@ use defmt::{info, unwrap};
 use defmt_rtt as _;
 use efm32_s1_hal::{
     bind_interrupts,
+    emu::{Capacitor, Supply},
     gpio::{
         Drive, Level, Output, Pull,
         exti::{self, ExtiInput},
@@ -33,6 +34,12 @@ bind_interrupts!(struct Irqs {
     GPIO_ODD => exti::InterruptHandler;
 });
 
+/// Both kits have the circuit for the DC-DC converter, but not the same capacitor
+#[cfg(feature = "slstk3401a")]
+const CAPACITOR: Capacitor = Capacitor::Uf1;
+#[cfg(feature = "slstk3701a")]
+const CAPACITOR: Capacitor = Capacitor::Uf4_7;
+
 /// The events for `tools/live/live.py`
 static TRACE: profile::TraceBuffer<512> = profile::TraceBuffer::new();
 
@@ -43,6 +50,7 @@ static IS_LED1_ON: Signal<ThreadModeRawMutex, bool> = Signal::new();
 async fn main(spawner: Spawner) {
     let p = efm32_s1_hal::init(efm32_s1_hal::Config {
         deep_sleep: true,
+        supply: Supply::DcDcLowNoise(CAPACITOR),
         ..Default::default()
     });
     profile::start_trace(&TRACE);

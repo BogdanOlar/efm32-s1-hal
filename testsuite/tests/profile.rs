@@ -144,6 +144,7 @@ mod tests {
     fn init() -> Peripherals {
         efm32_s1_hal::init(efm32_s1_hal::Config {
             clocks: testsuite::clock_config(),
+            supply: testsuite::SUPPLY,
             ..Default::default()
         })
     }

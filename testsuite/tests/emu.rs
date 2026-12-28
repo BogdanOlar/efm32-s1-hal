@@ -70,6 +70,7 @@ mod tests {
                 ..testsuite::clock_config()
             },
             deep_sleep,
+            supply: testsuite::SUPPLY,
         });
         // SAFETY: `p` keeps its other peripherals
         let rtcc = unsafe { p.Rtcc.clone_unchecked() };

@@ -5,7 +5,9 @@
 use crate::{
     acmp,
     cmu::{ClkOut0Pin, ClkOut1Pin},
+    emu::supply,
     i2c::{self, SclPin, SdaPin},
+    pac::emu::vals::{Dcdcmode, Pwrcfg},
     timer::{self, ChannelPin},
     timer_le::{self, OutPin},
     usart::{
@@ -232,6 +234,26 @@ pub(crate) fn init_emu() {
     modify(emu(BIASTESTCTRL), 0x8, 0);
     // SAFETY: see above
     unsafe { emu(TESTLOCK).write_volatile(0) };
+}
+
+// ==== Supply voltage ====
+
+/// Unlock the registers of the supply, until the next power-on (RM 9.5.14)
+pub(crate) fn unlock_supply() {
+    crate::pac::EMU
+        .pwrcfg()
+        .write(|w| w.set_pwrcfg(Pwrcfg::Dcdctodvdd));
+}
+
+/// The digital part of the chip always gets its supply from `DVDD`
+pub(crate) fn supply_from_dvdd(_immediately: bool) {}
+
+/// Go back to the state after a power-on, where a switch connects `DVDD` with the main supply (RM 9.3.4.1)
+///
+/// If the registers are still locked, the chip is already in this state, and the writes have no effect.
+pub(crate) fn reset_supply() {
+    supply::limit_bypass_current(true);
+    supply::set_mode(Dcdcmode::Bypass);
 }
 
 // ==== Peripheral instances ====

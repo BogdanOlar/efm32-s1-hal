@@ -5,7 +5,9 @@
 use crate::{
     acmp,
     cmu::{ClkOut0Pin, ClkOut1Pin},
+    emu::supply,
     i2c::{self, SclPin, SdaPin},
+    pac::emu::vals::{Dcdcmode, Pwrcfg},
     timer::{self, ChannelPin},
     timer_le::{self, OutPin},
     usart::{
@@ -264,6 +266,29 @@ pub(crate) fn hf_bus_divider(_cmu: crate::pac::cmu::Cmu) -> u32 {
 
 /// EM2 and EM3 need no workaround, as long as the HAL doesn't scale the voltage (errata EMU_E220)
 pub(crate) fn init_emu() {}
+
+// ==== Supply voltage ====
+
+/// Unlock the registers of the supply, until the next power-on (RM 9.5.14)
+pub(crate) fn unlock_supply() {
+    crate::pac::EMU
+        .pwrcfg()
+        .write(|w| w.set_pwrcfg(Pwrcfg::Dcdctodvdd));
+}
+
+/// Supply the digital part of the chip from `DVDD` instead of `AVDD`, which can only supply 20 mA (RM 9.3.7)
+pub(crate) fn supply_from_dvdd(_immediately: bool) {
+    crate::pac::EMU.pwrctrl().write(|w| w.set_regpwrsel(true));
+}
+
+/// Go back to the state after a power-on, where the digital part of the chip gets its supply from `AVDD` (RM 9.3.4.1)
+///
+/// If the registers are still locked, the chip is already in this state, and the writes have no effect.
+pub(crate) fn reset_supply() {
+    crate::pac::EMU.pwrctrl().write(|w| w.set_regpwrsel(false));
+    supply::set_mode(Dcdcmode::Off);
+    supply::limit_bypass_current(false);
+}
 
 // ==== Peripheral instances ====
 

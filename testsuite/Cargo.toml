@@ -137,6 +137,12 @@ harness = false
 required-features = ["_board"]
 
 [[test]]
+name = "board_supply"
+path = "tests/board/supply.rs"
+harness = false
+required-features = ["_board"]
+
+[[test]]
 name = "board_time_driver"
 path = "tests/board/time_driver.rs"
 harness = false

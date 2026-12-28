@@ -215,6 +215,8 @@ pub struct Config {
     pub clocks: cmu::ClockConfig,
     /// Sleep in EM2 or EM3 instead of EM1 whenever nothing needs the high frequency clocks, see [`emu`]. Off by default
     pub deep_sleep: bool,
+    /// How the board supplies the digital part of the chip, for example with the DC-DC converter
+    pub supply: emu::Supply,
 }
 
 /// Initialize the HAL with the given configuration, and return the (HAL) peripheral singletons.
@@ -248,6 +250,7 @@ pub fn init(config: Config) -> Peripherals {
 
     gpio::init();
     chip::init_emu();
+    emu::supply::init(config.supply);
 
     #[cfg_attr(not(feature = "_timdrv"), allow(unused_mut))]
     let mut clocks = config.clocks;

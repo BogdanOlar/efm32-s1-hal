@@ -1,4 +1,4 @@
-//! Energy Management Unit: how deeply the chip sleeps
+//! Energy Management Unit: how deeply the chip sleeps, and its supply voltage
 //!
 //! The CPU sleeps while it waits for an interrupt, for example each time when the Embassy executor has nothing to do. The rest of
 //! the chip is in one of these energy modes meanwhile:
@@ -6,7 +6,7 @@
 //! | Mode | What still runs                                    | Current of our kits   | Used if                                 |
 //! |------|----------------------------------------------------|-----------------------|-----------------------------------------|
 //! | EM1  | Everything except the CPU                          | about 1 mA            | [`Config::deep_sleep`] is off (default) |
-//! | EM2  | The low frequency oscillators, and what uses them  | about 10 µA           | it's on, and nothing needs more         |
+//! | EM2  | The low frequency oscillators, and what uses them  | 3 to 11 µA            | it's on, and nothing needs more         |
 //! | EM3  | The ULFRCO (1 kHz), and what uses it               | a little less         | also the LFXO and the LFRCO are off     |
 //!
 //! ```rust,ignore
@@ -44,6 +44,12 @@
 //! With the HFRCO, the CPU continues within about 10 µs. With a crystal (HFXO), it has to wait until the crystal is stable, which
 //! takes about 0.5 ms and needs more current than the HFRCO. A program which mostly sleeps needs less with the HFRCO.
 //!
+//! ## Supply voltage
+//!
+//! How much current the chip needs also depends on [`Config::supply`], which has to fit the board. The default works with every
+//! board, but only for up to 20 mA. With the DC-DC converter, our kits need 15 to 35 % less while the CPU is active, and the
+//! EFM32PG1B 3 instead of 10 µA in EM2. [`Supply`] describes all the settings.
+//!
 //! ## Debugging
 //!
 //! - While a debug probe is connected, the high frequency clocks keep running in EM2 and EM3 (RM 5.3.2). The program does the same,
@@ -59,10 +65,16 @@
 //! ## High temperatures
 //!
 //! The EFM32PG1B and EFM32JG1B need other settings above 65 °C, and again above 80 °C (errata EMU_E201, EMU_E210 and EMU_E215).
-//! Otherwise they can reset when they enter or leave EM2 or EM3, and their analog peripherals are less accurate. The HAL only applies
-//! the settings for up to 65 °C.
+//! Otherwise they can reset when they enter or leave EM2 or EM3, and their analog peripherals and the voltage of their DC-DC converter
+//! are less accurate. The HAL only applies the settings for up to 65 °C.
 //!
 //! [`Config::deep_sleep`]: crate::Config::deep_sleep
+//! [`Config::supply`]: crate::Config::supply
+
+pub(crate) mod supply;
+#[cfg(dcdc)]
+pub use supply::Capacitor;
+pub use supply::Supply;
 
 use core::cell::Cell;
 use cortex_m::{asm::dsb, peripheral::SCB};

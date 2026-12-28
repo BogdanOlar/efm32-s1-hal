@@ -155,10 +155,14 @@ be bound. Features which start with `_` are private.
 - **Clocks:** set them in `Config::clocks`, or later with the `Cmu` builder. `Cmu::new(p.Cmu).freeze()` returns `Clocks`,
   with the current frequencies. The low frequency clocks are off by default: configure `lfa` before using the drivers
   of `timer_le`, and `lfe` before using `RtTimer`. The embassy time driver configures its own.
-- **Sleep modes:** the CPU sleeps in EM1 while it waits. With `Config::deep_sleep`, it's EM2 instead (about 10 µA on the kits)
+- **Sleep modes:** the CPU sleeps in EM1 while it waits. With `Config::deep_sleep`, it's EM2 instead (3 to 11 µA on the kits)
   whenever nothing needs the high frequency clocks, or EM3 if the LFXO and the LFRCO are off too. The drivers take care of that:
   a running `Timer` or `Pwm`, and a transfer (SPI, I2C, DMA), keep the chip in EM1. Hold an `emu::WakeGuard` for anything
   else. The docs of `emu` have the details.
+- **Supply voltage:** set `Config::supply` to what the board has. The default, `Supply::Unconfigured`, works with every board, but
+  the chip then needs more current than necessary, and only up to 20 mA are allowed. For the kits, use `Supply::DcDcLowNoise`,
+  with `Capacitor::Uf1` for the SLSTK3401A and `Capacitor::Uf4_7` for the SLSTK3701A. A setting which doesn't fit the board can
+  lock the debugger out.
 - **PAC access:** `efm32_s1_hal::pac` is the register access crate, for what the HAL doesn't cover.
 
 ### Profiling
@@ -194,11 +198,11 @@ be bound. Features which start with `_` are private.
 | `prs`                         | `Prs::new(p.Prs).split()`                                                                |                          |
 | `crc`                         | `Driver::new(p.Gpcrc).into_algo_16(&algo)` or `.into_algo_32(&algo)`                     |                          |
 | `cmu`                         | `Cmu::new(p.Cmu)`                                                                        |                          |
-| `emu`                         | `Config::deep_sleep`, and `WakeGuard::new()` to stay in EM1                              |                          |
+| `emu`                         | `Config::deep_sleep`, `WakeGuard::new()` to stay in EM1, and `Config::supply`            |                          |
 
 There are no drivers yet for UART, LEUART, ADC, IDAC, PCNT, WDOG, CRYOTIMER and CRYPTO, nor for the peripherals which the
-EFM32PG1B doesn't have, such as WTIMER, USB, ETH or QSPI. Their singletons exist, but do nothing. The EM4 sleep mode and the DC-DC
-converter aren't supported yet either.
+EFM32PG1B doesn't have, such as WTIMER, USB, ETH or QSPI. Their singletons exist, but do nothing. The EM4 sleep mode isn't
+supported yet either.
 
 ### Pitfalls
 
@@ -218,6 +222,10 @@ converter aren't supported yet either.
 - Deep sleep on the EFM32PG1B and EFM32JG1B: `defmt` logs get lost, since the debug probe can't read the RAM in EM2. Use
   `deep_sleep: !cortex_m::peripheral::DCB::is_debugger_attached()` to see them.
 - Deep sleep on the EFM32PG1B and EFM32JG1B: the HAL only has the workaround of the errata EMU_E210 for up to 65 °C.
+- DC-DC converter: only for boards with its coil (4.7 µH) and its capacitor (1 or 4.7 µF), and not for revision B of the EFM32PG1B
+  and EFM32JG1B (errata DCDC_E201). `doc/an0948-power-configurations-and-dcdc.pdf` describes the circuit. The parts of the device
+  lines 1, 3 and 4 don't have a converter, and then these settings are missing from `Supply`.
+- `Supply::External` on a board which has the converter's circuit leaves the chip without a supply. This includes both kits.
 - Deep sleep with a crystal (HFXO): each wake-up takes about 0.5 ms longer, and needs more current. The HFRCO is better for
   a program which mostly sleeps.
 - Deep sleep: PRS signals only reach their consumers in EM1. A one-shot `Timer` without its overflow interrupt, and `SpiBus::write`
@@ -286,12 +294,13 @@ which needs it.
 ### Layout
 
 - `build.rs`: takes the part number apart, and sets a `cfg` for the family (`efm32pg1b`), the device line (`line = "2"`, the
-  digit after the family), and each pin which the package has (`PA0`). Writes the `memory.x`
+  digit after the family), its DC-DC converter (`dcdc`, `dcdc_low_power`), and each pin which the package has (`PA0`). Writes the
+  `memory.x`
 - `src/lib.rs`: `init()`, `Config`, `bind_interrupts!`, `Registers`, `SingleCycleRMW`
 - `src/chip/<family>.rs`: everything which differs between the families: peripherals, interrupts, pins, also those of the
   drivers, DMA requests, PRS signals, clock limits. The drivers have no `cfg` for a chip. The EFM32JG1B shares the file of
   the EFM32PG1B, and the EFM32JG12B the one of the EFM32PG12B
-- `src/emu.rs`: chooses between EM1 and EM2 or EM3
+- `src/emu/`: chooses between EM1 and EM2 or EM3. `supply.rs`: configures the DC-DC converter
 - `src/<module>/mod.rs`: driver. `efemb.rs`: its Embassy parts
 - `src/profile/`: profiler. `trace.rs`: the events for `tools/live/live.py`, which also has to change if their format does
 - `examples/`: programs for the kits, a separate workspace member. A feature selects the kit
@@ -299,7 +308,7 @@ which needs it.
   - `tests/`: chip tests, one file per driver. `tests/board/`: board tests
   - `src/chip/`, `src/board/`: what differs between the chips and between the boards. The rest of `src/`: shared checks
 - `tools/`: scripts for the computer. `live/` has its own `README.md`
-- `doc/`: datasheet, reference manual (RM) and errata. `*.svd`: register descriptions for debuggers
+- `doc/`: datasheet, reference manual (RM) and errata, and application notes (AN). `*.svd`: register descriptions for debuggers
 
 ### Conventions
 
@@ -347,7 +356,8 @@ which needs it.
 - Tests must run **unattended**: no buttons, no jumpers, no expected output for somebody to read. Use loopback modes,
   pull resistors (see `PinId::pull` in `gpio.rs`) or a second clock (see `board/clocks.rs`) as the stimulus or the
   reference.
-- `testsuite::init()` enables deep sleep, so that an async transfer never ends if its driver doesn't keep the chip in EM1.
+- `testsuite::init()` enables deep sleep, so that an async transfer never ends if its driver doesn't keep the chip in EM1. If
+  the board is known, it also starts the DC-DC converter. A test with its own `Config` should do the same: `testsuite::SUPPLY`.
 - Loop over a few values which reach the different paths of the driver, rather than listing many cases. The checks in
   `src/spi.rs` run on every SPI driver.
 - The device for the I2C chip tests is a program, `testsuite/src/i2c.rs`, on the same pins as the driver. It logs everything

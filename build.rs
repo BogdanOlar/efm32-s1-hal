@@ -1,6 +1,7 @@
 //! Takes the part number apart, which is the feature of the selected part, and:
 //!   - sets `cfg(efm32pg1b)`, etc. for its family
 //!   - sets `cfg(line = "8")` for its device line, the digit after the family, which some peripherals depend on
+//!   - sets `cfg(dcdc)` if it has a DC-DC converter, and `cfg(dcdc_low_power)` if this has a low power mode for EM0 and EM1
 //!   - sets `cfg(PA0)`, etc. for the pins of its package
 //!   - writes its `memory.x`, with the feature `memory-x`
 
@@ -70,6 +71,8 @@ fn main() {
         println!("cargo::rustc-check-cfg=cfg({cfg})");
     }
     println!("cargo::rustc-check-cfg=cfg(line, values(any()))");
+    println!("cargo::rustc-check-cfg=cfg(dcdc)");
+    println!("cargo::rustc-check-cfg=cfg(dcdc_low_power)");
 
     let parts: Vec<_> = env::vars_os()
         .filter_map(|(name, _)| {
@@ -116,6 +119,13 @@ fn main() {
 
     println!("cargo::rustc-cfg={family}");
     println!("cargo::rustc-cfg=line=\"{line}\"");
+    // From the ordering tables in the datasheets
+    if matches!(line, "2" | "5" | "8") {
+        println!("cargo::rustc-cfg=dcdc");
+        if !matches!(family, "efm32pg1b" | "efm32jg1b") {
+            println!("cargo::rustc-cfg=dcdc_low_power");
+        }
+    }
     for pin in pins(pinout) {
         println!("cargo::rustc-cfg={pin}");
     }

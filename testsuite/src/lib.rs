@@ -8,7 +8,7 @@
 #![no_std]
 
 use defmt_rtt as _;
-use efm32_s1_hal::{cmu::ClockConfig, Peripherals};
+use efm32_s1_hal::{cmu::ClockConfig, emu::Supply, Peripherals};
 
 #[cfg(feature = "efemb")]
 pub mod block;
@@ -33,13 +33,14 @@ pub mod board;
 #[cfg(feature = "efemb")]
 defmt::timestamp!("{=u64:us}", { embassy_time::Instant::now().as_micros() });
 
-/// Initialize the HAL with [`clock_config`], and with deep sleep
+/// Initialize the HAL with [`clock_config`] and [`SUPPLY`], and with deep sleep
 ///
 /// An async driver which doesn't keep the chip in EM1 when it needs to never gets to the end of its transfer.
 pub fn init() -> Peripherals {
     efm32_s1_hal::init(efm32_s1_hal::Config {
         clocks: clock_config(),
         deep_sleep: true,
+        supply: SUPPLY,
     })
 }
 
@@ -53,6 +54,12 @@ pub fn clock_config() -> ClockConfig {
     #[cfg(not(feature = "_board"))]
     return ClockConfig::default();
 }
+
+/// Supply voltage of the tests: the DC-DC converter of the board, or the setting which works with every board if it isn't known
+#[cfg(feature = "_board")]
+pub const SUPPLY: Supply = board::SUPPLY;
+#[cfg(not(feature = "_board"))]
+pub const SUPPLY: Supply = Supply::Unconfigured;
 
 /// Highest frequency of the core clock with [`clock_config`], for delays which may be longer
 pub const CORE_CLOCK_MAX: u32 = 50_000_000;

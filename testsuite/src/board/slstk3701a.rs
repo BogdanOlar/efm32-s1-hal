@@ -1,6 +1,10 @@
 //! Silicon Labs SLSTK3701A, the EFM32GG11 starter kit
 
-use efm32_s1_hal::{pac::msc::vals::Mode, peripherals};
+use efm32_s1_hal::{
+    emu::{Capacitor, Supply},
+    pac::msc::vals::Mode,
+    peripherals,
+};
 
 #[path = "si7021.rs"]
 pub mod si7021;
@@ -11,6 +15,10 @@ pub const HFXO: u32 = 50_000_000;
 pub const HFXO_WAIT_STATES: Mode = Mode::Ws2;
 /// Frequency of the low frequency crystal
 pub const LFXO: u32 = 32_768;
+/// The board has the circuit for the DC-DC converter. Never use `Supply::External`, which would leave `DVDD` without a supply.
+pub const SUPPLY: Supply = Supply::DcDcLowNoise(CAPACITOR);
+/// Capacitor of the converter (measured: 3.2 µF at this voltage)
+pub const CAPACITOR: Capacitor = Capacitor::Uf4_7;
 
 /// The I2C bus of the Si7021 sensor: `sensor!(p, SCL)` is `p.PI5`
 #[rustfmt::skip]

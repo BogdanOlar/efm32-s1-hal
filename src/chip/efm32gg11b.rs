@@ -3,7 +3,9 @@
 use crate::{
     acmp,
     cmu::{ClkOut0Pin, ClkOut1Pin},
+    emu::supply,
     i2c::{self, SclPin, SdaPin},
+    pac::emu::vals::Dcdcmode,
     timer::{self, ChannelPin},
     timer_le::{self, OutPin},
     usart::{
@@ -402,6 +404,29 @@ pub(crate) fn hf_bus_divider(cmu: crate::pac::cmu::Cmu) -> u32 {
 
 /// EM2 and EM3 need no workaround, as long as the HAL doesn't scale the voltage (errata EMU_E220)
 pub(crate) fn init_emu() {}
+
+// ==== Supply voltage ====
+
+/// The registers of the supply are never locked
+pub(crate) fn unlock_supply() {}
+
+/// Supply the digital part of the chip from `DVDD` instead of `AVDD`, which can only supply 20 mA (RM 9.3.7)
+///
+/// The hardware waits until the DC-DC converter supplies `DVDD`, unless it has to happen immediately.
+pub(crate) fn supply_from_dvdd(immediately: bool) {
+    let register = crate::pac::EMU.pwrctrl();
+    register.modify(|w| w.set_immediatepwrswitch(immediately));
+    register.modify(|w| w.set_regpwrsel(true));
+}
+
+/// Go back to the state after a power-on, where the digital part of the chip gets its supply from `AVDD` (RM 9.3.4.1)
+pub(crate) fn reset_supply() {
+    let register = crate::pac::EMU.pwrctrl();
+    register.modify(|w| w.set_immediatepwrswitch(true));
+    register.modify(|w| w.set_regpwrsel(false));
+    supply::set_mode(Dcdcmode::Off);
+    supply::limit_bypass_current(false);
+}
 
 // ==== Peripheral instances ====
 
