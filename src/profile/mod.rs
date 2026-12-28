@@ -14,26 +14,38 @@
 //! This implements the trace hooks of `embassy-executor`, so nothing else in the program can use them. It works with all
 //! the executors of the program together, also if one of them interrupts another one.
 //!
+//! With [`start_trace`], `tools/live.py` can also show in real time what the tasks and the interrupts do, together with the
+//! current consumption of the chip.
+//!
 //! [`Task::id`] is the address of the task, which `nm -C` finds in the program. It's also what `SpawnToken::id()` returns.
 //!
 //! ## Accuracy
 //!
 //! The active time is measured with the cycle counter of the core (`DWT`), and the time asleep with the embassy time
-//! driver, which rounds each sleep to its ticks. The measurement itself takes about 800 cycles for each poll of a task, which
-//! are 20 µs at 40 MHz.
+//! driver, which rounds each sleep to its ticks. The measurement itself takes about 1000 cycles for each poll of a task, which
+//! are 25 µs at 40 MHz, and about 350 cycles for each interrupt.
 //!
-//! - Interrupt handlers count as part of the task which they interrupt. If they wake up the CPU, they count as sleep.
+//! - Interrupt handlers count as part of the task which they interrupt, or only as part of [`Stats::active`] if there is none.
+//! - Interrupts are only known if their handlers are bound with [`bind_interrupts!`](crate::bind_interrupts). The others count as
+//!   sleep if they wake up the CPU. Define an interrupt with `#[interrupt]` of [`pac`](crate::pac) instead if it has to react
+//!   faster than the measurement allows, which takes 5 to 10 µs at 40 MHz.
 //! - Code which runs outside of the tasks isn't measured, such as an own `main()` before it starts the executor.
 //! - Call [`reset`] after changing the frequency of the core clock, since all the cycles are converted with the current one.
 //! - A single poll of a task can't be measured if it takes longer than 2³² cycles, which are 107 s at 40 MHz.
 //! - While a debugger is connected, the high frequency clocks keep running in EM2 and EM3 (RM 5.3.2). The times are the
 //!   same, but the current consumption isn't.
 
+mod trace;
+
+pub(crate) use trace::set_next_alarm;
+pub use trace::{TraceBuffer, start_trace};
+
 use crate::{Registers, cmu::Clocks, pac::EMU, peripherals};
 use core::{cell::RefCell, time::Duration};
 use cortex_m::peripheral::{DCB, DWT};
 use critical_section::Mutex;
 use embassy_time_driver::{TICK_HZ, now};
+use trace::{Event, Kind};
 
 // The feature `trace` of the executor calls the hooks at the end of this file
 use embassy_executor as _;
@@ -48,7 +60,7 @@ pub const MAX_TASKS: usize = 16;
 pub struct Stats {
     /// All of the time
     pub total: Duration,
-    /// Time in which the executors were running (EM0)
+    /// Time in which the executors and the interrupt handlers were running (EM0)
     pub active: Duration,
     /// Time in which the CPU was asleep, with the high frequency clocks running (EM1)
     pub sleep: Duration,
@@ -127,6 +139,7 @@ pub fn reset() {
                 ..Slot::FREE
             };
         }
+        profiler.update_trace_clock();
         // The polls which aren't done yet start again now
         for task in profiler.executors.iter().take(profiler.running).flatten() {
             profiler.tasks[*task].polls = 1;
@@ -178,7 +191,9 @@ static PROFILER: Mutex<RefCell<Profiler>> = Mutex::new(RefCell::new(Profiler {
     ran: false,
     running: 0,
     executors: [None; MAX_EXECUTORS],
+    interrupts: 0,
     tasks: [Slot::FREE; MAX_TASKS],
+    trace: &[],
 }));
 
 fn with<R>(f: impl FnOnce(&mut Profiler) -> R) -> R {
@@ -188,7 +203,7 @@ fn with<R>(f: impl FnOnce(&mut Profiler) -> R) -> R {
 struct Profiler {
     /// Tick of the last [`reset`]
     start: u64,
-    /// Cycles in which the executors were running
+    /// Cycles in which the CPU was awake
     active: u64,
     /// Ticks in EM2 or EM3
     deep_sleep: u64,
@@ -204,7 +219,11 @@ struct Profiler {
     running: usize,
     /// The running executors, with the index of the task which they poll. The last one interrupts the others
     executors: [Option<usize>; MAX_EXECUTORS],
+    /// Number of interrupt handlers which are running, and interrupt each other
+    interrupts: usize,
     tasks: [Slot; MAX_TASKS],
+    /// The buffer of [`start_trace`]
+    trace: &'static [Event],
 }
 
 struct Slot {
@@ -242,12 +261,40 @@ impl Profiler {
         let cycles = count.wrapping_sub(self.accounted);
         self.accounted = count;
 
-        if is_counting && self.running > 0 {
+        if is_counting && self.is_awake() {
             self.active = self.active.wrapping_add(cycles as u64);
             if let Some(task) = self.current_task() {
                 task.poll = task.poll.wrapping_add(cycles);
             }
         }
+    }
+
+    #[inline]
+    fn is_awake(&self) -> bool {
+        self.running > 0 || self.interrupts > 0
+    }
+
+    /// Has to be called before the first executor or interrupt handler runs
+    #[inline]
+    fn wake_up(&mut self) {
+        self.ran = false;
+        let now = now();
+        // Without the script, it wouldn't have been awake
+        if trace::has_waited() | EMU.if_().read().em23wakeup() {
+            EMU.ifc().write(|w| w.set_em23wakeup(true));
+            self.deep_sleep += now.saturating_sub(self.asleep.max(self.start));
+            self.deep_sleeps = self.deep_sleeps.wrapping_add(1);
+            self.record(Kind::WakeUpDeep, now as u32);
+        } else {
+            self.record(Kind::WakeUp, now as u32);
+        }
+    }
+
+    /// Has to be called after the last executor or interrupt handler
+    #[inline]
+    fn fall_asleep(&mut self) {
+        self.asleep = now();
+        self.record(Kind::Sleep, self.asleep as u32);
     }
 
     /// The executor which interrupts all the others
@@ -266,13 +313,8 @@ impl Profiler {
     fn executor_start(&mut self) {
         self.account();
 
-        if self.running == 0 {
-            self.ran = false;
-            if EMU.if_().read().em23wakeup() {
-                EMU.ifc().write(|w| w.set_em23wakeup(true));
-                self.deep_sleep += now().saturating_sub(self.asleep.max(self.start));
-                self.deep_sleeps = self.deep_sleeps.wrapping_add(1);
-            }
+        if !self.is_awake() {
+            self.wake_up();
         }
         self.running += 1;
         if let Some(executor) = self.current_executor() {
@@ -285,14 +327,37 @@ impl Profiler {
         self.account();
 
         self.running = self.running.saturating_sub(1);
-        if self.running == 0 {
-            self.asleep = now();
+        if !self.is_awake() {
+            self.fall_asleep();
+        }
+    }
+
+    #[inline]
+    fn interrupt_start(&mut self, number: u16) {
+        self.account();
+
+        if !self.is_awake() {
+            self.wake_up();
+        }
+        self.interrupts += 1;
+        self.record(Kind::InterruptStart, number as u32);
+    }
+
+    #[inline]
+    fn interrupt_end(&mut self, number: u16) {
+        self.account();
+
+        self.record(Kind::InterruptEnd, number as u32);
+        self.interrupts = self.interrupts.saturating_sub(1);
+        if !self.is_awake() {
+            self.fall_asleep();
         }
     }
 
     #[inline]
     fn task_start(&mut self, id: u32) {
         self.account();
+        self.record(Kind::TaskStart, id);
 
         if !self.ran {
             self.ran = true;
@@ -309,8 +374,9 @@ impl Profiler {
     }
 
     #[inline]
-    fn task_end(&mut self) {
+    fn task_end(&mut self, id: u32) {
         self.account();
+        self.record(Kind::TaskEnd, id);
 
         if let Some(task) = self.current_task() {
             task.active += task.poll as u64;
@@ -351,16 +417,28 @@ fn duration(ticks: u64, frequency: u64) -> Duration {
     Duration::new(ticks / frequency, nanos as u32)
 }
 
+/// An interrupt handler starts to run, see [`crate::handle_interrupt`]
+pub(crate) fn interrupt_start(number: u16) {
+    with(|profiler| profiler.interrupt_start(number));
+}
+
+/// An interrupt handler is done
+pub(crate) fn interrupt_end(number: u16) {
+    with(|profiler| profiler.interrupt_end(number));
+}
+
 // Trace hooks of the executor, see the docs of `embassy_executor::raw::trace`
 
 #[unsafe(no_mangle)]
 extern "Rust" fn _embassy_trace_poll_start(_executor: u32) {
+    trace::executor_start();
     with(|profiler| profiler.executor_start());
 }
 
 #[unsafe(no_mangle)]
 extern "Rust" fn _embassy_trace_executor_idle(_executor: u32) {
     with(|profiler| profiler.executor_idle());
+    trace::wait_for_script();
 }
 
 #[unsafe(no_mangle)]
@@ -369,8 +447,8 @@ extern "Rust" fn _embassy_trace_task_exec_begin(_executor: u32, task: u32) {
 }
 
 #[unsafe(no_mangle)]
-extern "Rust" fn _embassy_trace_task_exec_end(_executor: u32, _task: u32) {
-    with(|profiler| profiler.task_end());
+extern "Rust" fn _embassy_trace_task_exec_end(_executor: u32, task: u32) {
+    with(|profiler| profiler.task_end(task));
 }
 
 #[unsafe(no_mangle)]
@@ -380,4 +458,6 @@ extern "Rust" fn _embassy_trace_task_new(_executor: u32, _task: u32) {}
 extern "Rust" fn _embassy_trace_task_end(_executor: u32, _task: u32) {}
 
 #[unsafe(no_mangle)]
-extern "Rust" fn _embassy_trace_task_ready_begin(_executor: u32, _task: u32) {}
+extern "Rust" fn _embassy_trace_task_ready_begin(_executor: u32, _task: u32) {
+    trace::task_ready();
+}

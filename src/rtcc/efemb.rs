@@ -223,6 +223,8 @@ pub(crate) mod time_driver {
             }
 
             alarm.set(at);
+            #[cfg(feature = "profile")]
+            crate::profile::set_next_alarm(at);
             true
         }
 
@@ -281,7 +283,7 @@ pub(crate) mod time_driver {
     /// If embassy is using the RTCC as time driver, then it also takes over its interrupt
     #[interrupt]
     fn RTCC() {
-        EFEMB_TIME_DRIVER.on_interrupt();
+        crate::handle_interrupt(crate::interrupt::RTCC, || EFEMB_TIME_DRIVER.on_interrupt());
     }
 
     embassy_time_driver::time_driver_impl!(

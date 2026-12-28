@@ -171,12 +171,12 @@ macro_rules! bind_interrupts {
             $(#[cfg($cond_irq)])?
             $(#[doc = $doc])*
             unsafe extern "C" fn $irq() {
-                unsafe {
+                $crate::handle_interrupt($crate::interrupt::Interrupt::$irq, || unsafe {
                     $(
                         $(#[cfg($cond_handler)])?
                         <$handler as $crate::interrupt::typelevel::Handler<$crate::interrupt::typelevel::$irq>>::on_interrupt();
                     )*
-                }
+                });
             }
 
             $(#[cfg($cond_irq)])?
@@ -191,6 +191,19 @@ macro_rules! bind_interrupts {
     (@inner $($t:tt)*) => {
         $($t)*
     }
+}
+
+/// Runs the handlers of an interrupt, for [`bind_interrupts!`]. The profiler has to know when they run
+#[doc(hidden)]
+#[inline(always)]
+pub fn handle_interrupt(_interrupt: interrupt::Interrupt, handlers: impl FnOnce()) {
+    #[cfg(feature = "profile")]
+    profile::interrupt_start(_interrupt as u16);
+
+    handlers();
+
+    #[cfg(feature = "profile")]
+    profile::interrupt_end(_interrupt as u16);
 }
 
 /// HAL configuration, see [`init`]

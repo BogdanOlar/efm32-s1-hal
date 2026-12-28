@@ -11,7 +11,7 @@ use defmt::{assert, assert_eq, unwrap, Format};
 use efm32_s1_hal::{
     cmu::{Clocks, Cmu, HfPerClockPrescaler},
     i2c::{Config, Error, NoAcknowledgeSource},
-    interrupt::typelevel::{Handler, Interrupt, GPIO_EVEN, GPIO_ODD},
+    interrupt::typelevel::{Interrupt, GPIO_EVEN, GPIO_ODD},
     pac::{self, gpio::regs::Ifs},
     peripherals,
 };
@@ -227,16 +227,18 @@ fn with_state<R>(f: impl FnOnce(&mut State) -> R) -> R {
     critical_section::with(|_| f(unsafe { &mut *STATE.0.get() }))
 }
 
-/// Interrupt handler of the slave, to be bound to both GPIO interrupts
+/// To be called by both GPIO interrupts
 ///
-/// They must have a higher priority than the ones of the driver, see [`Slave::new`].
-pub struct SlaveHandler;
-
-impl<I: Interrupt> Handler<I> for SlaveHandler {
-    unsafe fn on_interrupt() {
-        // SAFETY: both interrupts have the same priority, and the other accesses are in critical sections
-        unsafe { &mut *STATE.0.get() }.edge();
-    }
+/// They must have a higher priority than the ones of the driver, see [`Slave::new`]. `bind_interrupts!` can't be used for them:
+/// the slave would be too slow if the profiler measured them.
+///
+/// # Safety
+///
+/// Only call this from the GPIO interrupts.
+#[inline(always)]
+pub unsafe fn on_edge() {
+    // SAFETY: both interrupts have the same priority, and the other accesses are in critical sections
+    unsafe { &mut *STATE.0.get() }.edge();
 }
 
 impl State {

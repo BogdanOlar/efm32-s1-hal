@@ -5,8 +5,11 @@
 #![no_std]
 #![no_main]
 
-use core::time::Duration;
-use efm32_s1_hal::{bind_interrupts, interrupt, profile, profile::Task};
+use core::{
+    sync::atomic::{AtomicU32, Ordering::Relaxed},
+    time::Duration,
+};
+use efm32_s1_hal::{bind_interrupts, interrupt, peripherals, profile, profile::Task, timer};
 use embassy_executor::{InterruptExecutor, Spawner};
 use embassy_time::{Instant, Ticker};
 
@@ -20,8 +23,21 @@ impl interrupt::typelevel::Handler<interrupt::typelevel::CRYOTIMER> for Interrup
     }
 }
 
+/// Works for 2 ms, and doesn't wake up a task
+struct WorkHandler;
+
+static WORK_INTERRUPTS: AtomicU32 = AtomicU32::new(0);
+
+impl interrupt::typelevel::Handler<interrupt::typelevel::TIMER0> for WorkHandler {
+    unsafe fn on_interrupt() {
+        work(2);
+        WORK_INTERRUPTS.fetch_add(1, Relaxed);
+    }
+}
+
 bind_interrupts!(struct Irqs {
     CRYOTIMER => InterruptExecutorHandler;
+    TIMER0 => WorkHandler, timer::InterruptHandler<peripherals::Timer0>;
 });
 
 /// Work for some time, in each period
@@ -41,6 +57,57 @@ fn work(ms: u64) {
 
 fn task(id: u32) -> Task {
     defmt::unwrap!(profile::tasks().find(|task| task.id == id))
+}
+
+/// The trace as `tools/live.py` sees it, see `src/profile/trace.rs` of the HAL
+mod trace {
+    use super::*;
+
+    #[repr(C)]
+    pub struct Header {
+        pub magic: AtomicU32,
+        pub events: AtomicU32,
+        pub capacity: AtomicU32,
+        pub written: AtomicU32,
+        pub tick_hz: AtomicU32,
+        pub core_clock: AtomicU32,
+        pub counter: AtomicU32,
+        pub direction: AtomicU32,
+        pub next_alarm: AtomicU32,
+        pub read_at: AtomicU32,
+    }
+
+    unsafe extern "C" {
+        #[link_name = "EFM32_S1_HAL_TRACE"]
+        static HEADER: Header;
+    }
+
+    pub fn header() -> &'static Header {
+        // SAFETY: the HAL defines it, and it's never mutably borrowed
+        unsafe { &HEADER }
+    }
+
+    pub const WAKE_UP: u32 = 1;
+    pub const WAKE_UP_DEEP: u32 = 2;
+    pub const SLEEP: u32 = 3;
+    pub const TASK_START: u32 = 4;
+    pub const TASK_END: u32 = 5;
+    pub const INTERRUPT_START: u32 = 6;
+    pub const INTERRUPT_END: u32 = 7;
+
+    /// The cycle counter, the kind and the value of the events in the buffer
+    pub fn events() -> impl Iterator<Item = (u32, u32, u32)> {
+        let written = header().written.load(Relaxed);
+        let capacity = header().capacity.load(Relaxed);
+        (written.saturating_sub(capacity)..written).map(move |n| {
+            let event =
+                (header().events.load(Relaxed) + 8 * (n % capacity)) as *const [AtomicU32; 2];
+            // SAFETY: the buffer has `capacity` events
+            let [cycles, what] = unsafe { &*event };
+            let what = what.load(Relaxed);
+            (cycles.load(Relaxed), what >> 29, what & (u32::MAX >> 3))
+        })
+    }
 }
 
 fn is_close(measured: Duration, expected_ms: u64) -> bool {
@@ -215,5 +282,180 @@ mod tests {
         assert!(is_close(stats.active, 40));
         assert_eq!(profile::tasks().count(), profile::MAX_TASKS);
         assert!(profile::tasks().map(|task| task.active).sum::<Duration>() < stats.active);
+    }
+
+    /// Interrupts count as active time, also if they don't wake up a task
+    #[test]
+    #[timeout(5)]
+    async fn interrupts(p: Peripherals) {
+        let mut timer = timer::Timer::new(
+            p.Timer0,
+            Irqs,
+            // Every 8 to 21 ms, depending on the clock
+            &timer::Config {
+                prescaler: timer::Prescaler::Div1024,
+                top: 400,
+                interrupts: timer::Interrupts::new(timer::Interrupt::Overflow),
+                ..Default::default()
+            },
+        );
+        timer.start();
+        profile::reset();
+        Timer::after_millis(200).await;
+        let stats = profile::stats();
+        timer.stop();
+        let interrupts = WORK_INTERRUPTS.load(Relaxed);
+        info!("{}, {} interrupts", stats, interrupts);
+
+        assert!(interrupts >= 8);
+        assert!(is_close(stats.active, 2 * interrupts as u64));
+        assert_eq!(stats.wakeups, 1);
+    }
+
+    /// The events are complete and in the right order
+    #[test]
+    #[timeout(5)]
+    async fn trace(_p: Peripherals) {
+        static TRACE: profile::TraceBuffer<100> = profile::TraceBuffer::new();
+        let token = unwrap!(worker(10, 3).ok());
+        let worker = token.id() & (u32::MAX >> 3);
+        spawner().await.spawn(token);
+
+        for deep in [false, true] {
+            set_deep_sleep(deep);
+            // Between two periods
+            Timer::after_millis(5).await;
+            profile::start_trace(&TRACE);
+            Timer::after_millis(50).await;
+            set_deep_sleep(false);
+
+            let header = trace::header();
+            assert_eq!(header.magic.load(Relaxed), 0x7ACE_0001);
+            assert_eq!(header.tick_hz.load(Relaxed) as u64, embassy_time::TICK_HZ);
+            let core_clock = header.core_clock.load(Relaxed);
+            assert!(header.written.load(Relaxed) < header.capacity.load(Relaxed));
+
+            // Whatever runs, with the interrupted ones below it
+            let (mut running, mut count) = ([(0, 0, 0); 4], 0);
+            let (mut is_awake, mut last_tick, mut polls, mut wakeups) = (false, 0, 0, [0; 2]);
+            for (cycles, kind, value) in trace::events() {
+                match kind {
+                    trace::WAKE_UP | trace::WAKE_UP_DEEP | trace::SLEEP => {
+                        assert_eq!(is_awake, kind == trace::SLEEP);
+                        assert_eq!(count, 0);
+                        assert!(value >= last_tick);
+                        last_tick = value;
+                        is_awake = !is_awake;
+                        if is_awake {
+                            wakeups[usize::from(kind == trace::WAKE_UP_DEEP)] += 1;
+                        }
+                    }
+                    trace::TASK_START | trace::INTERRUPT_START => {
+                        assert!(is_awake);
+                        running[count] = (cycles, kind, value);
+                        count += 1;
+                    }
+                    // The trace starts while this task runs
+                    trace::TASK_END if count == 0 => assert_eq!(polls, 0),
+                    trace::TASK_END | trace::INTERRUPT_END => {
+                        count -= 1;
+                        let (start, start_kind, start_value) = running[count];
+                        assert_eq!((start_kind + 1, start_value), (kind, value));
+                        if kind == trace::TASK_END && value == worker {
+                            polls += 1;
+                            let time =
+                                cycles.wrapping_sub(start) as u64 * 1_000_000 / core_clock as u64;
+                            assert!(is_close(Duration::from_micros(time), 3));
+                        }
+                    }
+                    _ => defmt::panic!("event {}", kind),
+                }
+            }
+            info!("{} polls, wakeups from EM1 and EM2: {}", polls, wakeups);
+            assert_eq!(polls, 5);
+            // The last event is the start of this poll
+            assert_eq!(count, 1);
+            assert_eq!(wakeups[1] > 0, deep);
+        }
+    }
+
+    /// The oldest events are overwritten
+    #[test]
+    #[timeout(5)]
+    async fn trace_wrap(_p: Peripherals) {
+        static TRACE: profile::TraceBuffer<7> = profile::TraceBuffer::new();
+        profile::start_trace(&TRACE);
+        for _ in 0..5 {
+            Timer::after_millis(2).await;
+        }
+        assert!(trace::header().written.load(Relaxed) > 20);
+        assert_eq!(trace::events().count(), 7);
+
+        let first = unwrap!(trace::events().next()).0;
+        let mut last = 0;
+        for (cycles, _, _) in trace::events() {
+            assert!(cycles.wrapping_sub(first) >= last);
+            last = cycles.wrapping_sub(first);
+        }
+        assert_eq!(unwrap!(trace::events().last()).1, trace::TASK_START);
+    }
+
+    /// The CPU waits for `tools/live.py` before it enters EM2, for up to 50 ms, unless a task is ready
+    #[test]
+    #[timeout(5)]
+    async fn trace_wait(_p: Peripherals) {
+        static TRACE: profile::TraceBuffer<100> = profile::TraceBuffer::new();
+        profile::start_trace(&TRACE);
+        let read_at = &trace::header().read_at;
+        assert_eq!(read_at.load(Relaxed), 0);
+
+        // The probe can also read in EM1
+        read_at.store(1, Relaxed);
+        Timer::after_millis(80).await;
+        assert_eq!(read_at.load(Relaxed), 1);
+
+        set_deep_sleep(true);
+        profile::reset();
+        let start = Instant::now();
+        for _ in 0..10 {
+            Timer::after_millis(10).await;
+        }
+        let elapsed = start.elapsed().as_millis();
+        assert!((100..120).contains(&elapsed));
+        // It still waits to be read
+        assert_eq!(read_at.load(Relaxed), 1);
+
+        for n in 1..=5 {
+            // The script doesn't come. It tries again 1 s later, but only a few times
+            read_at.store(1, Relaxed);
+            Timer::after_millis(80).await;
+            let retry_at = read_at.load(Relaxed);
+            let in_ms = (retry_at as u64).saturating_sub(Instant::now().as_ticks()) * 1_000
+                / embassy_time::TICK_HZ;
+            assert_eq!(n == 5, retry_at == 0);
+            assert!(n == 5 || (900..950).contains(&in_ms));
+        }
+        set_deep_sleep(false);
+
+        // Counted as if it had been asleep
+        let stats = profile::stats();
+        info!("{}", stats);
+        assert!(stats.sleep < Duration::from_millis(10));
+        // After waiting, the CPU can wake up once more before it sleeps
+        assert!((15..=20).contains(&stats.deep_sleeps));
+    }
+
+    /// The script can find out when the CPU wakes up again
+    #[test]
+    #[timeout(5)]
+    async fn trace_next_alarm(_p: Peripherals) {
+        let at = Instant::now() + embassy_time::Duration::from_millis(20);
+        let mut other = 0;
+        embassy_futures::join::join(Timer::at(at), async {
+            Timer::after_millis(5).await;
+            other = trace::header().next_alarm.load(Relaxed);
+        })
+        .await;
+        assert_eq!(other as u64, at.as_ticks());
     }
 }

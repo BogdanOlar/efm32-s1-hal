@@ -267,6 +267,7 @@ which needs it.
   drivers, DMA requests, PRS signals, clock limits. The drivers have no `cfg` for a chip. The EFM32JG1B shares the file of
   the EFM32PG1B, and the EFM32JG12B the one of the EFM32PG12B
 - `src/<module>/mod.rs`: driver. `efemb.rs`: its Embassy parts
+- `src/profile/`: profiler. `trace.rs`: the events for `tools/live.py`, which also has to change if their format does
 - `testsuite/`: on-device tests (`embedded-test`), a separate workspace member
   - `tests/`: chip tests, one file per driver. `tests/board/`: board tests
   - `src/chip/`, `src/board/`: what differs between the chips and between the boards. The rest of `src/`: shared checks
@@ -320,7 +321,8 @@ which needs it.
 - Loop over a few values which reach the different paths of the driver, rather than listing many cases. The checks in
   `src/spi.rs` run on every SPI driver.
 - The device for the I2C chip tests is a program, `testsuite/src/i2c.rs`, on the same pins as the driver. It logs everything
-  on the bus, and can also misbehave. It only keeps up at 100 kHz: the higher speeds need the sensor of a board.
+  on the bus, and can also misbehave. It only keeps up at 100 kHz: the higher speeds need the sensor of a board. The profiler is
+  too slow for it, so with `profile` it only tests the blocking driver.
 - Keep large buffers out of the futures of async tests, which would overflow the RAM.
 - A bug fix comes with a test which fails without it.
 - Each test runs after a reset, and gets the peripherals from the `#[init]` function.

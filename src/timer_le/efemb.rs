@@ -226,6 +226,8 @@ pub(crate) mod time_driver {
             }
 
             alarm.set(at);
+            #[cfg(feature = "profile")]
+            crate::profile::set_next_alarm(at);
             true
         }
 
@@ -305,7 +307,9 @@ pub(crate) mod time_driver {
     #[cfg(feature = "_timdrv-letim0")]
     #[interrupt]
     fn LETIMER0() {
-        EFEMB_TIME_DRIVER.on_interrupt();
+        crate::handle_interrupt(crate::interrupt::LETIMER0, || {
+            EFEMB_TIME_DRIVER.on_interrupt()
+        });
     }
 
     #[cfg(feature = "_timdrv-letim0")]

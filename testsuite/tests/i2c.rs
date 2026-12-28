@@ -2,20 +2,33 @@
 //!
 //! They need no wires: the device on the bus is a program, on the same pins as the driver, see `testsuite::i2c`. The checks
 //! run on all the drivers. The bus has its own pull-up resistors in the chip, which are too weak for the higher speeds.
+//!
+//! With the feature `profile`, only the blocking driver is tested. The profiler disables all the interrupts while it measures the
+//! one of the driver, which is too long for the device. The tests with the sensor of a board run with every driver.
 
 #![no_std]
 #![no_main]
 
-use testsuite::i2c::SlaveHandler;
+use efm32_s1_hal::pac::interrupt;
 
+#[interrupt]
+fn GPIO_EVEN() {
+    // SAFETY: this is one of the GPIO interrupts
+    unsafe { testsuite::i2c::on_edge() };
+}
+
+#[interrupt]
+fn GPIO_ODD() {
+    // SAFETY: this is one of the GPIO interrupts
+    unsafe { testsuite::i2c::on_edge() };
+}
+
+#[cfg(all(feature = "efemb", not(feature = "profile")))]
 efm32_s1_hal::bind_interrupts!(struct Irqs {
-    GPIO_EVEN => SlaveHandler;
-    GPIO_ODD => SlaveHandler;
-    #[cfg(all(feature = "efemb", feature = "efm32pg1b"))]
+    #[cfg(feature = "efm32pg1b")]
     I2C0 => efm32_s1_hal::i2c::InterruptHandler<testsuite::chip::I2c>;
-    #[cfg(all(feature = "efemb", feature = "efm32gg11b"))]
+    #[cfg(feature = "efm32gg11b")]
     I2C1 => efm32_s1_hal::i2c::InterruptHandler<testsuite::chip::I2c>;
-    #[cfg(feature = "efemb")]
     LDMA => efm32_s1_hal::dma::InterruptHandler;
 });
 
@@ -161,7 +174,7 @@ mod tests {
         check_released(peri!(p, I2C_SDA));
     }
 
-    #[cfg(feature = "efemb")]
+    #[cfg(all(feature = "efemb", not(feature = "profile")))]
     mod efemb {
         use super::*;
         use efm32_s1_hal::dma::Dma;
@@ -190,7 +203,7 @@ mod tests {
     }
 
     /// Transfers without errors, with the async and the blocking functions of the async driver
-    #[cfg(feature = "efemb")]
+    #[cfg(all(feature = "efemb", not(feature = "profile")))]
     #[test]
     #[timeout(5)]
     fn interrupt_transfers(State { p, clocks, pins }: State) {
@@ -203,7 +216,7 @@ mod tests {
         i2c::check_slow(&mut i2c, &slave);
     }
 
-    #[cfg(feature = "efemb")]
+    #[cfg(all(feature = "efemb", not(feature = "profile")))]
     #[test]
     #[timeout(5)]
     fn interrupt_no_acknowledge(State { p, clocks, pins }: State) {
@@ -212,7 +225,7 @@ mod tests {
         i2c::check_no_acknowledge(&mut i2c, &slave);
     }
 
-    #[cfg(feature = "efemb")]
+    #[cfg(all(feature = "efemb", not(feature = "profile")))]
     #[test]
     #[timeout(5)]
     fn interrupt_faults(State { p, clocks, pins }: State) {
@@ -222,7 +235,7 @@ mod tests {
     }
 
     /// The task only wakes up when it has to do something
-    #[cfg(feature = "efemb")]
+    #[cfg(all(feature = "efemb", not(feature = "profile")))]
     #[test]
     #[timeout(5)]
     fn interrupt_wakes(State { p, clocks, pins }: State) {
@@ -240,7 +253,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "efemb")]
+    #[cfg(all(feature = "efemb", not(feature = "profile")))]
     #[test]
     #[timeout(10)]
     fn interrupt_cancel(State { p, clocks, pins }: State) {
@@ -255,7 +268,7 @@ mod tests {
     }
 
     /// Transfers without errors, with the async and the blocking functions of the driver with DMA
-    #[cfg(feature = "efemb")]
+    #[cfg(all(feature = "efemb", not(feature = "profile")))]
     #[test]
     #[timeout(10)]
     fn dma_transfers(State { p, clocks, pins }: State) {
@@ -269,7 +282,7 @@ mod tests {
         i2c::check_transfers(&mut i2c, &slave, i2c::LONG_TRANSFERS);
     }
 
-    #[cfg(feature = "efemb")]
+    #[cfg(all(feature = "efemb", not(feature = "profile")))]
     #[test]
     #[timeout(5)]
     fn dma_no_acknowledge(State { p, clocks, pins }: State) {
@@ -278,7 +291,7 @@ mod tests {
         i2c::check_no_acknowledge(&mut i2c, &slave);
     }
 
-    #[cfg(feature = "efemb")]
+    #[cfg(all(feature = "efemb", not(feature = "profile")))]
     #[test]
     #[timeout(5)]
     fn dma_faults(State { p, clocks, pins }: State) {
@@ -288,7 +301,7 @@ mod tests {
     }
 
     /// The task doesn't wake up for each byte
-    #[cfg(feature = "efemb")]
+    #[cfg(all(feature = "efemb", not(feature = "profile")))]
     #[test]
     #[timeout(5)]
     fn dma_wakes(State { p, clocks, pins }: State) {
@@ -307,7 +320,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "efemb")]
+    #[cfg(all(feature = "efemb", not(feature = "profile")))]
     #[test]
     #[timeout(10)]
     fn dma_cancel(State { p, clocks, pins }: State) {
@@ -322,7 +335,7 @@ mod tests {
     }
 
     /// The bytes aren't in the memory
-    #[cfg(feature = "efemb")]
+    #[cfg(all(feature = "efemb", not(feature = "profile")))]
     #[test]
     #[timeout(5)]
     fn dma_error(State { p, clocks, pins }: State) {
