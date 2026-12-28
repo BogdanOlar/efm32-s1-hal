@@ -33,10 +33,13 @@ pub mod board;
 #[cfg(feature = "efemb")]
 defmt::timestamp!("{=u64:us}", { embassy_time::Instant::now().as_micros() });
 
-/// Initialize the HAL with [`clock_config`]
+/// Initialize the HAL with [`clock_config`], and with deep sleep
+///
+/// An async driver which doesn't keep the chip in EM1 when it needs to never gets to the end of its transfer.
 pub fn init() -> Peripherals {
     efm32_s1_hal::init(efm32_s1_hal::Config {
         clocks: clock_config(),
+        deep_sleep: true,
     })
 }
 

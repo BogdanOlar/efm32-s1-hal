@@ -5,7 +5,9 @@ use super::{
     bulk::{Bulk, NoBulk},
     dma, subtract_timeouts,
 };
-use crate::{chip::I2C_COUNT, cmu::Clocks, dma::Channel, interrupt, pac::i2c::regs::If};
+use crate::{
+    chip::I2C_COUNT, cmu::Clocks, dma::Channel, emu::WakeGuard, interrupt, pac::i2c::regs::If,
+};
 use core::{
     future::poll_fn,
     marker::PhantomData,
@@ -119,6 +121,7 @@ impl<'d, T: Instance> I2c<'d, T> {
 impl<T: Instance, B: Bulk> Transaction<'_, '_, '_, T, B> {
     /// Wait until the transfer is complete
     pub(super) async fn wait(mut self) -> Result<(), Error> {
+        let _guard = WakeGuard::new();
         let index = <T as SealedInstance>::INDEX;
         REMAINING[index].store(self.remaining, Ordering::Relaxed);
 

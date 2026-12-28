@@ -194,6 +194,7 @@ impl Bulk for Channels<'_> {
             return Err(Error::Dma(error));
         }
         if channel.done() {
+            channel.set_enabled(false);
             self.active = None;
             compiler_fence(Ordering::Acquire);
         }

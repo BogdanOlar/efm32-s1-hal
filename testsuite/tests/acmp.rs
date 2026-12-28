@@ -36,7 +36,7 @@ efm32_s1_hal::bind_interrupts!(struct Irqs {
 mod tests {
     use crate::{Irqs, EDGES};
     use core::sync::atomic::Ordering;
-    use defmt::{assert_eq, unwrap};
+    use defmt::{assert, assert_eq, unwrap};
     use efm32_s1_hal::{
         acmp::{
             self, Acmp, BiasProg, DivV, EdgeSelect, Hysteresis, InputSelect, InputSelection,
@@ -96,6 +96,8 @@ mod tests {
     #[timeout(5)]
     fn shared_interrupt(p: Peripherals) {
         let mut first = Acmp::new(p.Acmp0, Irqs, &config());
+        // It wouldn't work in EM2 if the chip entered it during the warm-up
+        assert!(efm32_s1_hal::pac::ACMP0.status().read().acmpact());
         settle();
         set_output(&mut first, true);
         assert_eq!(EDGES.each_ref().map(|e| e.load(Ordering::Relaxed)), [1, 0]);
@@ -125,7 +127,6 @@ mod tests {
     #[test]
     #[timeout(5)]
     async fn await_edges(p: Peripherals) {
-        use defmt::assert;
         use efm32_s1_hal::acmp::Interrupt;
         use embassy_futures::{
             poll_once,

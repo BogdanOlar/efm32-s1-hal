@@ -29,6 +29,7 @@ pub mod acmp;
 pub mod cmu;
 pub mod crc;
 pub mod dma;
+pub mod emu;
 pub mod gpio;
 pub mod i2c;
 #[cfg(feature = "profile")]
@@ -212,6 +213,8 @@ pub fn handle_interrupt(_interrupt: interrupt::Interrupt, handlers: impl FnOnce(
 pub struct Config {
     /// Clock tree configuration
     pub clocks: cmu::ClockConfig,
+    /// Sleep in EM2 or EM3 instead of EM1 whenever nothing needs the high frequency clocks, see [`emu`]. Off by default
+    pub deep_sleep: bool,
 }
 
 /// Initialize the HAL with the given configuration, and return the (HAL) peripheral singletons.
@@ -223,8 +226,12 @@ pub struct Config {
 /// // 40 MHz crystal
 /// let p = efm32_s1_hal::init(efm32_s1_hal::Config {
 ///     clocks: ClockConfig::hfxo(40_000_000),
+///     ..Default::default()
 /// });
 /// ```
+///
+/// The LFXO is turned off if the configuration doesn't use it: it keeps running during a reset, and an earlier program may have
+/// started it.
 ///
 /// If embassy support feature is enabled, the embassy time driver will also be initialized. Its low frequency clock
 /// (`lfa` for the `efemb-timdrv-letim0-*` features, `lfe` for the `efemb-timdrv-rtcc-*` features) doesn't have to be
@@ -240,6 +247,7 @@ pub fn init(config: Config) -> Peripherals {
     let peripherals = Peripherals::take();
 
     gpio::init();
+    chip::init_emu();
 
     #[cfg_attr(not(feature = "_timdrv"), allow(unused_mut))]
     let mut clocks = config.clocks;
@@ -254,6 +262,7 @@ pub fn init(config: Config) -> Peripherals {
 
     cmu::Cmu::new(unsafe { peripherals.Cmu.clone_unchecked() })
         .with_config(&clocks)
+        .without_unused_lf_oscillators()
         .freeze();
 
     // If embassy feature is enabled, initialize the timer driver for it
@@ -265,6 +274,10 @@ pub fn init(config: Config) -> Peripherals {
     // The time and the frequency of the core clock are only known from now on
     #[cfg(feature = "profile")]
     profile::reset();
+
+    if config.deep_sleep {
+        emu::enable_deep_sleep();
+    }
 
     peripherals
 }

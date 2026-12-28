@@ -1,0 +1,433 @@
+//! Tests of the choice between EM1, and EM2 or EM3
+//!
+//! The debug probe keeps the high frequency clocks running in EM2 and EM3, but the rest is the same without it: the timers stop, and
+//! `EM23WAKEUP` tells that the chip woke up from there.
+//!
+//! All the other tests run with `deep_sleep` too, so that an async transfer never ends if its driver doesn't keep the chip in EM1.
+
+#![no_std]
+#![no_main]
+
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use efm32_s1_hal::{dma, interrupt, peripherals, rtcc, timer};
+
+/// Whether the RTCC had an interrupt
+static IS_DONE: AtomicBool = AtomicBool::new(false);
+
+struct AlarmHandler;
+
+impl interrupt::typelevel::Handler<interrupt::typelevel::RTCC> for AlarmHandler {
+    unsafe fn on_interrupt() {
+        IS_DONE.store(true, Relaxed);
+    }
+}
+
+efm32_s1_hal::bind_interrupts!(struct Irqs {
+    RTCC => AlarmHandler, rtcc::InterruptHandler;
+    TIMER0 => timer::InterruptHandler<peripherals::Timer0>;
+    LDMA => dma::InterruptHandler;
+    #[cfg(all(feature = "efemb", feature = "efm32pg1b"))]
+    I2C0 => efm32_s1_hal::i2c::InterruptHandler<testsuite::chip::I2c>;
+    #[cfg(all(feature = "efemb", feature = "efm32gg11b"))]
+    I2C1 => efm32_s1_hal::i2c::InterruptHandler<testsuite::chip::I2c>;
+});
+
+#[embedded_test::tests]
+mod tests {
+    use crate::{Irqs, IS_DONE};
+    use core::sync::atomic::Ordering::Relaxed;
+    use cortex_m::peripheral::SCB;
+    use defmt::{assert, unwrap};
+    use efm32_s1_hal::{
+        cmu::{ClockConfig, Clocks, Cmu, LfClockSource},
+        dma::Dma,
+        emu::WakeGuard,
+        pac::EMU,
+        rtcc::{self, ChannelId, ChannelMode, RtTimer},
+        timer::{
+            self,
+            pwm::{Pwm, Ticks},
+            Prescaler, Timer,
+        },
+        usart::spi::{dma::Spi, Parts, SpiBlocking},
+        Config, Peripherals,
+    };
+    use embedded_hal::spi::SpiBus;
+    use testsuite::{peri, spi};
+
+    /// Length of a sleep, in ticks of the RTCC: about 5 ms
+    const SLEEP: u32 = 160;
+
+    struct State {
+        p: Peripherals,
+        rtc: RtTimer<'static>,
+    }
+
+    fn init(deep_sleep: bool) -> State {
+        let p = efm32_s1_hal::init(Config {
+            clocks: ClockConfig {
+                lfe: Some(LfClockSource::LfRco),
+                ..testsuite::clock_config()
+            },
+            deep_sleep,
+        });
+        // SAFETY: `p` keeps its other peripherals
+        let rtcc = unsafe { p.Rtcc.clone_unchecked() };
+        let mut config = rtcc::Config {
+            interrupts: rtcc::Interrupts::new(rtcc::Interrupt::Cc0),
+            ..Default::default()
+        };
+        config.channels[0].mode = ChannelMode::Compare;
+        let mut rtc = RtTimer::new(rtcc, Irqs, &config);
+        rtc.start();
+        State { p, rtc }
+    }
+
+    impl State {
+        fn clocks(&self) -> Clocks {
+            Cmu::new(unsafe { self.p.Cmu.clone_unchecked() }).freeze()
+        }
+
+        /// Sleep for about 5 ms. Returns whether the chip was in EM2 or EM3 meanwhile
+        fn sleep(&mut self) -> bool {
+            was_in_deep_sleep();
+            IS_DONE.store(false, Relaxed);
+            self.rtc
+                .set_compare(ChannelId::Ch0, self.rtc.count() + SLEEP);
+            // The interrupt still wakes up the CPU during the critical section, but only runs after it
+            while !critical_section::with(|_| {
+                let is_done = IS_DONE.load(Relaxed);
+                if !is_done {
+                    cortex_m::asm::wfi();
+                }
+                is_done
+            }) {}
+            was_in_deep_sleep()
+        }
+    }
+
+    /// Whether the chip was in EM2 or EM3 since the last call
+    fn was_in_deep_sleep() -> bool {
+        let is_set = EMU.if_().read().em23wakeup();
+        EMU.ifc().write(|w| w.set_em23wakeup(true));
+
+        // The profiler counts it, and then clears the flag
+        #[cfg(feature = "profile")]
+        let is_set = {
+            let is_counted = efm32_s1_hal::profile::stats().deep_sleeps > 0;
+            efm32_s1_hal::profile::reset();
+            is_set || is_counted
+        };
+        is_set
+    }
+
+    /// Whether the next sleep would be EM2 or EM3
+    fn is_deep_sleep_next() -> bool {
+        // SAFETY: reading the register has no side effects
+        unsafe { (*SCB::PTR).scr.read() & (1 << 2) != 0 }
+    }
+
+    /// Without the option, the driver leaves the choice to the user
+    #[test]
+    #[timeout(5)]
+    fn disabled() {
+        let mut state = init(false);
+        assert!(!state.sleep());
+
+        // SAFETY: nothing else in the test uses this core peripheral
+        let mut core = unsafe { cortex_m::Peripherals::steal() };
+        core.SCB.set_sleepdeep();
+        let guard = WakeGuard::new();
+        assert!(state.sleep());
+        drop(guard);
+        assert!(state.sleep());
+        core.SCB.clear_sleepdeep();
+        assert!(!state.sleep());
+    }
+
+    /// The LFXO keeps running during a reset. If an earlier program has started it, the chip would never enter EM3.
+    #[cfg(feature = "_board")]
+    #[test]
+    #[timeout(5)]
+    fn unused_lfxo() {
+        use efm32_s1_hal::pac::CMU;
+
+        CMU.oscencmd().write(|w| w.set_lfxoen(true));
+        while !CMU.status().read().lfxordy() {}
+        init(true);
+        assert!(!CMU.status().read().lfxoens());
+    }
+
+    #[test]
+    #[timeout(5)]
+    fn wake_guards() {
+        let mut state = init(true);
+        assert!(state.sleep());
+        let first = WakeGuard::new();
+        let second = WakeGuard::new();
+        assert!(!state.sleep());
+        drop(first);
+        assert!(!state.sleep());
+        drop(second);
+        assert!(state.sleep());
+    }
+
+    /// Starts from 0 each 1024 cycles of its clock, about 50 times during a sleep
+    fn timer_config() -> timer::Config {
+        timer::Config {
+            prescaler: Prescaler::Div1024,
+            ..Default::default()
+        }
+    }
+
+    /// A timer doesn't stop while the CPU sleeps
+    #[test]
+    #[timeout(5)]
+    fn timer() {
+        let mut state = init(true);
+        let ticks = state.clocks().hf_per_clk() / 1024 * SLEEP / 32_768;
+        // SAFETY: `state` doesn't use the timer
+        let mut p = unsafe { Peripherals::steal() };
+
+        let mut timer = Timer::new(peri!(p, TIMER_3CH).reborrow(), Irqs, &timer_config());
+        assert!(state.sleep());
+        for _ in 0..2 {
+            timer.start();
+            timer.set_count(0);
+            assert!(!state.sleep());
+            let count = u32::from(timer.count());
+            // Both can be internal oscillators
+            assert!(
+                count.abs_diff(ticks) <= ticks / 8,
+                "{} instead of {}",
+                count,
+                ticks
+            );
+            timer.stop();
+            assert!(state.sleep());
+        }
+
+        timer.start();
+        drop(timer);
+        assert!(state.sleep());
+    }
+
+    /// A one-shot timer stops by itself
+    #[test]
+    #[timeout(5)]
+    fn one_shot_timer() {
+        let mut state = init(true);
+        // SAFETY: `state` doesn't use the timer
+        let p = unsafe { Peripherals::steal() };
+        let config = timer::Config {
+            one_shot: true,
+            // Shorter than a sleep
+            top: 20,
+            interrupts: timer::Interrupts::new(timer::Interrupt::Overflow),
+            ..timer_config()
+        };
+        let mut timer = Timer::new(peri!(p, TIMER_3CH), Irqs, &config);
+        for _ in 0..3 {
+            timer.start();
+            assert!(!is_deep_sleep_next());
+            // The interrupt of the timer also ends the first part of this sleep, which is EM1. The rest isn't.
+            assert!(state.sleep());
+            assert!(is_deep_sleep_next());
+        }
+    }
+
+    /// Another timer can start this one at any time
+    #[test]
+    #[timeout(5)]
+    fn synchronized_timer() {
+        let mut state = init(true);
+        // SAFETY: `state` doesn't use the timer
+        let p = unsafe { Peripherals::steal() };
+        let config = timer::Config {
+            synchronized: true,
+            ..timer_config()
+        };
+        let mut timer = Timer::new(peri!(p, TIMER_3CH), Irqs, &config);
+        assert!(!state.sleep());
+        timer.start();
+        timer.stop();
+        assert!(!state.sleep());
+        drop(timer);
+        assert!(state.sleep());
+    }
+
+    /// The timer of a PWM runs as long as there is an output
+    #[test]
+    #[timeout(5)]
+    fn pwm() {
+        let mut state = init(true);
+        let clocks = state.clocks();
+        // SAFETY: `state` doesn't use the timer and its pins
+        let p = unsafe { Peripherals::steal() };
+        let pwm = Pwm::new(peri!(p, TIMER_3CH), &clocks, Prescaler::Div1, Ticks::MAX);
+        assert!(state.sleep());
+        let first = pwm.channels.ch0.into_output(peri!(p, TIMER_3CH_CC0));
+        let second = pwm.channels.ch1.into_output(peri!(p, TIMER_3CH_CC1));
+        assert!(!state.sleep());
+        drop(first);
+        assert!(!state.sleep());
+        drop(second);
+        assert!(state.sleep());
+    }
+
+    /// The CPU would wake up with another clock from EM2
+    ///
+    /// There is no such CPU clock with an embassy time driver
+    #[cfg(not(feature = "efemb"))]
+    #[test]
+    #[timeout(5)]
+    fn slow_cpu_clock() {
+        use efm32_s1_hal::cmu::{HfClockPrescaler, HfClockSource};
+
+        let mut state = init(true);
+        // The CPU is so slow meanwhile that it can't sleep for a few ms
+        let cmu = Cmu::new(unsafe { state.p.Cmu.clone_unchecked() })
+            .with_hf_clk(HfClockSource::LfRco, HfClockPrescaler::Div1);
+        let is_deep = is_deep_sleep_next();
+        cmu.with_hf_clk(HfClockSource::HfRco, HfClockPrescaler::Div1);
+        assert!(!is_deep);
+        assert!(state.sleep());
+    }
+
+    #[test]
+    #[timeout(5)]
+    fn dma() {
+        static SRC: [u8; 64] = [1; 64];
+        let mut state = init(true);
+        // SAFETY: `state` doesn't use the DMA
+        let mut dma = Dma::init(unsafe { state.p.Ldma.clone_unchecked() }, Irqs);
+        assert!(state.sleep());
+
+        let mut dst = [0; 64];
+        let mut transfer = unwrap!(dma.ch0.memory_transfer(&SRC, &mut dst).ok());
+        assert!(!is_deep_sleep_next());
+        while transfer.try_resolve().is_none() {}
+        assert!(state.sleep());
+        drop(transfer);
+
+        let transfer = unwrap!(peri!(dma, DMA_LAST).memory_transfer(&SRC, &mut dst).ok());
+        assert!(!is_deep_sleep_next());
+        drop(transfer);
+        assert!(state.sleep());
+    }
+
+    /// The last bytes are still being sent after `write`
+    #[test]
+    #[timeout(5)]
+    fn spi_blocking() {
+        let mut state = init(true);
+        // SAFETY: `state` doesn't use the SPI and its pins
+        let p = unsafe { Peripherals::steal() };
+        let parts = Parts::new(
+            peri!(p, SPI0),
+            peri!(p, SPI0_CLK),
+            peri!(p, SPI0_TX),
+            peri!(p, SPI0_RX),
+        );
+        let mut spi = SpiBlocking::new(parts, &spi::config());
+        assert!(state.sleep());
+        unwrap!(spi.write(&[1, 2, 3]));
+        assert!(!state.sleep());
+        unwrap!(spi.flush());
+        assert!(state.sleep());
+        unwrap!(spi.write(&[1, 2, 3]));
+        unwrap!(spi.transfer_in_place(&mut [4, 5]));
+        assert!(state.sleep());
+        unwrap!(spi.write(&[1]));
+        drop(spi);
+        assert!(state.sleep());
+    }
+
+    /// A transfer doesn't stop while the CPU sleeps
+    #[test]
+    #[timeout(5)]
+    fn spi_dma() {
+        let mut state = init(true);
+        // SAFETY: `state` doesn't use the SPI and its pins, and the DMA
+        let p = unsafe { Peripherals::steal() };
+        let dma = Dma::init(p.Ldma, Irqs);
+        let parts = Parts::new(
+            peri!(p, SPI0),
+            peri!(p, SPI0_CLK),
+            peri!(p, SPI0_TX),
+            peri!(p, SPI0_RX),
+        );
+        // A byte takes 640 cycles, so all of them take 1 ms or longer
+        let config = spi::config().with_divider(39);
+        let mut spi = Spi::new(parts, &config, dma.ch1, dma.ch0);
+        assert!(state.sleep());
+
+        let mut words: [u8; 80] = core::array::from_fn(|i| i as u8);
+        let mut transfer = unwrap!(spi.transfer_in_place_nb(&mut words));
+        assert!(!is_deep_sleep_next());
+        assert!(!state.sleep());
+        unwrap!(unwrap!(transfer.try_resolve(), "the transfer isn't done"));
+        assert!(state.sleep());
+        drop(transfer);
+        assert!(words.iter().enumerate().all(|(i, word)| *word == i as u8));
+
+        let transfer = unwrap!(spi.transfer_in_place_nb(&mut words));
+        assert!(!is_deep_sleep_next());
+        drop(transfer);
+        assert!(state.sleep());
+    }
+
+    /// The I2C keeps the chip in EM1 until the future is done or dropped
+    #[cfg(feature = "efemb")]
+    #[test]
+    #[timeout(5)]
+    async fn i2c() {
+        use efm32_s1_hal::i2c::{Error, I2c, NoAcknowledgeSource};
+        use embassy_futures::poll_once;
+        use embedded_hal_async::i2c::I2c as _;
+
+        let mut state = init(true);
+        let clocks = state.clocks();
+        // SAFETY: `state` doesn't use the I2C and its pins
+        let p = unsafe { Peripherals::steal() };
+        let mut i2c = I2c::new(
+            peri!(p, I2C),
+            Irqs,
+            &clocks,
+            peri!(p, I2C_SCL),
+            peri!(p, I2C_SDA),
+            &testsuite::i2c::short_timeout(),
+        );
+        assert!(state.sleep());
+        for _ in 0..3 {
+            {
+                let mut write = core::pin::pin!(i2c.write(0x10, &[1, 2, 3]));
+                assert!(poll_once(write.as_mut()).is_pending());
+                assert!(!is_deep_sleep_next());
+            }
+            assert!(state.sleep());
+
+            // Nothing answers. The executor sleeps meanwhile.
+            defmt::assert_eq!(
+                i2c.write(0x10, &[1, 2, 3]).await,
+                Err(Error::NoAcknowledge(NoAcknowledgeSource::Address))
+            );
+            assert!(state.sleep());
+        }
+    }
+
+    /// The executor sleeps in EM2 between two ticks
+    #[cfg(feature = "efemb")]
+    #[test]
+    #[timeout(5)]
+    async fn executor() {
+        init(true);
+        for is_deep in [true, false, true] {
+            let _guard = (!is_deep).then(WakeGuard::new);
+            embassy_time::Timer::after_millis(1).await;
+            was_in_deep_sleep();
+            embassy_time::Timer::after_millis(5).await;
+            defmt::assert_eq!(was_in_deep_sleep(), is_deep);
+        }
+    }
+}

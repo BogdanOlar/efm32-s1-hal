@@ -73,6 +73,10 @@ name = "dma"
 harness = false
 
 [[test]]
+name = "emu"
+harness = false
+
+[[test]]
 name = "format"
 harness = false
 

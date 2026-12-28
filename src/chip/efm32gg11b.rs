@@ -398,6 +398,11 @@ pub(crate) fn hf_bus_divider(cmu: crate::pac::cmu::Cmu) -> u32 {
     u32::from(cmu.hfbuspresc().read().presc().to_bits()) + 1
 }
 
+// ==== Energy modes ====
+
+/// EM2 and EM3 need no workaround, as long as the HAL doesn't scale the voltage (errata EMU_E220)
+pub(crate) fn init_emu() {}
+
 // ==== Peripheral instances ====
 
 // Two comparators share an interrupt

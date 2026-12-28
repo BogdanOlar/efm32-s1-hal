@@ -150,8 +150,13 @@ impl<'d, T: Instance> Acmp<'d, T> {
     }
 
     /// Set Acmp enabled/disabled
+    ///
+    /// Enabling it waits until it has warmed up, which takes up to 5 µs.
     pub fn set_enabled(&mut self, enabled: bool) {
-        self.peri.regs().ctrl().modify(|w| w.set_en(enabled));
+        let p = self.peri.regs();
+        p.ctrl().modify(|w| w.set_en(enabled));
+        // Without this, it wouldn't detect any edges in EM2 and EM3 if the chip enters them during the warm-up (RM 21.3.2)
+        while enabled && !p.status().read().acmpact() {}
     }
 
     /// Configure Capacitive Sense internal resistor

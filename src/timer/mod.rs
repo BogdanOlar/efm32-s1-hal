@@ -16,6 +16,7 @@ pub mod pwm;
 use crate::{
     Registers, SingleCycleRMW,
     cmu::PeripheralClock,
+    emu::HfUser,
     fmt::Format,
     gpio::{Input, Pin, Pull},
     interrupt::{self, typelevel::Interrupt as _},
@@ -76,6 +77,7 @@ fn reset<T: Instance>(peri: &Peri<'_, T>) {
     PeripheralClock::Timer(T::INDEX).enable();
 
     p.cmd().write(|w| w.set_stop(true));
+    HfUser::Timer(T::INDEX).stop();
     p.ien().write_value(Default::default());
     p.ifc().write_value(Ifs(Interrupts::ALL.into()));
     p.routepen().write_value(Default::default());
@@ -121,6 +123,13 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
         // clear interrupt flags
         regs.ifc().write_value(Ifs(flags.into()));
 
+        critical_section::with(|_| {
+            // A one-shot timer stops by itself
+            if !regs.status().read().running() {
+                release_clock::<T>();
+            }
+        });
+
         #[cfg(feature = "_efemb")]
         efemb::on_interrupt(T::INDEX, flags);
         #[cfg(not(feature = "_efemb"))]
@@ -128,11 +137,41 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
     }
 }
 
+/// The timer has stopped, so it doesn't need its clock any more
+///
+/// Except if it's synchronized: other timers can start it at any time.
+fn release_clock<T: Instance>() {
+    if !T::REGS.ctrl().read().sync() {
+        HfUser::Timer(T::INDEX).stop();
+    }
+}
+
+/// Stops the timer when it's dropped
+///
+/// This is only a part of the [`Timer`], whose channels couldn't be moved out of it if it implemented `Drop` itself.
+#[derive(Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+struct StopOnDrop<'d, T: Instance> {
+    peri: Peri<'d, T>,
+}
+
+impl<T: Instance> Drop for StopOnDrop<'_, T> {
+    fn drop(&mut self) {
+        let p = self.peri.regs();
+        p.cmd().write(|w| w.set_stop(true));
+        p.ctrl().modify(|w| w.set_sync(false));
+        release_clock::<T>();
+    }
+}
+
 /// Timer, which counts time or events
+///
+/// Dropping it stops the timer. While the timer is running, the chip sleeps in EM1, see [`crate::emu`].
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Timer<'d, T: Instance> {
     peri: Peri<'d, T>,
+    _stop: StopOnDrop<'d, T>,
     /// Timer Capture/Compare channels
     pub channels: T::Channels<'d>,
 }
@@ -150,6 +189,10 @@ impl<'d, T: Instance> Timer<'d, T> {
         reset(&peri);
         let mut instance = Self {
             channels: T::Channels::new(&peri),
+            _stop: StopOnDrop {
+                // SAFETY: it only stops the timer
+                peri: unsafe { peri.clone_unchecked() },
+            },
             peri,
         };
 
@@ -163,6 +206,9 @@ impl<'d, T: Instance> Timer<'d, T> {
         });
         p.cnt().write(|w| w.set_cnt(config.count));
         p.top().write(|w| w.set_top(config.top));
+        if config.synchronized {
+            HfUser::Timer(T::INDEX).start();
+        }
 
         instance.enable_interrupts(config.interrupts);
         T::Interrupt::unpend();
@@ -174,12 +220,17 @@ impl<'d, T: Instance> Timer<'d, T> {
 
     /// Start Timer
     pub fn start(&mut self) {
-        self.peri.regs().cmd().write(|w| w.set_start(true));
+        // The interrupt handler doesn't release the clock in between
+        critical_section::with(|_| {
+            HfUser::Timer(T::INDEX).start();
+            self.peri.regs().cmd().write(|w| w.set_start(true));
+        });
     }
 
     /// Stop Timer
     pub fn stop(&mut self) {
         self.peri.regs().cmd().write(|w| w.set_stop(true));
+        release_clock::<T>();
     }
 
     /// Get Timer count value
@@ -465,8 +516,13 @@ pub struct Config {
     /// Counting mode (`MODE`)
     pub mode: Mode,
     /// Timer is started/stopped/reloaded by start/stop/reload commands in the other timers
+    ///
+    /// It then keeps the chip in EM1 also while it's stopped, see [`crate::emu`].
     pub synchronized: bool,
-    /// One-shot counter mode enabled
+    /// One-shot counter mode enabled: the timer stops at the end of its period
+    ///
+    /// Enable [`Interrupt::Overflow`], or [`Interrupt::Underflow`] if it counts down. Otherwise, the chip can't enter EM2 before
+    /// [`Timer::stop`].
     pub one_shot: bool,
     /// Clock source for the timer (`CLKSEL`)
     pub clock: ClockSource,

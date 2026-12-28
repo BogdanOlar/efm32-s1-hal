@@ -14,6 +14,7 @@ use super::{ChannelPin, Instance, SealedChannels, channels, div_round, scale_dut
 pub use super::{FrequencyError, Prescaler};
 use crate::{
     cmu::Clocks,
+    emu::HfUser,
     gpio::{Drive, Flex},
     pac::timer::vals::{CcCtrlMode, CcLoc},
 };
@@ -23,7 +24,7 @@ use embedded_hal::pwm::{ErrorType, SetDutyCycle};
 
 /// PWM driver, with the same frequency for all the channels of the timer
 ///
-/// The timer runs while there is at least one [`Output`].
+/// The timer runs while there is at least one [`Output`]. The chip sleeps in EM1 meanwhile, see [`crate::emu`].
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Pwm<'d, T: Instance> {
@@ -227,6 +228,7 @@ impl<'d, T: Instance, const CN: u8> Channel<'d, T, CN> {
             p.routeloc0().modify(|w| w.set_cc_loc(channel, loc));
             p.routepen().modify(|w| w.set_cc_pen(channel, true));
             if !p.status().read().running() {
+                HfUser::Timer(T::INDEX).start();
                 p.cnt().write(|w| w.set_cnt(0));
                 p.cmd().write(|w| w.set_start(true));
             }
@@ -293,6 +295,7 @@ impl<'d, T: Instance> Drop for Output<'d, T> {
                 .write_value(Default::default());
             if p.routepen().read().0 == 0 {
                 p.cmd().write(|w| w.set_stop(true));
+                HfUser::Timer(T::INDEX).stop();
             }
         });
     }

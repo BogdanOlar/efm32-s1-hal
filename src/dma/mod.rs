@@ -24,6 +24,7 @@ use crate::{
         descriptor::{Addr, Descriptor, TransferDescriptor, UnitSize},
         transfer::{ChannelTransfer, MemoryTransferParams, TransferParams},
     },
+    emu::HfUser,
     interrupt::{self, typelevel::Interrupt as _},
     pac, peripherals,
 };
@@ -180,11 +181,16 @@ impl Channel {
     }
 
     /// Enable/Disable DMA channel
+    ///
+    /// The chip sleeps in EM1 from the moment when a channel is enabled until it's disabled, see [`crate::emu`].
     pub fn set_enabled(&self, is_enabled: bool) {
+        let user = HfUser::Dma(self.id as u8);
         if is_enabled {
+            user.start();
             self.peri.regs().chen().sc_set(self.id.mask());
         } else {
             self.peri.regs().chen().sc_clear(self.id.mask());
+            user.stop();
         }
     }
 
@@ -308,6 +314,8 @@ impl Channel {
     ///
     /// NOTE: This will cancel any ongoing transfers. You can use [`Channel::enabled()`] to determine if a transfer
     ///       is ongoing.
+    ///
+    /// Call [`Channel::cancel`] when the transfer is done. The chip can't enter EM2 or EM3 before that, see [`crate::emu`].
     ///
     /// # Safety
     ///

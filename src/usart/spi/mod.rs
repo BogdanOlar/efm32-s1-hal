@@ -10,6 +10,7 @@ use crate::pac::usart::{
 };
 use crate::{
     cmu::PeripheralClock,
+    emu::HfUser,
     gpio::{Drive, Flex, Pin, Pull},
     usart::{ExtraMode, Instance},
 };
@@ -106,6 +107,7 @@ impl<'d, T: Instance> SpiBlocking<'d, T> {
         while self.in_flight > 0 {
             self.receive()?;
         }
+        HfUser::Usart(T::INDEX).stop();
         Ok(())
     }
 }
@@ -158,6 +160,7 @@ impl<'d, T: Instance> Drop for SpiLowLevel<'d, T> {
         self.pin_tx.set_as_disconnected();
         self.pin_rx.set_as_disconnected();
         self.reset();
+        HfUser::Usart(T::INDEX).stop();
     }
 }
 
@@ -590,6 +593,10 @@ impl<'d, T: Instance> SpiBus<u8> for SpiBlocking<'d, T> {
         if let &[b0] = last {
             self.make_space()?;
             self.send(b0);
+        }
+        // The CPU can sleep before the last bytes are sent
+        if self.in_flight > 0 {
+            HfUser::Usart(T::INDEX).start();
         }
 
         Ok(())

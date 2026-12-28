@@ -83,9 +83,8 @@ profile::start_trace(&TRACE);
 ```
 
 - **Interrupts** only have a row if they are bound with `bind_interrupts!`.
-- **Sleep modes:** the executor sleeps in EM1, unless the program sets the bit `SLEEPDEEP` of the core. Then it's EM2 or EM3, as in
-  the [blinky](../../examples/src/bin/blinky.rs). These stop the high frequency clocks, and with them a running SPI, I2C or DMA
-  transfer, and a PWM of a `Timer`.
+- **Sleep modes:** the chip only enters EM2 and EM3 with `deep_sleep: true` in the `Config` of the HAL, as in the
+  [blinky](../../examples/src/bin/blinky.rs). It stays in EM1 while something needs the high frequency clocks, such as a transfer.
 - **Buffer:** an event takes 8 bytes, and a wake-up in which one task runs takes up to 8 events. The script reads the buffer at
   least twice per second, if the CPU wakes up that often. If the page says that events were lost, make the buffer larger.
 

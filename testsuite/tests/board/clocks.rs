@@ -131,6 +131,11 @@ mod tests {
                 .freeze();
             check_hf(name, &mut p, &clocks, ppm);
             assert!(pac::MSC.readctrl().read().mode() == wait_states);
+            // The hardware restarts the crystal after EM2 and EM3. The probe keeps it running, so this can't be measured here.
+            assert_eq!(
+                pac::CMU.hfxoctrl().read().autostartselem0em1(),
+                matches!(src, HfClockSource::HfXO(_))
+            );
             // The snapshot of a new driver is the same
             let again = Cmu::new(unsafe { p.Cmu.clone_unchecked() }).freeze();
             assert_eq!(again.hf_core_clk(), clocks.hf_core_clk());

@@ -26,6 +26,7 @@ mod tests {
                 lfa: Some(LfClockSource::UlfRco),
                 ..testsuite::clock_config()
             },
+            ..Default::default()
         });
     }
 }

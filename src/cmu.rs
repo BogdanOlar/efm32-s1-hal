@@ -1,6 +1,7 @@
 //! Clock Management Unit
 //!
 
+use crate::emu::HfUser;
 use crate::gpio::Pin;
 use crate::pac::{
     CRYOTIMER, MSC, WDOG0,
@@ -163,6 +164,12 @@ impl Cmu {
             HfClockSource::LfRco => DEFAULT_LF_RCO_FREQUENCY,
         };
 
+        // As long as one of these is set, the hardware keeps the HFXO on (RM 10.3.2.4.1)
+        p.hfxoctrl().modify(|w| {
+            w.set_autostartem0em1(false);
+            w.set_autostartselem0em1(false);
+        });
+
         // Prepare the memories and the Low Energy peripherals before going to a higher frequency
         if freq >= prev_freq {
             self.set_wait_states(freq);
@@ -224,6 +231,16 @@ impl Cmu {
                 Selected::Lfrco | Selected::Lfxo => self.stop_unused_lf_oscillators(),
                 _ => {}
             };
+        }
+
+        // The CPU wakes up from EM2 and EM3 with the HFRCO (RM 10.3.2.3), unless the hardware has to start the HFXO. It then lets the
+        // CPU wait for the HFXO, so the clocks always have the frequencies which the drivers know.
+        if hf_clk == Selected::Hfxo {
+            p.hfxoctrl().modify(|w| w.set_autostartselem0em1(true));
+        }
+        match hf_clk {
+            Selected::Lfxo | Selected::Lfrco => HfUser::SlowCpu.start(),
+            _ => HfUser::SlowCpu.stop(),
         }
 
         p.hfpresc()
@@ -420,6 +437,13 @@ impl Cmu {
     }
 
     /// Turn off the LFXO and the LFRCO if no clock comes from them
+    ///
+    /// The LFXO keeps running during a reset by the software or by a debugger, unlike the selections of the clocks.
+    pub(crate) fn without_unused_lf_oscillators(self) -> Self {
+        self.stop_unused_lf_oscillators();
+        self
+    }
+
     fn stop_unused_lf_oscillators(&self) {
         let p = self.peri.regs();
         let hf = p.hfclkstatus().read().selected();
@@ -735,6 +759,8 @@ impl Clocks {
 /// With one of the low frequency oscillators, the CPU can't read the counters of [`crate::timer_le`] and [`crate::rtcc`]
 /// (RM 10.3.1.1). Trying it is a HardFault on the EFM32PG1B and EFM32JG1B. The others return a wrong value: on the EFM32GG11B, it's
 /// mostly 0. An embassy time driver needs these counters, so both variants are missing with the `efemb-timdrv-*` features.
+///
+/// The chip then only sleeps in EM1, see [`crate::emu`].
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HfClockSource {

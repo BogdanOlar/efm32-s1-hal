@@ -17,6 +17,7 @@ pub async fn delay_error_ppm(lfa: Option<LfClockSource>) -> u32 {
             lfa,
             ..crate::clock_config()
         },
+        deep_sleep: true,
     });
     let expected = Cmu::new(p.Cmu).freeze().hf_core_clk() / 1_000 * DELAY_MS;
 

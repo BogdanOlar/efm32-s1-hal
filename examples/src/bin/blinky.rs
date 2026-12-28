@@ -41,11 +41,11 @@ static IS_LED1_ON: Signal<ThreadModeRawMutex, bool> = Signal::new();
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) {
-    let p = efm32_s1_hal::init(Default::default());
+    let p = efm32_s1_hal::init(efm32_s1_hal::Config {
+        deep_sleep: true,
+        ..Default::default()
+    });
     profile::start_trace(&TRACE);
-
-    // The executor sleeps in EM2 instead of EM1 from now on. The HAL has no setting for this yet
-    unwrap!(cortex_m::Peripherals::take()).SCB.set_sleepdeep();
 
     #[cfg(feature = "slstk3401a")]
     let (led0, led1, off) = (p.PF4, p.PF5, Level::Low);

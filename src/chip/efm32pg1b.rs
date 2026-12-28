@@ -195,6 +195,45 @@ pub(crate) fn hf_bus_divider(_cmu: crate::pac::cmu::Cmu) -> u32 {
     1
 }
 
+// ==== Energy modes ====
+
+/// Workaround for the errata EMU_E210 and EMU_E215: entering or leaving EM2 or EM3 can reset the chip otherwise
+///
+/// This is `EMU_SetBiasMode(emuBiasMode_1KHz)` of the vendor's `em_emu.c`, which is meant for up to 65 °C. The registers aren't in the
+/// reference manual.
+pub(crate) fn init_emu() {
+    const BIASCONF: usize = 0x164;
+    const TESTLOCK: usize = 0x190;
+    const BIASTESTCTRL: usize = 0x19C;
+    const ULFRCOCTRL: usize = 0x03C;
+    const UNLOCK: u32 = 0xADE8;
+
+    let emu = |offset| {
+        crate::pac::EMU
+            .as_ptr()
+            .wrapping_byte_add(offset)
+            .cast::<u32>()
+    };
+    let cmu = |offset| {
+        crate::pac::CMU
+            .as_ptr()
+            .wrapping_byte_add(offset)
+            .cast::<u32>()
+    };
+    let modify = |register: *mut u32, clear: u32, set: u32| {
+        // SAFETY: these registers exist, and nothing else in the HAL uses them
+        unsafe { register.write_volatile(register.read_volatile() & !clear | set) }
+    };
+    // SAFETY: see above
+    unsafe { emu(TESTLOCK).write_volatile(UNLOCK) };
+    modify(emu(BIASCONF), 0, 0x74);
+    modify(emu(BIASTESTCTRL), 0, 0x8);
+    modify(cmu(ULFRCOCTRL), 0xC00, 0);
+    modify(emu(BIASTESTCTRL), 0x8, 0);
+    // SAFETY: see above
+    unsafe { emu(TESTLOCK).write_volatile(0) };
+}
+
 // ==== Peripheral instances ====
 
 // ACMP0 and ACMP1 share an interrupt

@@ -4,7 +4,8 @@ Hardware abstraction layer (HAL) for the Series 1 of the Silicon Labs EFM32 Geck
 style of the [Embassy](https://github.com/embassy-rs/embassy) HALs.
 
 It implements the traits of [embedded-hal v1.0.0](https://github.com/rust-embedded/embedded-hal), and optionally the ones of
-`embedded-hal-async`, with an Embassy time driver.
+`embedded-hal-async`, with an Embassy time driver. It can also choose the sleep mode of the chip, as deep as the active drivers
+allow: a waiting program then needs about 10 µA on the kits.
 
 This crate is under development, and not published on crates.io yet. [CLAUDE.md](CLAUDE.md) shows how to use it, with
 examples.

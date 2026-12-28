@@ -37,7 +37,7 @@ efm32-s1-hal = { git = "https://github.com/BogdanOlar/efm32-s1-hal", features = 
 cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
 cortex-m-rt = "0.7"
 defmt = "1.2"
-defmt-rtt = "1.3"
+defmt-rtt = { version = "1.3", features = ["disable-blocking-mode"] }
 embedded-hal = "1.0"
 panic-probe = { version = "1.0", features = ["print-defmt"] }
 ```
@@ -52,6 +52,10 @@ Build for `thumbv7em-none-eabihf`, or for `thumbv7m-none-eabi` if the core is a 
 linker arguments itself: `-Tlink.x`, `--nmagic`, and `-Tdefmt.x` with the `defmt` feature, see `testsuite/build.rs`. The
 feature `memory-x` provides the `memory.x`. Leave it out if the application needs its own one, for example because of a
 bootloader.
+
+The feature `disable-blocking-mode` lets new logs overwrite the oldest ones when their buffer is full. Without it, the program stops
+at a log as soon as the debug probe doesn't read them any more, since `probe-rs` turns the blocking mode on. A burst of logs can lose
+some: the `DEFMT_RTT_BUFFER_SIZE` environment variable makes the buffer larger (default: 1024). `defmt::flush` still blocks.
 
 `defmt` only shows errors by default: set the `DEFMT_LOG=info` environment variable when building to see the other logs
 (for example under `[env]` in `.cargo/config.toml`).
@@ -107,6 +111,7 @@ async fn main(_spawner: embassy_executor::Spawner) {
     // 40 MHz crystal. The board must have it, otherwise `init()` hangs
     let p = efm32_s1_hal::init(efm32_s1_hal::Config {
         clocks: ClockConfig::hfxo(40_000_000),
+        ..Default::default()
     });
 
     let mut led = Output::new(p.PF4, Level::Low, Drive::Primary);
@@ -150,6 +155,10 @@ be bound. Features which start with `_` are private.
 - **Clocks:** set them in `Config::clocks`, or later with the `Cmu` builder. `Cmu::new(p.Cmu).freeze()` returns `Clocks`,
   with the current frequencies. The low frequency clocks are off by default: configure `lfa` before using the drivers
   of `timer_le`, and `lfe` before using `RtTimer`. The embassy time driver configures its own.
+- **Sleep modes:** the CPU sleeps in EM1 while it waits. With `Config::deep_sleep`, it's EM2 instead (about 10 µA on the kits)
+  whenever nothing needs the high frequency clocks, or EM3 if the LFXO and the LFRCO are off too. The drivers take care of that:
+  a running `Timer` or `Pwm`, and a transfer (SPI, I2C, DMA), keep the chip in EM1. Hold an `emu::WakeGuard` for anything
+  else. The docs of `emu` have the details.
 - **PAC access:** `efm32_s1_hal::pac` is the register access crate, for what the HAL doesn't cover.
 
 ### Profiling
@@ -185,9 +194,11 @@ be bound. Features which start with `_` are private.
 | `prs`                         | `Prs::new(p.Prs).split()`                                                                |                          |
 | `crc`                         | `Driver::new(p.Gpcrc).into_algo_16(&algo)` or `.into_algo_32(&algo)`                     |                          |
 | `cmu`                         | `Cmu::new(p.Cmu)`                                                                        |                          |
+| `emu`                         | `Config::deep_sleep`, and `WakeGuard::new()` to stay in EM1                              |                          |
 
-There are no drivers yet for UART, LEUART, ADC, IDAC, PCNT, WDOG, CRYOTIMER, CRYPTO and EMU (sleep modes), nor for
-the peripherals which the EFM32PG1B doesn't have, such as WTIMER, USB, ETH or QSPI. Their singletons exist, but do nothing.
+There are no drivers yet for UART, LEUART, ADC, IDAC, PCNT, WDOG, CRYOTIMER and CRYPTO, nor for the peripherals which the
+EFM32PG1B doesn't have, such as WTIMER, USB, ETH or QSPI. Their singletons exist, but do nothing. The EM4 sleep mode and the DC-DC
+converter aren't supported yet either.
 
 ### Pitfalls
 
@@ -204,6 +215,13 @@ the peripherals which the EFM32PG1B doesn't have, such as WTIMER, USB, ETH or QS
 - `Timer`, `Pwm` and `Delay` each take a whole timer, so PWM and delays need two timers.
 - The PWM drivers also take a frequency in Hz (`new_with_frequency`, `set_frequency`), up to half the clock of the timer. It's
   rounded to a whole number of timer ticks, which makes a difference near the upper end.
+- Deep sleep on the EFM32PG1B and EFM32JG1B: `defmt` logs get lost, since the debug probe can't read the RAM in EM2. Use
+  `deep_sleep: !cortex_m::peripheral::DCB::is_debugger_attached()` to see them.
+- Deep sleep on the EFM32PG1B and EFM32JG1B: the HAL only has the workaround of the errata EMU_E210 for up to 65 °C.
+- Deep sleep with a crystal (HFXO): each wake-up takes about 0.5 ms longer, and needs more current. The HFRCO is better for
+  a program which mostly sleeps.
+- Deep sleep: PRS signals only reach their consumers in EM1. A one-shot `Timer` without its overflow interrupt, and `SpiBus::write`
+  without `flush`, keep the chip in EM1.
 - With the LFXO or the LFRCO as the CPU clock, the counters of the RTCC and the LETIMER can't be read (RM 10.3.1.1): the
   EFM32PG1B gets a HardFault, and the EFM32GG11B reads 0. An Embassy time driver needs them, so these two clock sources
   are missing with the `efemb-timdrv-*` features.
@@ -273,6 +291,7 @@ which needs it.
 - `src/chip/<family>.rs`: everything which differs between the families: peripherals, interrupts, pins, also those of the
   drivers, DMA requests, PRS signals, clock limits. The drivers have no `cfg` for a chip. The EFM32JG1B shares the file of
   the EFM32PG1B, and the EFM32JG12B the one of the EFM32PG12B
+- `src/emu.rs`: chooses between EM1 and EM2 or EM3
 - `src/<module>/mod.rs`: driver. `efemb.rs`: its Embassy parts
 - `src/profile/`: profiler. `trace.rs`: the events for `tools/live/live.py`, which also has to change if their format does
 - `examples/`: programs for the kits, a separate workspace member. A feature selects the kit
@@ -300,6 +319,8 @@ which needs it.
   themselves, and use `pac::GPIO`.
 - Registers which several drivers share are only changed by the module which owns them, atomically: `cmu::PeripheralClock`
   enables the clock of a peripheral.
+- A driver whose peripheral needs the high frequency clocks while the CPU sleeps keeps the chip in EM1 meanwhile: with
+  `emu::HfUser::start` and `stop`, or with a `WakeGuard` in an async function.
 - A pin trait takes the instance too (`spi::TxPin<T>`, `timer::ChannelPin<T, CN>`), since each instance can have its own pins.
 - The types of all the pins and peripherals of a family always exist, so that the tables don't depend on the part. Only the
   fields of `Peripherals` do.
@@ -326,6 +347,7 @@ which needs it.
 - Tests must run **unattended**: no buttons, no jumpers, no expected output for somebody to read. Use loopback modes,
   pull resistors (see `PinId::pull` in `gpio.rs`) or a second clock (see `board/clocks.rs`) as the stimulus or the
   reference.
+- `testsuite::init()` enables deep sleep, so that an async transfer never ends if its driver doesn't keep the chip in EM1.
 - Loop over a few values which reach the different paths of the driver, rather than listing many cases. The checks in
   `src/spi.rs` run on every SPI driver.
 - The device for the I2C chip tests is a program, `testsuite/src/i2c.rs`, on the same pins as the driver. It logs everything

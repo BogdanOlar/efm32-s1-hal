@@ -139,9 +139,13 @@ mod tests {
     use efm32_s1_hal::{pac, Peripherals};
     use embassy_time::Timer;
 
+    /// Without `deep_sleep`: the tests choose the mode with [`set_deep_sleep`]
     #[init]
     fn init() -> Peripherals {
-        testsuite::init()
+        efm32_s1_hal::init(efm32_s1_hal::Config {
+            clocks: testsuite::clock_config(),
+            ..Default::default()
+        })
     }
 
     /// The time is split between EM0, EM1 and EM2
