@@ -42,6 +42,28 @@
 //!
 //! [`UartRxBlocking`] has no buffer: the program has to be in `read` when the bytes arrive.
 //!
+//! # DMA
+//!
+//! Without the DMA, the CPU has to do something for each byte, which limits the rate: the interrupt handler must run before two more
+//! bytes have arrived. The DMA has no such limit, and `Uart` can use it for both directions:
+//!
+//! ```rust,ignore
+//! // Also bind `LDMA => dma::InterruptHandler`
+//! let dma = Dma::init(p.Ldma, Irqs);
+//! // TX comes first, then RX
+//! let mut uart = uart.with_dma(dma.ch1, dma.ch0);
+//! ```
+//!
+//! The task only wakes up once for each `write`. While it waits in `read`, each byte still wakes it up. To let the CPU sleep
+//! longer, wait before the next `read`. The DMA fills the buffer meanwhile:
+//!
+//! ```rust,ignore
+//! loop {
+//!     Timer::after_millis(5).await;
+//!     let count = uart.read(&mut bytes).await?;
+//! }
+//! ```
+//!
 //! # Errors
 //!
 //! An [`Error`] comes in the right place: `read` first returns all the bytes from before it. The receiver continues after an error
@@ -58,6 +80,8 @@
 //! A receiver needs the high frequency clocks all the time, so the chip never enters EM2 or EM3 while one exists. A transmitter only
 //! keeps it in EM1 while it sends. After `write` of [`UartTxBlocking`], this lasts until `flush`. See [`crate::emu`].
 
+#[cfg(feature = "_efemb")]
+mod dma;
 #[cfg(feature = "_efemb")]
 mod efemb;
 
@@ -259,7 +283,7 @@ impl Config {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Error {
-    /// At least one byte got lost, since the program or the interrupt handler didn't take the earlier ones in time
+    /// At least one byte got lost, since the program, the interrupt handler or the DMA didn't take the earlier ones in time
     Overrun,
     /// The parity bit was wrong
     Parity,

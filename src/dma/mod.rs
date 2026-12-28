@@ -552,11 +552,22 @@ impl Channel {
         }
     }
 
+    /// Start the transfer of [`Channel::set_descriptor`] right away. There is no interrupt when it's done, and the caller has to
+    /// keep the chip in EM1.
+    #[cfg(feature = "_efemb")]
+    pub(crate) fn start_now(&mut self) {
+        // The channel may have registered a request for a byte which the CPU has taken
+        self.clear_requests();
+        self.peri.regs().chen().sc_set(self.id.mask());
+    }
+
     /// Disable the DMA transfer.
-    fn stop(&mut self) {
+    pub(crate) fn stop(&mut self) {
         self.set_ien(false);
         self.clear_interrupt_flags();
         self.set_enabled(false);
+        // The transfer of a unit which has already begun still ends
+        while self.busy() {}
         self.set_done(false);
         // A disabled channel keeps a request which it has already registered (RM 7.6.12). The next transfer would start with
         // it, and read a byte which isn't there.

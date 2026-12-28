@@ -2,9 +2,21 @@
 
 use super::{
     Baud, Config, CtsPin, Error, Instance, Next, Receiver, Reception, RtsPin, RxPin, Transmitter,
-    TxPin, enable, impl_both_halves, set_baud, set_config,
+    TxPin,
+    dma::{RxDma, TxTransfer},
+    enable, impl_both_halves, set_baud, set_config,
 };
-use crate::{SingleCycleRMW, chip::USART_COUNT, emu::HfUser, interrupt, pac::usart::regs::Ien};
+use crate::{
+    SingleCycleRMW,
+    chip::USART_COUNT,
+    dma::Channel,
+    emu::HfUser,
+    interrupt,
+    pac::usart::{
+        Usart,
+        regs::{Ctrl, Ien},
+    },
+};
 use core::{cell::UnsafeCell, future::poll_fn, marker::PhantomData, ptr::NonNull, task::Poll};
 use critical_section::Mutex;
 use embassy_hal_internal::Peri;
@@ -35,7 +47,7 @@ impl State {
     }
 }
 
-/// The bytes and the error which the interrupt handler has taken from the receiver, and which the program hasn't read yet
+/// The bytes and the error which the interrupt handler or the DMA has taken from the receiver, and which the program hasn't read yet
 ///
 /// `embassy_hal_internal::atomic_ring_buffer` isn't used, since it logs several messages for each byte.
 struct Received {
@@ -49,6 +61,7 @@ struct Received {
     /// The error, and the number of bytes which came before it
     error: Option<(Error, usize)>,
     reception: Reception,
+    dma: Option<RxDma>,
 }
 
 // SAFETY: the buffer belongs to the driver, which can be used from any context
@@ -63,26 +76,40 @@ impl Received {
             count: 0,
             error: None,
             reception: Reception::new(),
+            dma: None,
         }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.count == 0 && self.error.is_none()
     }
 
     fn is_full(&self) -> bool {
         self.count == self.size
     }
 
+    /// Where the next byte goes to
+    fn end(&self) -> usize {
+        match self.start + self.count {
+            end if end < self.size => end,
+            end => end - self.size,
+        }
+    }
+
     /// Add a byte. The buffer must not be full
     fn push(&mut self, byte: u8) {
-        let mut index = self.start + self.count;
-        if index >= self.size {
-            index -= self.size;
-        }
         // SAFETY: the index is less than the size, and the driver doesn't use this byte before it's counted
-        unsafe { self.buffer.add(index).write(byte) };
+        unsafe { self.buffer.add(self.end()).write(byte) };
         self.count += 1;
+    }
+
+    /// There is only space for one error, and for others which follow it directly
+    fn can_take_error(&self) -> bool {
+        match self.error {
+            Some((_, position)) => position == self.count,
+            None => true,
+        }
+    }
+
+    /// Add an error, see [`Received::can_take_error`]
+    fn push_error(&mut self, error: Error) {
+        self.error.get_or_insert((error, self.count));
     }
 
     /// The bytes before the error, or only a part of them if they aren't contiguous, or the error if there are none
@@ -112,6 +139,103 @@ impl Received {
             self.start -= self.size;
         }
     }
+
+    /// Whether the DMA receives the next bytes, instead of the interrupt handler
+    fn is_dma_running(&self) -> bool {
+        self.dma.as_ref().is_some_and(RxDma::is_running)
+    }
+
+    /// Count the bytes which the DMA has received
+    fn count_dma(&mut self) {
+        let end = self.end();
+        if let Some(dma) = &mut self.dma
+            && dma.is_running()
+        {
+            self.count += dma.received(end);
+        }
+    }
+
+    /// Prepare the DMA for the next bytes, if there is enough space
+    fn prepare_dma(&mut self) -> bool {
+        let Some(dma) = &mut self.dma else {
+            return false;
+        };
+        // The DMA can't use all of a large buffer
+        if self.size > dma.size() {
+            if self.count > 0 {
+                return false;
+            }
+            self.start = 0;
+            self.size = dma.size();
+        }
+        let (end, free) = (self.end(), self.size - self.count);
+        // The DMA would soon stop again, and starting it takes longer than receiving a few bytes without it
+        if free < self.size / 2 {
+            return false;
+        }
+        self.dma.as_mut().is_some_and(|dma| dma.prepare(end, free))
+    }
+
+    /// Have the DMA receive the next bytes, instead of the interrupt handler, if that's possible now. Before that,
+    /// [`Received::prepare_dma`] has to be successful.
+    ///
+    /// Bytes keep on arriving meanwhile. At high rates, there is only time for a few instructions until the next one gets lost.
+    fn start_dma(&mut self, regs: Usart) -> bool {
+        if self.reception != Reception::new() {
+            // The interrupt handler still has to find the place of a lost byte. If another one gets lost before that, it would never
+            // catch up at this rate, but the DMA can. So the bytes in between are lost too.
+            if !regs.if_().read().rxof() || !self.can_take_error() {
+                return false;
+            }
+            regs.cmd().write(|w| w.set_clearrx(true));
+            regs.ifc().write(|w| w.set_rxof(true));
+            self.reception = Reception::new();
+            self.push_error(Error::Overrun);
+        }
+
+        // The DMA must not take a byte which has an error. While one of the first two flags is set, it doesn't take any. So the
+        // flags have to be cleared before the look at the byte which is already there.
+        regs.ifc().write(|w| {
+            w.set_perr(true);
+            w.set_ferr(true);
+            w.set_rxfull(true);
+        });
+        let next = regs.rxdataxp().read();
+        let has_error = next.perrp() || next.ferrp();
+        if regs.if_().read().rxof() {
+            return false;
+        }
+        let Some(dma) = &mut self.dma else {
+            return false;
+        };
+        // If there is at most one byte by now, the next one which could get lost takes at least one more byte to arrive
+        let status = regs.status().read();
+        if status.rxfull() || (status.rxdatav() && has_error) {
+            return false;
+        }
+        dma.start();
+        true
+    }
+
+    /// Let the DMA continue in the space which is free, and return whether that was in time
+    fn extend_dma(&mut self) -> bool {
+        let (end, free) = (self.end(), self.size - self.count);
+        self.dma.as_mut().is_some_and(|dma| {
+            dma.extend(end, free);
+            !dma.has_stopped()
+        })
+    }
+
+    /// Have the interrupt handler receive the next bytes, instead of the DMA
+    fn stop_dma(&mut self) {
+        let end = self.end();
+        if let Some(dma) = &mut self.dma
+            && dma.is_running()
+        {
+            dma.stop();
+            self.count += dma.received(end);
+        }
+    }
 }
 
 /// `USARTn_IEN` bit: there is space for more bytes to send
@@ -121,7 +245,7 @@ const TX_READY: u32 = {
     ien.0
 };
 /// `USARTn_IEN` bit: everything was sent
-const TX_COMPLETE: u32 = {
+pub(super) const TX_COMPLETE: u32 = {
     let mut ien = Ien(0);
     ien.set_txc(true);
     ien.0
@@ -131,6 +255,23 @@ const RX_READY: u32 = {
     let mut ien = Ien(0);
     ien.set_rxdatav(true);
     ien.0
+};
+
+/// `USARTn_IEN` bits: the DMA may need help, see [`RxDma`]
+const RX_DMA_EVENTS: u32 = {
+    let mut ien = Ien(0);
+    ien.set_perr(true);
+    ien.set_ferr(true);
+    ien.set_rxof(true);
+    // The DMA hasn't taken the last two bytes, so it has probably stopped
+    ien.set_rxfull(true);
+    ien.0
+};
+/// `USARTn_CTRL` bit: no DMA requests after an error. This doesn't affect the ones of the transmitter
+const RX_DMA_STOPS_ON_ERROR: u32 = {
+    let mut ctrl = Ctrl(0);
+    ctrl.set_errsdma(true);
+    ctrl.0
 };
 
 /// Interrupt handler of the transmitter, to be bound to the TX interrupt of the UART with [`crate::bind_interrupts!`]
@@ -179,7 +320,8 @@ impl<T: Instance> interrupt::typelevel::Handler<T::TxInterrupt> for TxInterruptH
 /// ```
 ///
 /// It moves the received bytes to the buffer of the driver, and has to run before two more bytes have arrived. At 115200 baud, that's
-/// 170 µs. It takes about 350 cycles for a byte.
+/// 170 µs. It takes about 350 cycles for a byte. With [`UartRx::with_dma`], it only runs when the program waits for a byte, after an
+/// error, and when the buffer is almost full.
 pub struct RxInterruptHandler<T: Instance> {
     _phantom: PhantomData<T>,
 }
@@ -188,9 +330,16 @@ impl<T: Instance> interrupt::typelevel::Handler<T::RxInterrupt> for RxInterruptH
     unsafe fn on_interrupt() {
         let state = &STATES[T::INDEX];
         let mut has_news = false;
-        // Other interrupts can run between two bytes
-        while state.with_received(receive::<T>) {
-            has_news = true;
+        loop {
+            // Other interrupts can run between two bytes
+            match state.with_received(receive::<T>) {
+                Step::Received => has_news = true,
+                Step::Dma => {
+                    has_news = true;
+                    break;
+                }
+                Step::Nothing => break,
+            }
         }
         if has_news {
             state.rx_waker.wake();
@@ -198,36 +347,79 @@ impl<T: Instance> interrupt::typelevel::Handler<T::RxInterrupt> for RxInterruptH
     }
 }
 
-/// Take the next byte or error from the receiver, and return whether there was one. Has to be called in a critical section
-fn receive<T: Instance>(received: &mut Received) -> bool {
+/// What [`receive`] has done
+enum Step {
+    /// It has received something, and there can be more
+    Received,
+    /// The DMA receives, and may already have received something
+    Dma,
+    Nothing,
+}
+
+/// Do the next thing which the receiver needs. Has to be called in a critical section
+#[inline]
+fn receive<T: Instance>(received: &mut Received) -> Step {
     let regs = T::REGS;
+    if received.dma.is_some()
+        && let Some(step) = receive_with_dma(received, regs)
+    {
+        return step;
+    }
     // The driver enables the interrupt after it has set up the buffer
     if !regs.ien().read().rxdatav() {
-        return false;
+        return Step::Nothing;
     }
 
-    // There is only space for one error, and for others which follow it directly
-    let can_take_error = match received.error {
-        Some((_, position)) => position == received.count,
-        None => true,
-    };
+    let can_take_error = received.can_take_error();
     let next = match received.is_full() {
         true => Next::Blocked,
         false => received.reception.next(regs, can_take_error),
     };
     match next {
         Next::Byte(byte) => received.push(byte),
-        Next::Error(error) => {
-            received.error.get_or_insert((error, received.count));
-        }
-        Next::Nothing => return false,
+        Next::Error(error) => received.push_error(error),
+        Next::Nothing => return Step::Nothing,
         // The receiver keeps the rest until the driver has made space for it
         Next::Blocked => {
             regs.ien().sc_clear(RX_READY);
-            return false;
+            return Step::Nothing;
         }
     }
-    true
+    Step::Received
+}
+
+/// Same as [`receive`], for a driver with a DMA channel. `None` if the next byte or error has to be received without it
+#[inline(never)]
+fn receive_with_dma(received: &mut Received, regs: Usart) -> Option<Step> {
+    let is_enabled = regs.ien().read().rxdatav();
+    if received.is_dma_running() {
+        let flags = regs.if_().read();
+        // Before the look at the channel, which could stop in between
+        regs.ifc().write(|w| w.set_rxfull(true));
+        let has_stopped = received.dma.as_ref().is_some_and(RxDma::has_stopped);
+        if !(flags.perr() || flags.ferr() || flags.rxof() || has_stopped) {
+            // Once a byte has arrived, this isn't needed any more until the program waits for the next one
+            regs.ien().sc_clear(RX_READY);
+            return Some(if is_enabled { Step::Dma } else { Step::Nothing });
+        }
+
+        received.stop_dma();
+        regs.ien().sc_clear(RX_DMA_EVENTS);
+        regs.ien().sc_set(RX_READY);
+        if flags.rxof() && !regs.status().read().rxdatav() {
+            // The DMA was too late, but has already taken the bytes from before the lost one
+            regs.ifc().write(|w| w.set_rxof(true));
+            received.reception.overrun = true;
+        }
+        return Some(Step::Received);
+    }
+
+    if is_enabled && received.prepare_dma() && received.start_dma(regs) {
+        regs.ien().sc_clear(RX_READY);
+        regs.ien().sc_set(RX_DMA_EVENTS);
+        return Some(Step::Dma);
+    }
+    None
 }
 
 /// Async UART
@@ -285,6 +477,24 @@ impl<'d, T: Instance> Uart<'d, T> {
         }
     }
 
+    /// Have the DMA move the bytes, instead of the CPU
+    ///
+    /// See [`UartTx::with_dma`] and [`UartRx::with_dma`]. The channels can have any numbers, but the lower one has the higher
+    /// priority, so it's best for the receiver.
+    ///
+    /// ```rust,ignore
+    /// let dma = Dma::init(p.Ldma, Irqs);
+    /// let uart = Uart::new(p.Usart0, Irqs, p.PA0, p.PA1, &mut rx_buffer, baud, &Config::default())
+    ///     .with_dma(dma.ch1, dma.ch0);
+    /// ```
+    #[must_use]
+    pub fn with_dma(self, tx: Channel, rx: Channel) -> Self {
+        Self {
+            tx: self.tx.with_dma(tx),
+            rx: self.rx.with_dma(rx),
+        }
+    }
+
     /// Change the baud rate. Flush the transmitter first
     pub fn set_baud(&mut self, baud: Baud) {
         self.rx.set_baud(baud);
@@ -312,10 +522,14 @@ impl<'d, T: Instance> Uart<'d, T> {
 ///
 /// `write` returns as soon as the hardware has taken the first bytes, at most two. If it's cancelled, it hasn't sent anything. After
 /// a cancelled `write_all`, it isn't known how much was sent. The task wakes up for every two bytes.
+///
+/// With [`UartTx::with_dma`], `write` returns when the hardware has taken all the bytes, or the first 2048 ones, and the task only
+/// wakes up once. If it's cancelled, it has already sent some of them.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct UartTx<'d, T: Instance> {
     transmitter: Transmitter<'d, T>,
+    dma: Option<Channel>,
 }
 
 impl<'d, T: Instance> UartTx<'d, T> {
@@ -340,7 +554,22 @@ impl<'d, T: Instance> UartTx<'d, T> {
         T::TxInterrupt::unpend();
         // SAFETY: the interrupt is bound to `TxInterruptHandler` (checked by the `Binding`)
         unsafe { T::TxInterrupt::enable() };
-        Self { transmitter }
+        Self {
+            transmitter,
+            dma: None,
+        }
+    }
+
+    /// Have the DMA send the bytes, so that the task wakes up less often
+    ///
+    /// The functions of [`embedded_io::Write`] and a `write` of less than 7 bytes don't use the DMA, since it would take longer to
+    /// set it up.
+    #[must_use]
+    pub fn with_dma(mut self, mut channel: Channel) -> Self {
+        channel.reset();
+        channel.set_peripheral_req(T::TX_REQUEST);
+        self.dma = Some(channel);
+        self
     }
 
     /// Only send while the other device keeps CTS low
@@ -374,6 +603,20 @@ impl<'d, T: Instance> UartTx<'d, T> {
         })
     }
 
+    /// Send the first bytes over the DMA, and return how many. It can be none
+    async fn send_with_dma(&mut self, bytes: &[u8]) -> usize {
+        let Some(mut transfer) = self
+            .dma
+            .as_mut()
+            .and_then(|channel| TxTransfer::<T>::start(channel, bytes))
+        else {
+            return 0;
+        };
+        poll_fn(|cx| transfer.poll(cx)).await;
+        // Less than all of them after a DMA error, which only happens if the DMA can't access the memory
+        transfer.stop()
+    }
+
     /// Whether the interrupt handler still has to find out that everything is sent
     fn is_sending(&self) -> bool {
         self.transmitter.peri.regs().ien().read().txc()
@@ -398,6 +641,10 @@ impl<T: Instance> embedded_io_async::Write for UartTx<'_, T> {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
         if buf.is_empty() {
             return Ok(0);
+        }
+        let count = self.send_with_dma(buf).await;
+        if count > 0 {
+            return Ok(count);
         }
         poll_fn(|cx| {
             STATES[T::INDEX].tx_waker.register(cx.waker());
@@ -493,6 +740,32 @@ impl<'d, T: Instance> UartRx<'d, T> {
         Self { receiver }
     }
 
+    /// Have the DMA receive the bytes, so that they also arrive at high rates, and while the interrupts are late
+    ///
+    /// The DMA fills at least 3/4 of the empty buffer without any help, and then the interrupt handler the rest, until the program
+    /// has read half of it. The handler has to run before one more byte has arrived then, so at high rates, the buffer should be
+    /// twice as large as what arrives until the program reads it. The driver only uses the first 8192 bytes of a larger one, and
+    /// doesn't use the DMA if there are less than 4.
+    ///
+    /// Everything else stays the same, also the places of the errors, except if the DMA itself is too late for a byte. This can
+    /// happen above 1/16 of the UART's clock, while the DMA also [copies memory](Channel::memory_transfer). The place of
+    /// [`Error::Overrun`] is only approximate then.
+    #[must_use]
+    pub fn with_dma(self, channel: Channel) -> Self {
+        let regs = self.receiver.peri.regs();
+        regs.ctrl().sc_set(RX_DMA_STOPS_ON_ERROR);
+        STATES[T::INDEX].with_received(|received| {
+            // In case it already had another channel
+            received.stop_dma();
+            received.dma = RxDma::new::<T>(channel, received.buffer, received.size);
+            regs.ien().sc_clear(RX_DMA_EVENTS);
+            regs.ien().sc_set(RX_READY);
+        });
+        // The interrupt handler starts it
+        T::RxInterrupt::pend();
+        self
+    }
+
     /// Keep RTS low as long as there is space for another byte
     #[must_use]
     pub fn with_rts(mut self, rts: Peri<'d, impl RtsPin<T>>) -> Self {
@@ -512,10 +785,13 @@ impl<'d, T: Instance> UartRx<'d, T> {
 
     /// The bytes before the next error, or that error. `None` if nothing has arrived
     fn received(&mut self) -> Option<Result<&[u8], Error>> {
-        let bytes = STATES[T::INDEX].with_received(|received| received.first_bytes());
+        let bytes = STATES[T::INDEX].with_received(|received| {
+            received.count_dma();
+            received.first_bytes()
+        });
         match bytes {
-            // SAFETY: the interrupt handler has written these bytes, and doesn't change them before they are removed, which needs
-            // the `&mut self`
+            // SAFETY: the interrupt handler or the DMA has written these bytes, and doesn't change them before they are removed,
+            // which needs the `&mut self`
             Some(Ok(bytes)) => Some(Ok(unsafe { bytes.as_ref() })),
             Some(Err(error)) => {
                 self.update(|received| received.error = None);
@@ -527,7 +803,10 @@ impl<'d, T: Instance> UartRx<'d, T> {
 
     /// Whether [`UartRx::received`] would return something
     fn has_received(&self) -> bool {
-        STATES[T::INDEX].with_received(|received| !received.is_empty())
+        STATES[T::INDEX].with_received(|received| {
+            received.count_dma();
+            received.first_bytes().is_some()
+        })
     }
 
     /// Copy what [`UartRx::received`] returns
@@ -549,12 +828,23 @@ impl<'d, T: Instance> UartRx<'d, T> {
         self.update(|received| received.remove(count));
     }
 
-    /// Make space for another byte or error, for which the interrupt handler may be waiting
+    /// Make space for another byte or error, for which the interrupt handler or the DMA may be waiting
     fn update(&mut self, change: impl FnOnce(&mut Received)) {
         STATES[T::INDEX].with_received(|received| {
+            received.count_dma();
             change(received);
-            // This causes an interrupt right away if the receiver still has a byte
-            self.receiver.peri.regs().ien().sc_set(RX_READY);
+            let is_waiting = match received.is_dma_running() {
+                true => !received.extend_dma(),
+                false => {
+                    // This causes an interrupt right away if the receiver still has a byte
+                    self.receiver.peri.regs().ien().sc_set(RX_READY);
+                    received.dma.is_some()
+                }
+            };
+            if is_waiting {
+                // The interrupt handler starts the DMA again, before the next byte arrives
+                T::RxInterrupt::pend();
+            }
         });
     }
 
@@ -567,6 +857,11 @@ impl<'d, T: Instance> UartRx<'d, T> {
     async fn wait(&mut self) {
         poll_fn(|cx| {
             STATES[T::INDEX].rx_waker.register(cx.waker());
+            if self.has_received() {
+                return Poll::Ready(());
+            }
+            // The DMA takes the next byte without an interrupt if this one isn't enabled
+            self.receiver.peri.regs().ien().sc_set(RX_READY);
             match self.has_received() {
                 true => Poll::Ready(()),
                 false => Poll::Pending,
@@ -578,8 +873,13 @@ impl<'d, T: Instance> UartRx<'d, T> {
 
 impl<T: Instance> Drop for UartRx<'_, T> {
     fn drop(&mut self) {
-        // The interrupt handler doesn't use the buffer any more after that
-        self.receiver.peri.regs().ien().sc_clear(RX_READY);
+        // The interrupt handler and the DMA don't use the buffer any more after that
+        STATES[T::INDEX].with_received(|received| {
+            let ien = self.receiver.peri.regs().ien();
+            ien.sc_clear(RX_READY | RX_DMA_EVENTS);
+            received.stop_dma();
+            received.dma = None;
+        });
     }
 }
 

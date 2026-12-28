@@ -194,6 +194,7 @@ be bound. Features which start with `_` are private.
 | `usart::spi::dma`             | `Spi::new(parts, &config, tx_channel, rx_channel)`                                       | `SpiBus`, async `SpiBus` |
 | `usart::uart`                 | `UartBlocking::new(p.Usart0, tx, rx, baud, &config)`, or only one half of it             | `embedded-io`, see below |
 | the same, with Embassy        | `Uart::new(p.Usart0, Irqs, tx, rx, &mut rx_buffer, baud, &config)`                       | the same, and async      |
+| the same, over DMA            | the same, then `.with_dma(tx_channel, rx_channel)`                                       | the same                 |
 | `i2c`                         | `I2cBlocking::new(p.I2c0, &clocks, scl, sda, &config)`                                   | `I2c`                    |
 | `i2c` with an Embassy feature | `I2c::new(p.I2c0, Irqs, &clocks, scl, sda, &config)`                                     | `I2c`, async `I2c`       |
 | `i2c::dma`                    | the same, then `.with_dma(tx_channel, rx_channel)`                                       | `I2c`, async `I2c`       |
@@ -225,8 +226,12 @@ supported yet either.
 - UART: `UartRxBlocking` only has the 3 bytes of the hardware as its buffer. A program which does something else meanwhile needs the
   async `UartRx`, or flow control.
 - UART: its interrupt handler must not be delayed for longer than two bytes take, which is 170 µs at 115200 baud. Otherwise bytes
-  get lost, and `read` returns `Error::Overrun` in their place.
+  get lost, and `read` returns `Error::Overrun` in their place. `with_dma` removes this limit.
+- UART over DMA: the buffer should be twice as large as what arrives until the program reads it, since the DMA alone only fills 3/4 of
+  it. For the rest, the interrupt handler only has as long as one byte takes. Above 1/16 of the UART's clock, bytes can get lost
+  while the DMA also copies memory.
 - UART: `read` returns what has arrived, at least one byte. For a pause between two messages, use `with_timeout` with `read`.
+- UART: each byte wakes up a task which waits in `read`, also with the DMA. To sleep longer, wait for some time before the next `read`.
 - UART in deep sleep: a receiver keeps the chip in EM1 as long as it exists. So does `UartTxBlocking::write` without `flush`.
 - `Timer`, `Pwm` and `Delay` each take a whole timer, so PWM and delays need two timers.
 - The PWM drivers also take a frequency in Hz (`new_with_frequency`, `set_frequency`), up to half the clock of the timer. It's
