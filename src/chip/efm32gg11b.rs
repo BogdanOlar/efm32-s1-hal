@@ -3,6 +3,7 @@
 use crate::{
     acmp,
     cmu::{ClkOut0Pin, ClkOut1Pin},
+    i2c::{self, SclPin, SdaPin},
     timer::{self, ChannelPin},
     timer_le::{self, OutPin},
     usart::{
@@ -405,6 +406,12 @@ acmp::impl_instances!(
     Acmp1: ACMP1, 1, ACMP0;
     Acmp2: ACMP2, 2, ACMP2;
     Acmp3: ACMP3, 3, ACMP2;
+);
+
+i2c::impl_instances!(
+    I2c0: I2C0, 0, I2C0, I2c0TxBl, I2c0RxDataAvl;
+    I2c1: I2C1, 1, I2C1, I2c1TxBl, I2c1RxDataAvl;
+    I2c2: I2C2, 2, I2C2, I2c2TxBl, I2c2RxDataAvl;
 );
 
 // The WTIMERs, which count 32 bits, have no driver yet
@@ -1028,6 +1035,24 @@ impl_locations!(CsPin<Usart4> => [
 ]);
 impl_locations!(CsPin<Usart5> => [
     0 PB13, 1 PD14, 2 PF12, 3 PH13,
+]);
+impl_locations!(SclPin<I2c0> => [
+    0 PA1, 1 PD7, 2 PC7, 3 PD15, 4 PC1, 5 PF1, 6 PE13, 7 PE5,
+]);
+impl_locations!(SclPin<I2c1> => [
+    0 PC5, 1 PB12, 2 PE1, 3 PD5, 4 PF2, 5 PH12, 6 PH14, 7 PI3,
+]);
+impl_locations!(SclPin<I2c2> => [
+    0 PF5, 1 PC15, 2 PF11, 3 PF12, 4 PF14, 5 PF3, 6 PC13, 7 PI5,
+]);
+impl_locations!(SdaPin<I2c0> => [
+    0 PA0, 1 PD6, 2 PC6, 3 PD14, 4 PC0, 5 PF0, 6 PE12, 7 PE4,
+]);
+impl_locations!(SdaPin<I2c1> => [
+    0 PC4, 1 PB11, 2 PE0, 3 PD4, 4 PC11, 5 PH11, 6 PH13, 7 PI2,
+]);
+impl_locations!(SdaPin<I2c2> => [
+    0 PE8, 1 PC14, 2 PF10, 3 PF4, 4 PF13, 5 PF15, 6 PC12, 7 PI4,
 ]);
 impl_locations!(ClkOut0Pin => [
     0 PA2, 1 PC12, 2 PD7, 3 PG2, 4 PF2, 5 PA12,

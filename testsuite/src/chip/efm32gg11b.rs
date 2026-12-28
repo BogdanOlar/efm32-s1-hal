@@ -4,6 +4,7 @@
 //! [`for_each_usart!`](crate::for_each_usart).
 
 use efm32_s1_hal::{
+    interrupt,
     pac::{self, msc::vals::Mode},
     peripherals,
 };
@@ -26,6 +27,10 @@ macro_rules! peri {
     ($p:ident, SPI1_CLK) => { $p.PG8 };
     ($p:ident, SPI1_TX) => { $p.PG6 };
     ($p:ident, SPI1_RX) => { $p.PG7 };
+    // An I2C. The pins have different numbers.
+    ($p:ident, I2C) => { $p.I2c1 };
+    ($p:ident, I2C_SCL) => { $p.PC5 };
+    ($p:ident, I2C_SDA) => { $p.PC4 };
     // A timer with 3 channels, and one with 4. The PWM outputs of a timer may share a pin.
     ($p:ident, TIMER_3CH) => { $p.Timer0 };
     ($p:ident, TIMER_3CH_CC0) => { $p.PC4 };
@@ -82,6 +87,10 @@ pub const SPI0_REGS: pac::usart::Usart = pac::USART4;
 pub type Spi1 = peripherals::Usart3;
 /// Registers of `peri!(p, SPI1)`
 pub const SPI1_REGS: pac::usart::Usart = pac::USART3;
+/// Type of `peri!(p, I2C)`
+pub type I2c = peripherals::I2c1;
+/// Interrupt of `peri!(p, I2C)`
+pub type I2cInterrupt = interrupt::typelevel::I2C1;
 /// Registers of `peri!(p, TIMER_3CH)`
 pub const TIMER_3CH_REGS: pac::timer::Timer = pac::TIMER0;
 

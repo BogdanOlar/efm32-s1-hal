@@ -10,7 +10,10 @@
 use defmt_rtt as _;
 use efm32_s1_hal::{cmu::ClockConfig, Peripherals};
 
+#[cfg(feature = "efemb")]
+pub mod block;
 pub mod buf;
+pub mod i2c;
 pub mod pin;
 pub mod race;
 pub mod spi;
@@ -47,6 +50,9 @@ pub fn clock_config() -> ClockConfig {
     #[cfg(not(feature = "_board"))]
     return ClockConfig::default();
 }
+
+/// Highest frequency of the core clock with [`clock_config`], for delays which may be longer
+pub const CORE_CLOCK_MAX: u32 = 50_000_000;
 
 /// Enable the core cycle counter (`DWT::cycle_count()`)
 pub fn enable_cycle_counter() {

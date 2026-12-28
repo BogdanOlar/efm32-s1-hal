@@ -1,6 +1,9 @@
 //! Silicon Labs SLSTK3701A, the EFM32GG11 starter kit
 
-use efm32_s1_hal::pac::msc::vals::Mode;
+use efm32_s1_hal::{pac::msc::vals::Mode, peripherals};
+
+#[path = "si7021.rs"]
+pub mod si7021;
 
 /// Frequency of the high frequency crystal
 pub const HFXO: u32 = 50_000_000;
@@ -8,3 +11,17 @@ pub const HFXO: u32 = 50_000_000;
 pub const HFXO_WAIT_STATES: Mode = Mode::Ws2;
 /// Frequency of the low frequency crystal
 pub const LFXO: u32 = 32_768;
+
+/// The I2C bus of the Si7021 sensor: `sensor!(p, SCL)` is `p.PI5`
+#[rustfmt::skip]
+#[macro_export]
+macro_rules! sensor {
+    ($p:ident, I2C) => { $p.I2c2 };
+    ($p:ident, SCL) => { $p.PI5 };
+    ($p:ident, SDA) => { $p.PI4 };
+    // The sensor and the pull-up resistors of the bus are powered while this pin is high
+    ($p:ident, ENABLE) => { $p.PB3 };
+}
+
+/// Type of `sensor!(p, I2C)`
+pub type SensorI2c = peripherals::I2c2;

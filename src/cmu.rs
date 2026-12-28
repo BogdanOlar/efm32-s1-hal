@@ -445,6 +445,7 @@ pub(crate) enum PeripheralClock {
     Acmp(usize),
     Gpcrc,
     Gpio,
+    I2c(usize),
     Ldma,
     /// Interface for the bus access to the Low Energy peripherals
     Le,
@@ -474,6 +475,7 @@ impl PeripheralClock {
             Self::Acmp(n) => Self::REGS.hfperclken0().read().acmp(n),
             Self::Gpcrc => Self::REGS.hfbusclken0().read().gpcrc(),
             Self::Gpio => Self::REGS.hfbusclken0().read().gpio(),
+            Self::I2c(n) => Self::REGS.hfperclken0().read().i2c(n),
             Self::Ldma => Self::REGS.hfbusclken0().read().ldma(),
             Self::Le => Self::REGS.hfbusclken0().read().le(),
             Self::LeTimer(n) => Self::REGS.lfaclken0().read().letimer(n),
@@ -508,6 +510,7 @@ impl PeripheralClock {
             Self::Acmp(n) => Self::REGS.hfperclken0().modify(|w| w.set_acmp(n, enabled)),
             Self::Gpcrc => Self::REGS.hfbusclken0().modify(|w| w.set_gpcrc(enabled)),
             Self::Gpio => Self::REGS.hfbusclken0().modify(|w| w.set_gpio(enabled)),
+            Self::I2c(n) => Self::REGS.hfperclken0().modify(|w| w.set_i2c(n, enabled)),
             Self::Ldma => Self::REGS.hfbusclken0().modify(|w| w.set_ldma(enabled)),
             Self::Le => Self::REGS.hfbusclken0().modify(|w| w.set_le(enabled)),
             Self::LeTimer(n) => Self::REGS.lfaclken0().modify(|w| w.set_letimer(n, enabled)),

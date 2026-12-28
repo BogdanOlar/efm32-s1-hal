@@ -5,6 +5,7 @@
 use crate::{
     acmp,
     cmu::{ClkOut0Pin, ClkOut1Pin},
+    i2c::{self, SclPin, SdaPin},
     timer::{self, ChannelPin},
     timer_le::{self, OutPin},
     usart::{
@@ -265,6 +266,11 @@ pub(crate) fn hf_bus_divider(_cmu: crate::pac::cmu::Cmu) -> u32 {
 acmp::impl_instances!(
     Acmp0: ACMP0, 0, ACMP0;
     Acmp1: ACMP1, 1, ACMP0;
+);
+
+i2c::impl_instances!(
+    I2c0: I2C0, 0, I2C0, I2c0TxBl, I2c0RxDataAvl;
+    I2c1: I2C1, 1, I2C1, I2c1TxBl, I2c1RxDataAvl;
 );
 
 // The WTIMERs, which count 32 bits, have no driver yet
@@ -542,12 +548,12 @@ pub(crate) use prs_sources;
 
 // ==== Routing locations of the pins (alternate functions in the datasheet) ====
 
-impl_locations!(ChannelPin<Timer0, 0>, ChannelPin<Timer1, 0>, OutPin<LeTimer0, 0>, TxPin<Usart0>, TxPin<Usart1> => [
+impl_locations!(ChannelPin<Timer0, 0>, ChannelPin<Timer1, 0>, OutPin<LeTimer0, 0>, TxPin<Usart0>, TxPin<Usart1>, SdaPin<I2c0> => [
     0 PA0, 1 PA1, 2 PA2, 3 PA3, 4 PA4, 5 PA5, 6 PB11, 7 PB12, 8 PB13, 9 PB14, 10 PB15, 11 PC6,
     12 PC7, 13 PC8, 14 PC9, 15 PC10, 16 PC11, 17 PD9, 18 PD10, 19 PD11, 20 PD12, 21 PD13, 22 PD14,
     23 PD15, 24 PF0, 25 PF1, 26 PF2, 27 PF3, 28 PF4, 29 PF5, 30 PF6, 31 PF7,
 ]);
-impl_locations!(ChannelPin<Timer0, 1>, ChannelPin<Timer1, 1>, OutPin<LeTimer0, 1>, RxPin<Usart0>, RxPin<Usart1> => [
+impl_locations!(ChannelPin<Timer0, 1>, ChannelPin<Timer1, 1>, OutPin<LeTimer0, 1>, RxPin<Usart0>, RxPin<Usart1>, SclPin<I2c0> => [
     0 PA1, 1 PA2, 2 PA3, 3 PA4, 4 PA5, 5 PB11, 6 PB12, 7 PB13, 8 PB14, 9 PB15, 10 PC6, 11 PC7,
     12 PC8, 13 PC9, 14 PC10, 15 PC11, 16 PD9, 17 PD10, 18 PD11, 19 PD12, 20 PD13, 21 PD14, 22 PD15,
     23 PF0, 24 PF1, 25 PF2, 26 PF3, 27 PF4, 28 PF5, 29 PF6, 30 PF7, 31 PA0,
@@ -601,6 +607,16 @@ impl_locations!(CsPin<Usart3> => [
     0 PD11, 1 PD12, 2 PD13, 3 PD14, 4 PD15, 5 PI2, 6 PI3, 7 PB6, 8 PB7, 9 PB8, 10 PB9, 11 PB10,
     12 PB11, 13 PJ14, 14 PJ15, 15 PC0, 16 PC1, 17 PC2, 18 PC3, 19 PC4, 20 PC5, 21 PF11, 22 PF12,
     23 PF13, 24 PF14, 25 PF15, 26 PK0, 27 PK1, 28 PK2, 29 PD8, 30 PD9, 31 PD10,
+]);
+impl_locations!(SclPin<I2c1> => [
+    0 PA7, 1 PA8, 2 PA9, 3 PI2, 4 PI3, 5 PB6, 6 PB7, 7 PB8, 8 PB9, 9 PB10, 10 PJ14, 11 PJ15,
+    12 PC0, 13 PC1, 14 PC2, 15 PC3, 16 PC4, 17 PC5, 18 PC10, 19 PC11, 20 PF8, 21 PF9, 22 PF10,
+    23 PF11, 24 PF12, 25 PF13, 26 PF14, 27 PF15, 28 PK0, 29 PK1, 30 PK2, 31 PA6,
+]);
+impl_locations!(SdaPin<I2c1> => [
+    0 PA6, 1 PA7, 2 PA8, 3 PA9, 4 PI2, 5 PI3, 6 PB6, 7 PB7, 8 PB8, 9 PB9, 10 PB10, 11 PJ14,
+    12 PJ15, 13 PC0, 14 PC1, 15 PC2, 16 PC3, 17 PC4, 18 PC5, 19 PC10, 20 PC11, 21 PF8, 22 PF9,
+    23 PF10, 24 PF11, 25 PF12, 26 PF13, 27 PF14, 28 PF15, 29 PK0, 30 PK1, 31 PK2,
 ]);
 impl_locations!(ClkOut0Pin => [
     0 PA1, 1 PB15, 2 PC6, 3 PC11, 4 PD9, 5 PD14, 6 PF2, 7 PF7,

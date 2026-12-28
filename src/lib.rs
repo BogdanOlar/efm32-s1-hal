@@ -30,6 +30,7 @@ pub mod cmu;
 pub mod crc;
 pub mod dma;
 pub mod gpio;
+pub mod i2c;
 pub mod prs;
 pub mod rtcc;
 pub mod timer;

@@ -167,11 +167,13 @@ be bound. Features which start with `_` are private.
 | `dma` | `Dma::init(p.Ldma, Irqs)`, then `ch0`..`ch7` (EFM32GG11B: `ch23`, EFM32GG12B: `ch11`) | |
 | `usart::spi` | `SpiBlocking::new(Parts::new(p.Usart0, clk, tx, rx), &config)` | `SpiBus` |
 | `usart::spi::dma` | `Spi::new(parts, &config, tx_channel, rx_channel)` | `SpiBus`, async `SpiBus` |
+| `i2c` | `I2cBlocking::new(p.I2c0, &clocks, scl, sda, &config)` | `I2c` |
+| `i2c` with an Embassy feature | `I2c::new(p.I2c0, Irqs, &clocks, scl, sda, &config)` | `I2c`, async `I2c` |
 | `prs` | `Prs::new(p.Prs).split()` | |
 | `crc` | `Driver::new(p.Gpcrc).into_algo_16(&algo)` or `.into_algo_32(&algo)` | |
 | `cmu` | `Cmu::new(p.Cmu)` | |
 
-There are no drivers yet for I2C, UART, LEUART, ADC, IDAC, PCNT, WDOG, CRYOTIMER, CRYPTO and EMU (sleep modes), nor for
+There are no drivers yet for UART, LEUART, ADC, IDAC, PCNT, WDOG, CRYOTIMER, CRYPTO and EMU (sleep modes), nor for
 the peripherals which the EFM32PG1B doesn't have, such as WTIMER, USB, ETH or QSPI. Their singletons exist, but do nothing.
 
 ### Pitfalls
@@ -182,6 +184,10 @@ the peripherals which the EFM32PG1B doesn't have, such as WTIMER, USB, ETH or QS
   transfers can fail, according to the errata USART_E201, which has no workaround.
 - DMA on the EFM32PG12B and EFM32JG12B of revision A: the buffers have to be in the first 64 KB of the RAM (errata RAM_E201).
 - The SPI drivers don't control the chip select: use an `Output`, for example with `embedded-hal-bus`.
+- I2C: only as the master, and as the only one on the bus (errata I2C_E203). Both lines need pull-up resistors. The ones of the
+  chip (`Config::with_pull_ups`) are only enough for short wires at 100 kHz.
+- I2C: a transfer fails with `Error::Timeout` if a device holds a line low for longer than `Config::with_timeout`, by default
+  1 s. Some sensors stretch the clock during a whole measurement.
 - `Timer`, `Pwm` and `Delay` each take a whole timer, so PWM and delays need two timers.
 - The PWM drivers also take a frequency in Hz (`new_with_frequency`, `set_frequency`), up to half the clock of the timer. It's
   rounded to a whole number of timer ticks, which makes a difference near the upper end.
@@ -301,6 +307,8 @@ which needs it.
   reference.
 - Loop over a few values which reach the different paths of the driver, rather than listing many cases. The checks in
   `src/spi.rs` run on every SPI driver.
+- The device for the I2C chip tests is a program, `testsuite/src/i2c.rs`, on the same pins as the driver. It logs everything
+  on the bus, and can also misbehave. It only keeps up at 100 kHz: the higher speeds need the sensor of a board.
 - Keep large buffers out of the futures of async tests, which would overflow the RAM.
 - A bug fix comes with a test which fails without it.
 - Each test runs after a reset, and gets the peripherals from the `#[init]` function.

@@ -79,6 +79,10 @@ name = "gpio"
 harness = false
 
 [[test]]
+name = "i2c"
+harness = false
+
+[[test]]
 name = "part"
 harness = false
 
@@ -112,6 +116,12 @@ required-features = ["efemb"]
 [[test]]
 name = "board_clocks"
 path = "tests/board/clocks.rs"
+harness = false
+required-features = ["_board"]
+
+[[test]]
+name = "board_si7021"
+path = "tests/board/si7021.rs"
 harness = false
 required-features = ["_board"]
 

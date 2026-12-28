@@ -289,6 +289,7 @@ defmt = [
     "dep:defmt",
     "efm32-s1-pac?/defmt",
     "embassy-hal-internal/defmt",
+    "embedded-hal/defmt-03",
 ]
 #! ### Module level debugging
 ## Print out some `info!()` about events related to Spi DMA transaction, through `defmt` or `log` (whichever is enabled)

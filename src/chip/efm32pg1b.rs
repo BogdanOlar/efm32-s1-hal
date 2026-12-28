@@ -5,6 +5,7 @@
 use crate::{
     acmp,
     cmu::{ClkOut0Pin, ClkOut1Pin},
+    i2c::{self, SclPin, SdaPin},
     timer::{self, ChannelPin},
     timer_le::{self, OutPin},
     usart::{
@@ -202,6 +203,10 @@ acmp::impl_instances!(
     Acmp1: ACMP1, 1, ACMP0;
 );
 
+i2c::impl_instances!(
+    I2c0: I2C0, 0, I2C0, I2c0TxBl, I2c0RxDataAvl;
+);
+
 timer::impl_instances!(
     Timer0: TIMER0, 0, Channels3;
     Timer1: TIMER1, 1, Channels4;
@@ -397,12 +402,12 @@ pub(crate) use prs_sources;
 
 // ==== Routing locations of the pins (alternate functions in the datasheet) ====
 
-impl_locations!(ChannelPin<Timer0, 0>, ChannelPin<Timer1, 0>, OutPin<LeTimer0, 0>, TxPin<Usart0>, TxPin<Usart1> => [
+impl_locations!(ChannelPin<Timer0, 0>, ChannelPin<Timer1, 0>, OutPin<LeTimer0, 0>, TxPin<Usart0>, TxPin<Usart1>, SdaPin<I2c0> => [
     0 PA0, 1 PA1, 2 PA2, 3 PA3, 4 PA4, 5 PA5, 6 PB11, 7 PB12, 8 PB13, 9 PB14, 10 PB15, 11 PC6,
     12 PC7, 13 PC8, 14 PC9, 15 PC10, 16 PC11, 17 PD9, 18 PD10, 19 PD11, 20 PD12, 21 PD13, 22 PD14,
     23 PD15, 24 PF0, 25 PF1, 26 PF2, 27 PF3, 28 PF4, 29 PF5, 30 PF6, 31 PF7,
 ]);
-impl_locations!(ChannelPin<Timer0, 1>, ChannelPin<Timer1, 1>, OutPin<LeTimer0, 1>, RxPin<Usart0>, RxPin<Usart1> => [
+impl_locations!(ChannelPin<Timer0, 1>, ChannelPin<Timer1, 1>, OutPin<LeTimer0, 1>, RxPin<Usart0>, RxPin<Usart1>, SclPin<I2c0> => [
     0 PA1, 1 PA2, 2 PA3, 3 PA4, 4 PA5, 5 PB11, 6 PB12, 7 PB13, 8 PB14, 9 PB15, 10 PC6, 11 PC7,
     12 PC8, 13 PC9, 14 PC10, 15 PC11, 16 PD9, 17 PD10, 18 PD11, 19 PD12, 20 PD13, 21 PD14, 22 PD15,
     23 PF0, 24 PF1, 25 PF2, 26 PF3, 27 PF4, 28 PF5, 29 PF6, 30 PF7, 31 PA0,

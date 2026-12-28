@@ -13,6 +13,10 @@ efm32_s1_hal::bind_interrupts!(struct Irqs {
     // LeTimer0 is the embassy time driver if the `efemb` feature is enabled
     #[cfg(not(feature = "efemb"))]
     LETIMER0 => efm32_s1_hal::timer_le::InterruptHandler<efm32_s1_hal::peripherals::LeTimer0>;
+    #[cfg(all(feature = "efemb", feature = "efm32pg1b"))]
+    I2C0 => efm32_s1_hal::i2c::InterruptHandler<testsuite::chip::I2c>;
+    #[cfg(all(feature = "efemb", feature = "efm32gg11b"))]
+    I2C1 => efm32_s1_hal::i2c::InterruptHandler<testsuite::chip::I2c>;
 });
 
 #[embedded_test::tests]
@@ -24,6 +28,7 @@ mod tests {
         cmu::{Cmu, LfClockSource},
         dma::Dma,
         gpio::{Gpio, Input, Pull},
+        i2c::{self, I2cBlocking},
         prs::Prs,
         rtcc::{self, RtTimer},
         timer::{self, delay::Delay, pwm::Pwm, Timer},
@@ -102,5 +107,35 @@ mod tests {
         );
         info!("{}", parts);
         info!("{}", Spi::new(parts, &Config::default(), dma.ch1, dma.ch0));
+    }
+
+    #[test]
+    #[timeout(5)]
+    fn i2c(mut p: Peripherals) {
+        let clocks = Cmu::new(p.Cmu).freeze();
+        let config = i2c::Config::new(i2c::Speed::Fast);
+        info!("{}", config);
+        info!(
+            "{}",
+            I2cBlocking::new(
+                peri!(p, I2C).reborrow(),
+                &clocks,
+                peri!(p, I2C_SCL).reborrow(),
+                peri!(p, I2C_SDA).reborrow(),
+                &config
+            )
+        );
+        #[cfg(feature = "efemb")]
+        info!(
+            "{}",
+            i2c::I2c::new(
+                peri!(p, I2C),
+                Irqs,
+                &clocks,
+                peri!(p, I2C_SCL),
+                peri!(p, I2C_SDA),
+                &config
+            )
+        );
     }
 }

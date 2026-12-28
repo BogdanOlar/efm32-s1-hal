@@ -57,6 +57,59 @@ impl PinId {
         });
     }
 
+    /// Number of the port
+    pub fn port(self) -> usize {
+        self.port
+    }
+
+    /// Number of the pin
+    pub fn number(self) -> u8 {
+        self.pin
+    }
+
+    fn mask(self) -> u16 {
+        1 << self.pin
+    }
+
+    /// Enable the external interrupt with the number of the pin, on both edges
+    ///
+    /// The interrupt handler has to clear the flags itself.
+    pub fn enable_external_interrupt(self) {
+        let gpio = pac::GPIO;
+        let shift = (self.pin % 8) * 4;
+        let set = |register: &mut u32, value: u32| {
+            *register = *register & !(0xF << shift) | value << shift;
+        };
+        let (port, pin) = (self.port as u32, u32::from(self.pin % 4));
+        critical_section::with(|_| {
+            match self.pin {
+                ..8 => {
+                    gpio.extipsell().modify(|w| set(&mut w.0, port));
+                    gpio.extipinsell().modify(|w| set(&mut w.0, pin));
+                }
+                8.. => {
+                    gpio.extipselh().modify(|w| set(&mut w.0, port));
+                    gpio.extipinselh().modify(|w| set(&mut w.0, pin));
+                }
+            }
+            gpio.extirise()
+                .modify(|w| w.set_extirise(w.extirise() | self.mask()));
+            gpio.extifall()
+                .modify(|w| w.set_extifall(w.extifall() | self.mask()));
+            gpio.ifc().write(|w| w.set_ext(self.mask()));
+            gpio.ien().modify(|w| w.set_ext(w.ext() | self.mask()));
+        });
+    }
+
+    /// Disable the external interrupt again
+    pub fn disable_external_interrupt(self) {
+        critical_section::with(|_| {
+            pac::GPIO
+                .ien()
+                .modify(|w| w.set_ext(w.ext() & !self.mask()))
+        });
+    }
+
     /// `MODE` field of the pin, 0 if it's disconnected
     pub fn mode(self) -> u32 {
         let port = pac::GPIO.port(self.port);
