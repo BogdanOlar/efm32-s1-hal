@@ -9,6 +9,8 @@ categories = ["embedded", "hardware-support", "no-std"]
 readme = "README.md"
 license = "MIT/Apache-2.0"
 repository = "https://github.com/BogdanOlar/efm32-s1-hal"
+# The ones in `examples/` are a package of their own
+autoexamples = false
 
 [package.metadata.docs.rs]
 # The part with the most peripherals and pins. `all-features` isn't possible, since some of them exclude each other
@@ -25,7 +27,7 @@ targets = []
 rustdoc-args = ["--cfg", "docsrs"]
 
 [workspace]
-members = ["testsuite"]
+members = ["examples", "testsuite"]
 
 [lints.rust]
 # `embassy_hal_internal::interrupt_mod!` (in `lib.rs`) checks for an `rt` feature, which this crate doesn't have

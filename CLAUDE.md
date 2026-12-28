@@ -21,8 +21,8 @@ The EFM32JG1B is an EFM32PG1B without FPU. Its build passed the tests on an EFM3
 Cortex-M3. The families without tests have never run on hardware: their pins, DMA requests and PRS signals were only compared
 with the documents of the vendor.
 
-There is no `examples/` directory on purpose: until the API settles, use this file and the tests in `testsuite/tests/`,
-which are always up to date, as examples.
+`examples/` only has a blinky so far, on purpose: until the API settles, use this file and the tests in `testsuite/tests/`,
+which are always up to date, as further examples.
 
 ## Using the crate
 
@@ -276,6 +276,7 @@ which needs it.
   the EFM32PG1B, and the EFM32JG12B the one of the EFM32PG12B
 - `src/<module>/mod.rs`: driver. `efemb.rs`: its Embassy parts
 - `src/profile/`: profiler. `trace.rs`: the events for `tools/live.py`, which also has to change if their format does
+- `examples/`: programs for the kits, a separate workspace member. A feature selects the kit
 - `testsuite/`: on-device tests (`embedded-test`), a separate workspace member
   - `tests/`: chip tests, one file per driver. `tests/board/`: board tests
   - `src/chip/`, `src/board/`: what differs between the chips and between the boards. The rest of `src/`: shared checks
