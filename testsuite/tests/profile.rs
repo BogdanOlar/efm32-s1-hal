@@ -59,7 +59,7 @@ fn task(id: u32) -> Task {
     defmt::unwrap!(profile::tasks().find(|task| task.id == id))
 }
 
-/// The trace as `tools/live.py` sees it, see `src/profile/trace.rs` of the HAL
+/// The trace as `tools/live/live.py` sees it, see `src/profile/trace.rs` of the HAL
 mod trace {
     use super::*;
 
@@ -400,7 +400,7 @@ mod tests {
         assert_eq!(unwrap!(trace::events().last()).1, trace::TASK_START);
     }
 
-    /// The CPU waits for `tools/live.py` before it enters EM2, for up to 50 ms, unless a task is ready
+    /// The CPU waits for `tools/live/live.py` before it enters EM2, for up to 50 ms, unless a task is ready
     #[test]
     #[timeout(5)]
     async fn trace_wait(_p: Peripherals) {

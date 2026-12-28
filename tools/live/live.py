@@ -1,26 +1,15 @@
 #!/usr/bin/env python3
 """Shows in the browser, in real time, how much current the chip needs, and what its tasks and interrupts do.
 
-    tools/live.py [--flash] [--port N] [--no-browser] [<elf>]
+    tools/live/live.py [--flash] [--port N] [--no-browser] [<elf>]
 
-The current is measured by the kit itself (AEM), and works with any program. The power switch of the kit has to be in the
-position AEM. The chip isn't disturbed by it, and can sleep in EM2 and EM3.
+The current works with any program. The rest needs the ELF file of a program which was built with the feature `profile` of the
+HAL, and which calls `profile::start_trace`.
 
-The tasks, interrupts and sleep modes need the ELF file of the program, which has to be built with the feature `profile` of the
-HAL, and has to call `profile::start_trace`.
+It needs a kit whose J-Link can measure the current, the J-Link tools, nm, and Python 3.12. The probe and the chip are selected
+with the same environment variables as for the tests: PROBE_RS_PROBE, PROBE_RS_CHIP and PROBE_RS_SPEED.
 
-The chip needs about 3 mA more while the debug probe is powered, and can't enter EM2 and EM3 (RM 5.3.2). So the probe is only
-powered to read the events: for 5 to 60 ms, at most twice per second unless there are many of them. The page shows when that was,
-and its average current doesn't include it, with an error of about 5 % or 20 uA. To measure the current more accurately, leave
-out the ELF file: the probe is never powered then.
-
-On the EFM32PG1B, EFM32JG1B, and revision A of the EFM32PG12B and EFM32JG12B, the chip can lock up if it enters EM2 while the
-probe is powered and the LDMA is enabled (errata EMU_E209).
-
-It needs a J-Link, such as the one of the kits, with the J-Link tools, nm, and Python 3.12. It was only tested on Linux. Other
-programs can't use the probe meanwhile, such as probe-rs. The probe and the chip are selected with the same environment
-variables as for the tests: PROBE_RS_PROBE, PROBE_RS_CHIP and PROBE_RS_SPEED. With --flash, the program is flashed and started
-first.
+See the README.md next to this file for the details.
 """
 
 import argparse

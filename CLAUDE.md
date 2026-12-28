@@ -158,14 +158,10 @@ be bound. Features which start with `_` are private.
   to start the program first. It uses the J-Link tools.
 - With the feature `profile`, a program measures itself: `profile::stats()` returns the time awake, asleep (EM1) and in deep
   sleep (EM2 or EM3), and `profile::tasks()` the time of each task. Both can be logged with `defmt`.
-- `tools/live.py` shows the current consumption in the browser, in real time, for any program which runs on a kit. Give it the ELF
-  file of a program with the feature `profile`, which calls `profile::start_trace` at its start, and it also shows when each task
-  and interrupt runs, and when the CPU sleeps. The chip can still enter EM2 and EM3 meanwhile:
-
-```rust
-static TRACE: profile::TraceBuffer<512> = profile::TraceBuffer::new();
-profile::start_trace(&TRACE);
-```
+- `tools/live/live.py` shows the current consumption in the browser, in real time, for any program which runs on a kit. For a
+  program with the feature `profile` which calls `profile::start_trace`, it also shows when each task and interrupt runs, and when
+  the CPU sleeps. The chip can still enter EM2 and EM3 meanwhile. `examples/src/bin/blinky.rs` is such a program, and
+  `tools/live/README.md` tells how to use it.
 
 ### Drivers
 
@@ -275,12 +271,12 @@ which needs it.
   drivers, DMA requests, PRS signals, clock limits. The drivers have no `cfg` for a chip. The EFM32JG1B shares the file of
   the EFM32PG1B, and the EFM32JG12B the one of the EFM32PG12B
 - `src/<module>/mod.rs`: driver. `efemb.rs`: its Embassy parts
-- `src/profile/`: profiler. `trace.rs`: the events for `tools/live.py`, which also has to change if their format does
+- `src/profile/`: profiler. `trace.rs`: the events for `tools/live/live.py`, which also has to change if their format does
 - `examples/`: programs for the kits, a separate workspace member. A feature selects the kit
 - `testsuite/`: on-device tests (`embedded-test`), a separate workspace member
   - `tests/`: chip tests, one file per driver. `tests/board/`: board tests
   - `src/chip/`, `src/board/`: what differs between the chips and between the boards. The rest of `src/`: shared checks
-- `tools/`: scripts for the computer
+- `tools/`: scripts for the computer. `live/` has its own `README.md`
 - `doc/`: datasheet, reference manual (RM) and errata. `*.svd`: register descriptions for debuggers
 
 ### Conventions

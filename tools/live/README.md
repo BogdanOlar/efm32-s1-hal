@@ -1,0 +1,159 @@
+# Live view
+
+Shows in the browser, in real time, how much current the chip needs, and what its tasks and interrupts do at the same moment.
+
+![The blinky example: each LED needs 0.5 mA. One button turns LED1 on and off, and the other one the blinking of LED0](screenshot.png)
+
+- **Current**, average, charge and energy, measured by the kit itself. This works with any program.
+- **Tasks and interrupts** of a program which uses Embassy: when each one runs, and for how long.
+- **Sleep modes**: when the CPU is active, in EM1, or in EM2 or EM3. The chip really enters them while it's being watched.
+
+## Quick start
+
+Everything here is run in the root of the repository. This builds the blinky example, flashes it, and opens the page:
+
+```sh
+# SLSTK3401A kit (EFM32PG1B)
+export PROBE_RS_CHIP=EFM32PG1B200F256GM48
+cargo build -p examples --features slstk3401a --bin blinky
+tools/live/live.py --flash target/thumbv7em-none-eabihf/debug/blinky
+```
+
+```sh
+# SLSTK3701A kit (EFM32GG11B)
+export PROBE_RS_CHIP=EFM32GG11B820F2048GL192
+cargo build -p examples --features slstk3701a --bin blinky
+tools/live/live.py --flash target/thumbv7em-none-eabihf/debug/blinky
+```
+
+Both LEDs are off at first, so there is only the current of the sleeping chip: "Log" shows it. The button BTN0 turns LED1 on and
+off: press it, and look for the rows `switch` and `GPIO_EVEN`. BTN1 turns the blinking of LED0 on and off, in the rows `blink` and
+`GPIO_ODD`. Ctrl-C in the terminal stops the script, and the program keeps running.
+
+If both kits are connected, also set `PROBE_RS_PROBE`, see [below](#usage).
+
+## Requirements
+
+- A Silicon Labs kit whose J-Link can measure the current (AEM). It was tested with the SLSTK3401A and the SLSTK3701A. The power
+  switch of the kit has to be in the position AEM. With another J-Link, the page only shows the tasks and interrupts.
+- The [J-Link tools](https://www.segger.com/downloads/jlink/), with `JLinkExe` in the `PATH`
+- Python 3.12 or newer, without any packages, and `nm`
+- `probe-rs`, only for `--flash`
+- It was only tested on Linux.
+
+## Usage
+
+```
+tools/live/live.py [--flash] [--port N] [--no-browser] [<elf>]
+```
+
+| Argument       | Effect                                                                            |
+|----------------|-----------------------------------------------------------------------------------|
+| `<elf>`        | The program which runs on the chip. Without it, the page only shows the current   |
+| `--flash`      | Flash and start this program first. Leave it out if this build is already running |
+| `--port N`     | Port of the page, 8537 by default. It can only be opened on this computer         |
+| `--no-browser` | Don't open the page. The script prints its address                                |
+
+These environment variables select the kit. They are the same as for the tests:
+
+| Variable         | Value                                                                                          |
+|------------------|------------------------------------------------------------------------------------------------|
+| `PROBE_RS_CHIP`  | The part number of the chip, `EFM32PG1B200F256GM48` by default                                 |
+| `PROBE_RS_PROBE` | The debug probe, if there is more than one, as `probe-rs list` shows it: `1366:1015:000440...` |
+| `PROBE_RS_SPEED` | Speed of the debug probe in kHz, 2500 by default                                               |
+
+Only one program can use a debug probe at a time: stop the script before `cargo run`, `cargo test` or `probe-rs`. To watch two kits
+at once, start the script twice, with another `PROBE_RS_PROBE` and `--port`.
+
+## Your own program
+
+It needs the `embassy-executor`, and the features `profile` and one of `efemb-timdrv-*` of the HAL. Start the trace right after
+`init()`:
+
+```rust
+use efm32_s1_hal::profile;
+
+static TRACE: profile::TraceBuffer<512> = profile::TraceBuffer::new();
+
+let p = efm32_s1_hal::init(Default::default());
+profile::start_trace(&TRACE);
+```
+
+- **Interrupts** only have a row if they are bound with `bind_interrupts!`.
+- **Sleep modes:** the executor sleeps in EM1, unless the program sets the bit `SLEEPDEEP` of the core. Then it's EM2 or EM3, as in
+  the [blinky](../../examples/src/bin/blinky.rs). These stop the high frequency clocks, and with them a running SPI, I2C or DMA
+  transfer, and a PWM of a `Timer`.
+- **Buffer:** an event takes 8 bytes, and a wake-up in which one task runs takes up to 8 events. The script reads the buffer at
+  least twice per second, if the CPU wakes up that often. If the page says that events were lost, make the buffer larger.
+
+## The page
+
+| Row                 | Shows                                                                                     |
+|---------------------|-------------------------------------------------------------------------------------------|
+| Current             | The average of each pixel as a line, and the lowest and highest values behind it          |
+| CPU                 | Active (EM0), EM1, or EM2/EM3                                                             |
+| Tasks (green)       | One row for each task, with its name. The copies of a task are numbered                   |
+| Interrupts (orange) | One row for each interrupt, with the name of its vector                                   |
+| Debug probe         | When the script was reading the events, which needs extra current. See [below](#accuracy) |
+
+| To do this            | Do this                                                                            |
+|-----------------------|------------------------------------------------------------------------------------|
+| Pause, or go on       | Space, or the button "Live"                                                        |
+| Zoom                  | Scroll, or `+` and `-`. The buttons have fixed lengths                             |
+| Move in time          | Scroll sideways, the arrow keys, or drag the time axis                             |
+| Measure a part        | Drag across the plot: the values at the top are the ones of this part. Esc ends it |
+| See the sleep current | "Log"                                                                              |
+| See what was measured | "Without probe" turns the correction off and on, see [below](#accuracy)            |
+| See exact values      | Point at them                                                                      |
+| List all run times    | Open the table at the bottom                                                       |
+
+"Open in Perfetto" shows the selected part, or everything if nothing is selected, at [ui.perfetto.dev](https://ui.perfetto.dev),
+for example to search in it. The recording is handed over within the browser, and isn't uploaded. "Save" writes the same to a file.
+Both contain the current as the page shows it, so with "Without probe" the corrected one.
+
+The page keeps the last 30 minutes. After it's loaded again, it still has the last 10.
+
+## Accuracy
+
+- **Debug probe:** the chip can only be read while its debug hardware is powered, which costs about 3 mA and keeps it out of EM2 and
+  EM3. So the script only does that for 5 to 60 ms at once, usually twice per second or less. If it doesn't know when the CPU wakes
+  up next, it tries for about 3 ms, 30 times per second. That's the case if no task waits for a time, and the time driver is the RTCC
+  or runs at 1 kHz.
+- **Without probe:** while this button is on, that current isn't shown, and all the values are without it. The script finds in the
+  samples when the current rose and dropped, and replaces them with the sleep current right before or after. So the line is flat
+  there. The chip needs the current of an active CPU only until it would have fallen asleep.
+- **Average:** without the probe, it's accurate to about 5 % or 2 µA, whichever is more. For a single wake-up, the error is up to
+  0.2 µC on the EFM32PG1B and 2 µC on the EFM32GG11B. For exact values, leave out `<elf>`: the script doesn't access the chip at all
+  then.
+- **Profiler:** the measurement itself takes about 1000 cycles for each poll of a task, and 350 for each interrupt.
+- **Waiting:** when the script wants to read, the program waits for it before it sleeps, for up to about 60 ms. To find the program at
+  the start, the script may also halt the CPU once, for about 5 ms. After the script was stopped, the program waits up to five more
+  times within about 5 s.
+- **Times:** the rows match the current to about 0.1 to 0.2 ms.
+- **EFM32GG11B:** the spikes every 30 to 40 ms in EM2 and EM3 are no interrupts. That's the current of the sleeping chip, which
+  it takes in bursts.
+
+The EFM32PG1B, EFM32JG1B, and revision A of the EFM32PG12B and EFM32JG12B can lock up if they enter EM2 while the debug hardware is
+powered and the LDMA is enabled (errata EMU_E209).
+
+## Problems
+
+| Message                                                 | What to do                                                             |
+|---------------------------------------------------------|------------------------------------------------------------------------|
+| There is more than one J-Link                           | Set `PROBE_RS_PROBE`                                                   |
+| Can't open the J-Link, or can't connect to the chip     | Stop other programs which use it. Check the cable and the power switch |
+| The target doesn't respond (`probe-rs`)                 | Run `probe-rs read --connect-under-reset b32 0 1`, then try again      |
+| The program has no trace                                | Build it with the feature `profile`, and call `profile::start_trace`   |
+| No events yet                                           | Use `--flash`: another program may be on the chip                      |
+| The program on the chip is another version              | Use `--flash`                                                          |
+| Something else runs on the chip, such as its bootloader | Press the reset button. It can happen on the EFM32GG11B after a reset  |
+| Events lost                                             | Make the `TraceBuffer` larger                                          |
+| Can't use port 8537                                     | Choose another one with `--port`                                       |
+
+## How it works
+
+- `live.py` reads the current and the events with the library of the J-Link tools, converts them to a common time, and serves the
+  page. The class `Trace` describes how the two clocks are aligned.
+- `live.html` is the whole page. It gets the data from the script while it runs, so it can't be opened as a file.
+- [`src/profile/trace.rs`](../../src/profile/trace.rs) writes the events on the chip. If their format changes, `live.py` and
+  `testsuite/tests/profile.rs` have to change too.

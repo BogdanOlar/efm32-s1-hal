@@ -2,11 +2,11 @@
 //! there is nothing to do.
 //!
 //! To see the current consumption, the tasks and the interrupts in the browser, build it for the connected kit, `slstk3401a` or
-//! `slstk3701a`, then flash and start it with `tools/live.py`:
+//! `slstk3701a`, then flash and start it with `tools/live/live.py`:
 //!
 //! ```sh
 //! cargo build -p examples --features slstk3401a --bin blinky
-//! tools/live.py --flash target/thumbv7em-none-eabihf/debug/blinky
+//! tools/live/live.py --flash target/thumbv7em-none-eabihf/debug/blinky
 //! ```
 
 #![no_std]
@@ -32,7 +32,7 @@ bind_interrupts!(struct Irqs {
     GPIO_ODD => exti::InterruptHandler;
 });
 
-/// The events for `tools/live.py`
+/// The events for `tools/live/live.py`
 static TRACE: profile::TraceBuffer<512> = profile::TraceBuffer::new();
 
 #[embassy_executor::main]

@@ -14,7 +14,7 @@
 //! This implements the trace hooks of `embassy-executor`, so nothing else in the program can use them. It works with all
 //! the executors of the program together, also if one of them interrupts another one.
 //!
-//! With [`start_trace`], `tools/live.py` can also show in real time what the tasks and the interrupts do, together with the
+//! With [`start_trace`], `tools/live/live.py` can also show in real time what the tasks and the interrupts do, together with the
 //! current consumption of the chip.
 //!
 //! [`Task::id`] is the address of the task, which `nm -C` finds in the program. It's also what `SpawnToken::id()` returns.

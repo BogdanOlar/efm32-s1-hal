@@ -1,4 +1,4 @@
-//! Trace of what the CPU does, in a buffer which `tools/live.py` reads through the debug probe
+//! Trace of what the CPU does, in a buffer which `tools/live/live.py` reads through the debug probe
 
 use super::Profiler;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering::Relaxed};
@@ -36,7 +36,7 @@ impl<const N: usize> defmt::Format for TraceBuffer<N> {
     }
 }
 
-/// Record when the CPU sleeps, and when the tasks and interrupts run, for `tools/live.py`
+/// Record when the CPU sleeps, and when the tasks and interrupts run, for `tools/live/live.py`
 ///
 /// ```rust,ignore
 /// static TRACE: profile::TraceBuffer<512> = profile::TraceBuffer::new();
