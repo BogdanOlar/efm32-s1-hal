@@ -136,7 +136,9 @@ The page keeps the last 30 minutes. After it's loaded again, it still has the la
 - **Waiting:** when the script wants to read, the program waits for it before it sleeps, for up to about 60 ms. To find the program at
   the start, the script may also halt the CPU once, for about 5 ms. After the script was stopped, the program waits up to five more
   times within about 5 s.
-- **Times:** the rows match the current to about 0.1 to 0.2 ms.
+- **Times:** the rows match the current to about 0.1 ms, which is one sample. At the start, they can be off by up to 0.5 ms: the
+  script first has to see three wake-ups which it doesn't disturb. If necessary, it leaves a few of them alone for that.
+- **Crystal:** if the program uses one, the current rises 0.4 to 0.7 ms before the CPU is active, since the crystal starts first.
 - **EFM32GG11B:** the spikes every 30 to 40 ms in EM2 and EM3 are no interrupts. That's the current of the sleeping chip, which
   it takes in bursts.
 

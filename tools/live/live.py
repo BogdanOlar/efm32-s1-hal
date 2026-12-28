@@ -296,6 +296,40 @@ class Current:
             for n in range(first, last + 1)
         ]
 
+    def fall(self, moment, before, after):
+        """Where the current falls the most around this time, as `(time from the moment, drop in mA)`, or None
+
+        That's where it crosses the middle between the values before and after that. This is more exact than one sample.
+        """
+        first, last = self.index(moment - before), self.index(moment + after)
+        if first is None or last is None or first < 1 or last + 3 > len(self.samples):
+            return None
+
+        def levels(n):
+            return max(self.samples[n - 1 : n + 1]), min(self.samples[n + 1 : n + 3])
+
+        # A short peak only has one or two samples
+        high, low = max((levels(n) for n in range(first, last + 1)), key=lambda level: level[0] - level[1])
+        n = next(n for n in range(first, last + 1) if levels(n) == (high, low))
+        middle = (high + low) / 2
+        for n in (n - 1, n, n + 1):
+            this, following = self.samples[n : n + 2]
+            if this >= middle > following:
+                return self.time_of(n) + (this - middle) / (this - following) * 1e6 / self.rate - moment, high - low
+        return None
+
+    def rise(self, moment, before, after, by=0.5):
+        """When the current rises by this many mA around this time, relative to it, or None. It has to be constant before"""
+        first, last = self.index(moment - before - 500), self.index(moment + after)
+        if first is None or last is None or last + 1 > len(self.samples) or last < first + 3:
+            return None
+        level = statistics.median(self.samples[first : first + 3]) + by
+        for n in range(first, last):
+            this, following = self.samples[n : n + 2]
+            if this <= level < following:
+                return self.time_of(n) + (level - this) / (following - this) * 1e6 / self.rate - moment
+        return None
+
 
 def host_time():
     return time.monotonic() * 1e6
@@ -369,7 +403,11 @@ class Trace:
        computer.
     3. The current rises and drops when the probe is powered while the CPU sleeps. This gives the time of the samples. If the
        CPU doesn't enter EM2 or EM3, then the drops of the current when it falls asleep are compared instead.
-    4. The drop which is closest to the expected time tells exactly when the CPU fell asleep.
+    4. The current also changes when the CPU wakes up and falls asleep, which is more exact. The last few of these edges correct all
+       the times. If the ticks are 1 ms long, or something is still far off, then it's moved to its own edge.
+
+    The program waits to be read before it sleeps, so then only the wake-up is visible. With a crystal, the current rises before it.
+    How long before is measured at a few wake-ups which aren't read. If there are none, then the script leaves some alone.
     """
 
     MAGIC = 0x7ACE_0001
@@ -387,6 +425,9 @@ class Trace:
     RETRY, SLOW_RETRY = 5_000, 30_000
     # Time in which a task usually finishes its work
     WORK = 15_000
+    # How many wake-ups are left alone at the start, if the script would read all of them otherwise. Not after a longer sleep: until
+    # the next wake-up, the script tries to read all the time
+    MAX_SKIPPED, LONG_SLEEP = 6, 2_500_000
     # `poll` is called again before this time is over
     LOOP = 8_000
     # The probe is powered during a sleep at least this often, to compare the times. It's done this long before the CPU wakes up
@@ -397,10 +438,13 @@ class Trace:
     BLOCK, AT_ONCE = 128, 160
     # Smallest drop of the current which counts, in mA
     DROP = 0.2
-    # Time which the crystal needs to start again before the CPU wakes up from EM2 or EM3
-    RESTART = 400
+    # Time which a crystal needs at most to start again before the CPU wakes up from EM2 or EM3, and time until the current is
+    # low after the CPU fell asleep
+    RESTART, SETTLE = 700, 300
     # A wake-up while the probe was powered is known after this time, since the program waits to be read
     NOTICED = 150_000
+    # A longer tick, in us, isn't exact enough to compare it with the samples of the current
+    LONG_TICK = 200
 
     def __init__(self, probe, program, current, recording):
         self.probe = probe
@@ -430,19 +474,28 @@ class Trace:
         self.newest, self.sent = {}, {}
         # When the probe was powered, and the end of what was already sent of it
         self.powered, self.last_powered = [], 0
+        # The same, also with the ones which were already sent
+        self.recent = collections.deque(maxlen=200)
         # The last known current in EM2 or EM3
         self.deep_current = None
-        # How much later the current rises than the CPU wakes up, according to the times: at the last wake-up, at the one before it,
-        # and at the ones for which it's known
-        self.lag, self.asleep_lag, self.lags = 250, 250, collections.deque([250], maxlen=15)
-        # When the probe was powered while the CPU was in EM2 or EM3, and how far away the change of the current was
+        # How much later the current rises than the CPU wakes up from EM2 or EM3. It's negative with a crystal, which starts before
+        self.rises = collections.deque(maxlen=15)
+        # How many wake-ups weren't read, to find that out, and whether it's one of those now
+        self.skipped, self.is_skipping = 0, False
+        # When the probe was powered while the CPU was in EM2 or EM3
         self.pulses, self.was_deep, self.last_pulse = collections.deque(maxlen=50), False, 0
-        self.offsets = collections.deque(maxlen=15)
+        # How much the current changed at both ends of them together
+        self.heights = collections.deque(maxlen=7)
         # Correction of the time from the changes of the current, in us
         self.shift, self.is_aligned = 0, not self.current.is_available
+        # What it should have been when the probe was turned off, and when the CPU woke up or fell asleep, and their difference
+        self.offsets, self.edges = collections.deque(maxlen=7), collections.deque(maxlen=7)
+        self.difference, self.last_edge = 0, 0
         self.end = 0
         # How far off the expected times were, relative to the time until then, and the best moment for the next read
         self.errors, self.best_read = collections.deque(maxlen=15), 0
+        # From this tick on, the program waits to be read
+        self.due = 0
         # Moment and number of the last event at the end of the last read
         self.last_read = 0, 0
         # How long to wait for the CPU to finish its work
@@ -465,7 +518,7 @@ class Trace:
             try:
                 if not self.read_events():
                     late = start - self.expected
-                    self.next_read = host_time() + (self.RETRY if late < 50_000 else self.SLOW_RETRY)
+                    self.next_read = host_time() + (self.RETRY if late < 50_000 and not self.is_skipping else self.SLOW_RETRY)
                     if start < self.best_read:
                         self.next_read = max(self.best_read, host_time() + 1_000)
                     if late > 1e6 and self.probe.read(self.program.trace, 1)[0] not in (0, self.MAGIC):
@@ -475,6 +528,7 @@ class Trace:
                 end = self.probe.power(False)
             self.current.poll()
             self.powered.append((start, end))
+            self.recent.append((start, end))
             if self.was_deep:
                 self.pulses.append((start, end))
                 self.last_pulse = end
@@ -524,6 +578,8 @@ class Trace:
         # If the CPU just woke up, then it waits before it sleeps again. At the expected time, it does that anyway
         if not 0 < host_time() - self.expected < 10_000:
             self.probe.write(self.program.trace + self.READ_AT, 1)
+            if self.ticks:
+                self.due = min(self.due, (host_time() - self.tick_zero) / self.tick_length - 2)
         # While the CPU sleeps, the tick is 0 on the EFM32GG11B, and the memory is 0 on the EFM32PG1B
         is_awake = self.probe.read(self.counter, 1)[0] != 0
         header = self.probe.read(self.program.trace, 11) if is_awake else [0] * 11
@@ -613,13 +669,25 @@ class Trace:
                 wake_up += 0x8000
             if wake_up * self.tick_length < 5 * self.PERIOD:
                 sleep = min(sleep, wake_up)
+        self.is_skipping = False
         if period / 5 < sleep * self.tick_length < 2**31 * self.tick_length:
             due = tick + sleep
+            is_possible = self.current.is_available and self.is_aligned and len(self.errors) >= 5
+            is_possible &= self.skipped < self.MAX_SKIPPED and sleep * self.tick_length < self.LONG_SLEEP
+            if is_possible and len(self.rises) < 3:
+                # Only an undisturbed wake-up shows when the current rises. The time of the one after it isn't known. The tasks
+                # may need longer than the last time
+                due += round((self.WORK << self.skipped) / self.tick_length)
+                self.is_skipping, self.skipped = True, self.skipped + 1
+        self.due = due - 1
         # 0 and 1 mean something else
         self.probe.write(self.program.trace + self.READ_AT, max(due & 0xFFFFFFFF, 2))
         self.expected = now + (due - tick) * self.tick_length
         if not self.is_aligned or len(self.errors) < 5:
             self.next_read, self.best_read = self.expected - (self.expected - now) * 0.15, 0
+            return
+        if self.is_skipping:
+            self.next_read = self.best_read = self.expected
             return
         # Better a moment too late than too early: then the program waits, and that's shorter than another attempt. But it doesn't
         # wait for more than 50 ms. The largest error doesn't count: this computer was probably busy
@@ -642,8 +710,10 @@ class Trace:
         elif kind in (self.WAKE_UP, self.WAKE_UP_DEEP):
             if self.newest:
                 self.newest["until"] = self.newest_tick
-                # The cycle counter only runs in EM2 and EM3 as long as the program waits to be read
-                self.newest["waited"] = self.cycles_length(cycles - self.newest["cycles"]) if kind == self.WAKE_UP_DEEP else 0
+                # The cycle counter runs before EM2 and EM3 as long as the program waits to be read. Later, it only does while the
+                # probe is powered
+                has_waited = kind == self.WAKE_UP_DEEP and self.newest["sleep"] >= self.due
+                self.newest["waited"] = self.cycles_length(cycles - self.newest["cycles"]) if has_waited else 0
             self.awake = {"wake": self.newest_tick, "is_deep": kind == self.WAKE_UP_DEEP, "start": cycles, "events": []}
         elif self.awake:
             self.awake["events"].append((cycles, kind, value))
@@ -696,7 +766,8 @@ class Trace:
         )
 
     def group_time(self, group):
-        """Time at which the CPU fell asleep at the end of the group, before the comparison with the current"""
+        """Time at which the CPU fell asleep at the end of the group, before the comparison with the current, and how much later
+        it could be"""
         end = group[-1]["cycles"]
         # The ticks can be 1 ms long. The time has to be after the start of all of them
         moment = max(
@@ -704,11 +775,13 @@ class Trace:
             for period in group
             for tick, cycles in ((period["wake"], period["start"]), (period["sleep"], period["cycles"]))
         )
-        if reference := group[-1].get("reference"):
+        reference = group[-1].get("reference")
+        if reference and self.tick_length > self.LONG_TICK:
+            # A single measurement, but still better than such long ticks
             exact = self.from_host(reference[0]) - self.cycles_length(reference[1] - end)
             if abs(exact - moment) < 3_000:
-                return exact
-        return moment
+                return exact, 0
+        return moment, self.tick_length
 
     def cycles_length(self, cycles):
         return (cycles & 0xFFFFFFFF) * 1e6 / self.core_clock
@@ -724,7 +797,7 @@ class Trace:
             self.align_sleeps()
 
         for group in self.groups():
-            moment = self.group_time(group)
+            moment, late = self.group_time(group)
             if not self.end - 1e6 < moment < self.from_host(host_time()) + 1e6:
                 # This can't be right
                 self.cut()
@@ -732,8 +805,8 @@ class Trace:
                 break
             if not self.current.is_known(moment + 10_000):
                 break
-            if self.is_aligned and self.has_drop(group[-1]):
-                moment += self.compare(moment)
+            if self.is_aligned:
+                moment += self.compare(group, moment, late)
             for period in group:
                 self.waiting.popleft()
                 self.send_period(period, moment - self.cycles_length(group[-1]["cycles"] - period["cycles"]))
@@ -753,20 +826,37 @@ class Trace:
         return is_long and "reference" not in period and period.get("waited", 0) < 200
 
     def align_pulses(self):
-        """Find out how many ms the expected times are off, from the moments at which the probe was powered during a sleep"""
+        """Find out how far off the expected times are, from the moments at which the probe was powered during a sleep"""
         while self.pulses and self.current.is_known(self.current.from_host(self.pulses[0][1]) + 5_000):
-            on, off = (self.current.drops(self.current.from_host(moment), 3_000, 3_000) for moment in self.pulses.popleft())
-            changes = [(end - start, offset) for (offset, start), (_, end) in zip(on, off)]
-            # The current changes by about 3 mA, two times
-            if changes and max(changes)[0] > 2:
-                self.offsets.append(max(changes)[1])
-        if len(self.offsets) >= 3:
-            self.shift, self.is_aligned = statistics.median(self.offsets), True
+            on, off = (self.current.from_host(moment) for moment in self.pulses.popleft())
+            changes = [
+                (end - start, offset)
+                for (offset, start), (_, end) in zip(self.current.drops(on, 3_000, 3_000), self.current.drops(off, 3_000, 3_000))
+            ]
+            # The current changes by the same value twice: about 3 mA with a crystal, and 1 mA without. If it only does once, then
+            # the CPU woke up meanwhile
+            height, offset = max(changes, default=(0, 0))
+            if height < 1.4:
+                continue
+            self.heights.append(height)
+            if height > 0.7 * statistics.median(self.heights):
+                if found := self.current.fall(off + offset, 250, 250):
+                    self.offsets.append(offset + found[0])
+                    self.update_shift()
+
+    def update_shift(self):
+        """The edges are more exact than when the probe was powered, but there may be none"""
+        if len(self.edges) >= 3 and self.end - self.last_edge < 10e6:
+            self.shift = statistics.median(self.edges)
+            if self.offsets:
+                self.difference = self.shift - statistics.median(self.offsets)
+        elif len(self.offsets) >= 3:
+            self.shift, self.is_aligned = statistics.median(self.offsets) + self.difference, True
 
     def align_sleeps(self):
         """The same, but from the moments at which the CPU fell asleep. The program could repeat itself every few ms"""
         known = [group for group in self.groups() if "until" in group[-1] and self.has_drop(group[-1])]
-        times = [moment for moment in map(self.group_time, known[-40:]) if self.current.is_known(moment + 10_000)]
+        times = [moment for moment, _ in map(self.group_time, known[-40:]) if self.current.is_known(moment + 10_000)]
         if len(times) < 8 and self.ticks[-1][0] - self.ticks[0][0] < 4e6:
             return
         total = collections.Counter()
@@ -781,20 +871,52 @@ class Trace:
                 self.shift += offset
         self.is_aligned = True
 
-    def compare(self, moment):
-        """How far away the drop of the current is from the expected time"""
+    def compare(self, group, moment, late):
+        """How far off the time of these events is, according to the current when the CPU woke up or fell asleep"""
+        start = moment - self.cycles_length(group[-1]["cycles"] - group[0]["start"])
         # The CPU can wake up in the middle of a tick, and only the number of the tick is known
-        tolerance = max(500, 0.9e6 / self.tick_hz)
-        drops = self.current.drops(moment, tolerance, tolerance)
-        if not drops:
-            return 0
-        offset, drop = max(drops, key=lambda item: item[1])
-        if drop < self.DROP:
-            return 0
-        if not self.offsets:
-            # The clocks drift
-            self.shift += max(-20, min(20, offset / 10))
-        return offset
+        tolerance = 500, 500 + late
+        if self.has_drop(group[-1]) and not self.was_powered(moment - 1_000, moment + 1_000 + late):
+            found = self.current.fall(moment, *tolerance)
+            if found and found[1] > self.DROP:
+                change = self.correct(found[0])
+                if self.is_quiet(group[0], start + change):
+                    rise = self.current.rise(start + change - self.RESTART / 2, self.RESTART, self.RESTART)
+                    if rise is not None:
+                        self.rises.append(rise - self.RESTART / 2)
+                return change
+        elif len(self.rises) >= 3 and self.is_quiet(group[0], start):
+            # The program waited to be read, so only the wake-up is visible
+            offset = self.current.rise(start + statistics.median(self.rises), *tolerance)
+            if offset is not None:
+                return self.correct(offset)
+        return late / 2
+
+    def is_quiet(self, period, start):
+        """Whether the current was low before the CPU woke up"""
+        since = start - 3_000
+        return period["is_deep"] and since > self.end + self.sent.get("waited", 0) and not self.was_powered(since, start - 50)
+
+    def was_powered(self, start, end):
+        """Whether the probe was powered between these two moments"""
+        offset = self.from_host(0)
+        return any(on + offset < end and off + offset > start for on, off in self.recent)
+
+    def correct(self, offset):
+        """The correction for a time which is this far off"""
+        shift = self.shift
+        if self.tick_length > self.LONG_TICK:
+            # Each one is off by another part of a tick
+            if not self.offsets:
+                self.shift += max(-20, min(20, offset / 10))
+            return offset
+        if not self.offsets or abs(shift + offset - statistics.median(self.offsets) - self.difference) < 400:
+            self.edges.append(shift + offset)
+            self.last_edge = self.end
+            self.update_shift()
+        # The median of several ones is more exact than a single one
+        change = self.shift - shift
+        return change if len(self.edges) >= 3 and abs(offset - change) < 250 else offset
 
     def send_period(self, period, moment, is_done=True):
         """Send everything since a wake-up, relative to the moment at which the CPU fell asleep"""
@@ -811,8 +933,13 @@ class Trace:
             if self.end:
                 changes += [[self.DEEP if period["is_deep"] else self.EM1, round(self.end), start]]
             changes += [[self.ACTIVE, start, None]]
-            self.measure_lag(start)
-            self.send_powered(self.end, start, period["is_deep"])
+            # Until when only the probe needed current. The crystal starts before the CPU wakes up. Without the last sample before
+            # that, which could already be higher
+            rise = start + (statistics.median(self.rises) if self.rises else -self.RESTART) - 1e6 / (self.current.rate or 1)
+            if self.sent.get("waited", 0) > start - self.end - 100:
+                # The CPU didn't sleep before. Usually it only stopped to wait then, and nothing else ran
+                rise = start if period["events"] else start + self.cycles_length(period["cycles"] - period["start"]) + self.SETTLE
+            self.send_powered(self.end, start, period["is_deep"], rise)
         for cycles, kind, value in period["events"]:
             is_task = kind in (self.TASK_START, self.TASK_END)
             lane = self.lane(is_task, value)
@@ -825,19 +952,7 @@ class Trace:
         self.sent = period
         self.recording.add({"changes": changes, "until": round(end)})
 
-    def measure_lag(self, awake):
-        """How much later the current rises than the CPU woke up"""
-        self.asleep_lag, self.lag = self.lag, statistics.median(self.lags)
-        samples = [self.current.samples[n] for n in self.current.indices(awake - 1_000, awake + 200)]
-        if samples and (high := self.current.high(awake - 200, awake + 1_000, min(samples))):
-            # Two other samples have to be high as well, so the first one was before this
-            lag = self.current.time_of(high[0] - 1) - awake
-            # Before the wake-up, that's the start of the crystal
-            if lag > 0:
-                self.lag = lag
-                self.lags.append(lag)
-
-    def send_powered(self, asleep, awake=math.inf, is_deep=True):
+    def send_powered(self, asleep, awake=math.inf, is_deep=True, rise=math.inf):
         """Send when the probe was powered while the CPU slept, and what the current would have been without that
 
         If the next wake-up isn't known yet, then only what is long enough ago. The page would have to wait for it otherwise.
@@ -870,11 +985,11 @@ class Trace:
 
         for start, end in parts:
             self.last_powered, message = end, {}
-            if is_deep and end > asleep and (found := self.without_probe(max(start, asleep), end, asleep, awake)):
+            if is_deep and end > asleep and (found := self.without_probe(max(start, asleep), end, asleep, awake, rise)):
                 *message["without"], end = found
             self.recording.add({"probe": [round(start), round(max(start, end))], **message})
 
-    def without_probe(self, start, end, asleep, awake):
+    def without_probe(self, start, end, asleep, awake, rise):
         """What the current would have been: as high as next to the time at which the probe was powered
 
         The current itself shows when that was, more exactly than the clock of this computer. Returns the first and the last
@@ -884,7 +999,7 @@ class Trace:
         if not current.starts:
             return None
         before = current.level(max(start - 6_000, asleep + 1_500), start - 1_000)
-        after = current.level(end + 1_000, min(end + 6_000, awake - self.RESTART)) if end < awake else None
+        after = current.level(end + 1_000, min(end + 6_000, rise)) if end < awake else None
         # There may be too little time on one of the sides, or on both
         level = next((level for level in (after, before, self.deep_current) if level is not None), None)
         if level is None:
@@ -899,8 +1014,7 @@ class Trace:
                 n += step
             return current.time_of(n)
 
-        # The CPU was awake until then, and needs current for at least as long as one sample
-        first, last = asleep + (self.lag if awake == math.inf else self.asleep_lag), awake + self.lag - 1e6 / current.rate
+        first, last = asleep + self.SETTLE, rise
         if start > asleep:
             if not (high := current.high(start - 1_000, min(end, awake), level)):
                 return None
