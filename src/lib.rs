@@ -6,6 +6,8 @@
 //! |---|---|---|---|
 //! | EFM32PG1B (Pearl Gecko) | Cortex-M4F | `thumbv7em-none-eabihf` | Yes |
 //! | EFM32JG1B (Jade Gecko) | Cortex-M3 | `thumbv7m-none-eabi` | No |
+//! | EFM32PG12B (Pearl Gecko) | Cortex-M4F | `thumbv7em-none-eabihf` | No |
+//! | EFM32JG12B (Jade Gecko) | Cortex-M3 | `thumbv7m-none-eabi` | No |
 //! | EFM32GG11B (Giant Gecko) | Cortex-M4F | `thumbv7em-none-eabihf` | Yes |
 //!
 //! ## Feature flags
@@ -109,6 +111,7 @@ macro_rules! impl_locations {
 // `interrupt_mod!`, which it uses, also re-exports `cortex_m_rt::interrupt` behind an `rt` feature, which this crate
 // doesn't have (the PAC's `rt` feature is always enabled), see `[lints.rust]` in `Cargo.toml`
 #[cfg_attr(any(efm32pg1b, efm32jg1b), path = "chip/efm32pg1b.rs")]
+#[cfg_attr(any(efm32pg12b, efm32jg12b), path = "chip/efm32pg12b.rs")]
 #[cfg_attr(efm32gg11b, path = "chip/efm32gg11b.rs")]
 mod chip;
 

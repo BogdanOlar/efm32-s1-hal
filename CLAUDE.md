@@ -12,10 +12,13 @@ other ones of Series 1 aren't supported yet, and other series are out of scope.
 |---|---|---|---|---|
 | **EFM32PG1B** (Pearl Gecko) | Cortex-M4F | up to 256 KB | 32 KB | on the SLSTK3401A kit |
 | **EFM32JG1B** (Jade Gecko) | Cortex-M3 | up to 256 KB | 32 KB | never on this chip, see below |
+| **EFM32PG12B** (Pearl Gecko) | Cortex-M4F | 1 MB | 256 KB | none |
+| **EFM32JG12B** (Jade Gecko) | Cortex-M3 | 1 MB | 256 KB | none |
 | **EFM32GG11B** (Giant Gecko) | Cortex-M4F | up to 2 MB | 512 KB | on the SLSTK3701A kit |
 
 The EFM32JG1B is an EFM32PG1B without FPU. Its build passed the tests on an EFM32PG1B, which can also run the code of a
-Cortex-M3.
+Cortex-M3. The families without tests have never run on hardware: their pins, DMA requests and PRS signals were only compared
+with the documents of the vendor.
 
 There is no `examples/` directory on purpose: until the API settles, use this file and the tests in `testsuite/tests/`,
 which are always up to date, as examples.
@@ -168,14 +171,15 @@ be bound. Features which start with `_` are private.
 | `cmu` | `Cmu::new(p.Cmu)` | |
 
 There are no drivers yet for I2C, UART, LEUART, ADC, IDAC, PCNT, WDOG, CRYOTIMER, CRYPTO and EMU (sleep modes), nor for
-the peripherals which only the EFM32GG11B has, such as WTIMER, USB, ETH or QSPI. Their singletons exist, but do nothing.
+the peripherals which the EFM32PG1B doesn't have, such as WTIMER, USB, ETH or QSPI. Their singletons exist, but do nothing.
 
 ### Pitfalls
 
 - SPI over DMA: the RX channel must have a **lower number** than the TX channel (`dma.ch1` for TX, `dma.ch0` for RX),
   otherwise transfers can hang (errata USART_E203).
-- SPI over DMA on the EFM32GG11B: keep `hf_per_prescaler` at 1. With a slower peripheral clock the transfers can fail,
-  according to the errata USART_E201, which has no workaround.
+- SPI over DMA on the EFM32GG11B, EFM32PG12B and EFM32JG12B: keep `hf_per_prescaler` at 1. With a slower peripheral clock the
+  transfers can fail, according to the errata USART_E201, which has no workaround.
+- DMA on the EFM32PG12B and EFM32JG12B of revision A: the buffers have to be in the first 64 KB of the RAM (errata RAM_E201).
 - The SPI drivers don't control the chip select: use an `Output`, for example with `embedded-hal-bus`.
 - `Timer`, `Pwm` and `Delay` each take a whole timer, so PWM and delays need two timers.
 - The PWM drivers also take a frequency in Hz (`new_with_frequency`, `set_frequency`), up to half the clock of the timer. It's
@@ -244,7 +248,7 @@ which needs it.
 - `src/lib.rs`: `init()`, `Config`, `bind_interrupts!`, `Registers`, `SingleCycleRMW`
 - `src/chip/<family>.rs`: everything which differs between the families: peripherals, interrupts, pins, also those of the
   drivers, DMA requests, PRS signals, clock limits. The drivers have no `cfg` for a chip. The EFM32JG1B shares the file of
-  the EFM32PG1B
+  the EFM32PG1B, and the EFM32JG12B the one of the EFM32PG12B
 - `src/<module>/mod.rs`: driver. `efemb.rs`: its Embassy parts
 - `testsuite/`: on-device tests (`embedded-test`), a separate workspace member
   - `tests/`: chip tests, one file per driver. `tests/board/`: board tests
@@ -275,7 +279,7 @@ which needs it.
 - Check register behaviour in the reference manual **and** the errata, and cite the section in a comment when it isn't
   obvious.
 - Use `sc_set` / `sc_clear` for atomic bit changes, but never on the EMU, RMU and CRYOTIMER, nor on the ETH, SDIO, CAN, QSPI,
-  USB and TRNG of the EFM32GG11B, which don't support them. Never on the low energy peripherals either (WDOG, PCNT, LEUART,
+  USB and TRNG, which don't support them. Never on the low energy peripherals either (WDOG, PCNT, LEUART,
   LETIMER, RTCC), because of the errata EFR_E201. Use `write_value` for the write-only `IFS` and `IFC` registers.
 - Every public item has a doc comment, and derives `Debug` and, with the `defmt` feature, `defmt::Format`. The comments
   with `##` in `Cargo.toml` become the feature docs.

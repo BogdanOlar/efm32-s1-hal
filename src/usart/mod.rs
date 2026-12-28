@@ -27,7 +27,7 @@ pub(crate) trait SealedInstance: Registers<Block = crate::pac::usart::Usart> {
 }
 
 /// Mode which only some of the instances have, with a register of its own
-#[allow(dead_code, reason = "the EFM32PG1B has no USART without one")]
+#[allow(dead_code, reason = "only the EFM32GG11B has a USART without one")]
 pub(crate) enum ExtraMode {
     None,
     /// `USARTn_IRCTRL`

@@ -54,12 +54,14 @@ crc = { version = "3.4", optional = true }
 default = []
 #! ### Part number
 #! Pick exactly *ONE*: the part number in lower case, without the revision. For the `EFM32PG1B200F256GM48-C0`, this is
-#! `efm32pg1b200f256gm48`. It selects the peripherals and the pins which the part has. Every EFM32PG1B (Pearl Gecko),
-#! EFM32JG1B (Jade Gecko) and EFM32GG11B (Giant Gecko) has a feature.
+#! `efm32pg1b200f256gm48`. It selects the peripherals and the pins which the part has. Every EFM32PG1B and
+#! EFM32PG12B (Pearl Gecko), EFM32JG1B and EFM32JG12B (Jade Gecko), and EFM32GG11B (Giant Gecko) has a feature.
 
 # `build.rs` takes everything else from the name. A new device line or package needs an entry there
 _efm32pg1b = ["dep:efm32-s1-pac", "efm32-s1-pac/efm32pg1b"]
 _efm32jg1b = ["dep:efm32-s1-pac", "efm32-s1-pac/efm32jg1b"]
+_efm32pg12b = ["dep:efm32-s1-pac", "efm32-s1-pac/efm32pg12b"]
+_efm32jg12b = ["dep:efm32-s1-pac", "efm32-s1-pac/efm32jg12b"]
 _efm32gg11b = ["dep:efm32-s1-pac", "efm32-s1-pac/efm32gg11"]
 
 # EFM32PG1B
@@ -84,6 +86,16 @@ efm32jg1b200f256gm32 = ["_efm32jg1b"]
 efm32jg1b200f256gm48 = ["_efm32jg1b"]
 efm32jg1b200f256im32 = ["_efm32jg1b"]
 efm32jg1b200f256im48 = ["_efm32jg1b"]
+# EFM32PG12B
+efm32pg12b500f1024gl125 = ["_efm32pg12b"]
+efm32pg12b500f1024gm48 = ["_efm32pg12b"]
+efm32pg12b500f1024il125 = ["_efm32pg12b"]
+efm32pg12b500f1024im48 = ["_efm32pg12b"]
+# EFM32JG12B
+efm32jg12b500f1024gl125 = ["_efm32jg12b"]
+efm32jg12b500f1024gm48 = ["_efm32jg12b"]
+efm32jg12b500f1024il125 = ["_efm32jg12b"]
+efm32jg12b500f1024im48 = ["_efm32jg12b"]
 # EFM32GG11B
 efm32gg11b110f2048gm64 = ["_efm32gg11b"]
 efm32gg11b110f2048gq64 = ["_efm32gg11b"]

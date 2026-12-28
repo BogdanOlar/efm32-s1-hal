@@ -18,6 +18,8 @@ crate targets the EFM32 families of Series 1. These are supported so far:
 |---|---|---|---|
 | [EFM32PG1B Pearl Gecko](https://www.silabs.com/mcu/32-bit/efm32-pearl-gecko/device.EFM32PG1B200F256GM48) | Cortex-M4F | `efm32pg1b200f256gm48` | Yes |
 | [EFM32JG1B Jade Gecko](https://www.silabs.com/mcu/32-bit-microcontrollers/efm32-jade-gecko) | Cortex-M3 | `efm32jg1b200f256gm48` | No |
+| [EFM32PG12B Pearl Gecko](https://www.silabs.com/mcu/32-bit/efm32-pearl-gecko) | Cortex-M4F | `efm32pg12b500f1024gl125` | No |
+| [EFM32JG12B Jade Gecko](https://www.silabs.com/mcu/32-bit-microcontrollers/efm32-jade-gecko) | Cortex-M3 | `efm32jg12b500f1024gl125` | No |
 | [EFM32GG11B Giant Gecko](https://www.silabs.com/mcu/32-bit-microcontrollers/efm32-giant-gecko-gg11/device.efm32gg11b820f2048gl192) | Cortex-M4F | `efm32gg11b820f2048gl192` | Yes |
 
 Every part number of these families has a feature. Build for the target `thumbv7em-none-eabihf`, or for `thumbv7m-none-eabi`
@@ -39,6 +41,18 @@ Vendor supplied documents:
 - [Datasheet](https://www.silabs.com/documents/public/data-sheets/efm32jg1-datasheet.pdf)
 - [Reference Manual](https://www.silabs.com/documents/public/reference-manuals/efm32jg1-rm.pdf)
 - [Errata](https://www.silabs.com/documents/public/errata/efm32jg1-errata.pdf)
+
+### EFM32PG12B
+
+- [Datasheet](https://www.silabs.com/documents/public/data-sheets/efm32pg12-datasheet.pdf)
+- [Reference Manual](https://www.silabs.com/documents/public/reference-manuals/efm32pg12-rm.pdf)
+- [Errata](https://www.silabs.com/documents/public/errata/efm32pg12-errata.pdf)
+
+### EFM32JG12B
+
+- [Datasheet](https://www.silabs.com/documents/public/data-sheets/efm32jg12-datasheet.pdf)
+- [Reference Manual](https://www.silabs.com/documents/public/reference-manuals/efm32jg12-rm.pdf)
+- [Errata](https://www.silabs.com/documents/public/errata/efm32jg12-errata.pdf)
 
 ### EFM32GG11
 
