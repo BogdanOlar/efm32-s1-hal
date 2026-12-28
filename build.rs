@@ -14,6 +14,7 @@ use std::{collections::BTreeSet, env, fs, path::PathBuf};
 /// `q100`). The pinouts are right: the EFM32GG12B has the same ones, and there the numbers agree.
 #[rustfmt::skip]
 const PINOUTS: [(&str, &str, &str, &str); 26] = [
+    // families               line package pins
     ("efm32pg1b efm32jg1b",   "1", "m32",  "PA0-1 PB11-15 PC7-11 PD9-15 PF0-4"),
     ("efm32pg1b efm32jg1b",   "2", "m32",  "PA0-1 PB11-15 PC10-11 PD9-15 PF0-3"),
     ("efm32pg1b efm32jg1b",   "2", "m48",  "PA0-5 PB11-15 PC6-11 PD9-15 PF0-7"),
