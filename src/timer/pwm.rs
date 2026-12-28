@@ -1,8 +1,8 @@
 //! PWM on the outputs of a timer
 //!
 //! ```rust,ignore
-//! const PERIOD: Ticks = Ticks::new(1_000).unwrap(); // checked at compile time
-//! let mut pwm = Pwm::new(p.Timer0, &clocks, Prescaler::Div16, PERIOD);
+//! let period = Ticks::new(1_000)?;
+//! let mut pwm = Pwm::new(p.Timer0, &clocks, Prescaler::Div16, period);
 //! let mut led = pwm.channels.ch0.into_output(p.PF4);
 //! led.set_duty_cycle_percent(25)?;
 //!
@@ -114,7 +114,7 @@ impl<'d, T: Instance> Counter<'d, T> {
                     self.clock,
                     u64::from(frequency) * u64::from(prescaler.divider()),
                 )?;
-                Some((prescaler, Ticks::new(ticks as u32)?))
+                Some((prescaler, Ticks::new(ticks as u32).ok()?))
             })
             .ok_or(FrequencyError)?;
         self.set_period(prescaler, period);
@@ -157,11 +157,11 @@ impl<'d, T: Instance> Counter<'d, T> {
 /// The number of ticks is also the [`SetDutyCycle::max_duty_cycle`]. That's why it can't be 65536, which wouldn't fit
 /// in the 16 bits of a duty cycle.
 ///
-/// A constant is checked at compile time:
-///
 /// ```rust,ignore
-/// const PERIOD: Ticks = Ticks::new(256).unwrap();
+/// let period = Ticks::new(256)?;
 /// ```
+///
+/// [`Ticks::new`] also works in a constant, with a `match` instead of the `?`. It's then checked at compile time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Ticks(u16);
@@ -172,12 +172,12 @@ impl Ticks {
     /// Longest period
     pub const MAX: Self = Self(u16::MAX);
 
-    /// Period with the given number of ticks. `None` if it's less than [`Ticks::MIN`] or more than [`Ticks::MAX`].
-    pub const fn new(ticks: u32) -> Option<Self> {
+    /// Period with the given number of ticks. Fails if it's less than [`Ticks::MIN`] or more than [`Ticks::MAX`].
+    pub const fn new(ticks: u32) -> Result<Self, FrequencyError> {
         if ticks < Self::MIN.0 as u32 || ticks > Self::MAX.0 as u32 {
-            return None;
+            return Err(FrequencyError);
         }
-        Some(Self(ticks as u16))
+        Ok(Self(ticks as u16))
     }
 
     /// Number of ticks

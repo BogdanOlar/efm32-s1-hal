@@ -101,6 +101,8 @@ pub(crate) fn scale_duty(duty: u16, old_period: u16, new_period: u16) -> u16 {
 
 /// The frequency can't be reached: it's 0, more than half the frequency of the timer's clock, or too low for this
 /// clock. If the clock is off, no frequency can be reached.
+///
+/// Also the error for a number of ticks which isn't possible, see [`pwm::Ticks::new`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct FrequencyError;

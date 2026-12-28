@@ -19,7 +19,7 @@
 //! let p = efm32_s1_hal::init(Default::default());
 //!
 //! // Fails if a debugger is attached, and gives the `DebugPins` singleton back
-//! let mut pins = debug::release(p.DebugPins).ok().unwrap();
+//! let mut pins = debug::release(p.DebugPins)?;
 //!
 //! {
 //!     // The drivers borrow the pins, `pins` keeps owning them
@@ -35,7 +35,7 @@
 //! let debug_pins = debug::reclaim(pins);
 //!
 //! // The `DebugPins` singleton can be used to release the pins again
-//! let pins = debug::release(debug_pins).ok().unwrap();
+//! let pins = debug::release(debug_pins)?;
 //! ```
 //!
 //! Pins **moved** into a driver (e.g. `Output::new(pins.PF2, ...)`) aren't given back by the driver, so the debug pins

@@ -250,7 +250,10 @@ mod tests {
     #[timeout(5)]
     fn pwm_period(p: Peripherals) {
         let clocks = Cmu::new(p.Cmu).freeze();
-        const PERIOD: Ticks = Ticks::new(1_000).unwrap();
+        const PERIOD: Ticks = match Ticks::new(1_000) {
+            Ok(period) => period,
+            Err(_) => panic!(),
+        };
         let mut pwm = Pwm::new(peri!(p, TIMER_3CH), &clocks, Prescaler::Div4, PERIOD);
         let is_high = is_high(&peri!(p, TIMER_3CH_CC0));
         let mut output = pwm.channels.ch0.into_output(peri!(p, TIMER_3CH_CC0));
@@ -289,10 +292,10 @@ mod tests {
     #[timeout(5)]
     fn pwm_ticks_limits(_p: Peripherals) {
         for ticks in [0, 1, 65_536, 65_536 + 256, u32::MAX] {
-            assert_eq!(Ticks::new(ticks), None, "{} ticks", ticks);
+            assert_eq!(Ticks::new(ticks), Err(FrequencyError), "{} ticks", ticks);
         }
-        assert_eq!(Ticks::new(2), Some(Ticks::MIN));
-        assert_eq!(Ticks::new(65_535), Some(Ticks::MAX));
+        assert_eq!(Ticks::new(2), Ok(Ticks::MIN));
+        assert_eq!(Ticks::new(65_535), Ok(Ticks::MAX));
         assert_eq!(unwrap!(Ticks::new(256)).get(), 256);
     }
 

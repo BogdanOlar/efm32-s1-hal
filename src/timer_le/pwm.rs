@@ -1,8 +1,8 @@
 //! PWM on the outputs of a low energy timer
 //!
 //! ```rust,ignore
-//! const PERIOD: Ticks = Ticks::new(256).unwrap(); // checked at compile time
-//! let mut pwm = Pwm::new(p.LeTimer0, &clocks, PERIOD)?
+//! let period = Ticks::new(256)?;
+//! let mut pwm = Pwm::new(p.LeTimer0, &clocks, period)?
 //!     .with_out0(p.PF4)
 //!     .with_out1(p.PF5);
 //! pwm.set_duty_cycle_percent(25)?;
@@ -173,9 +173,8 @@ fn frequency_to_ticks(clock: u32, frequency: u32) -> Result<Ticks, FrequencyErro
         return Err(FrequencyError);
     }
 
-    div_round(clock, u64::from(frequency))
-        .and_then(|ticks| Ticks::new(ticks as u32))
-        .ok_or(FrequencyError)
+    let ticks = div_round(clock, u64::from(frequency)).ok_or(FrequencyError)?;
+    Ticks::new(ticks as u32)
 }
 
 impl<'d, T: Instance> SetDutyCycle for Pwm<'d, T> {
