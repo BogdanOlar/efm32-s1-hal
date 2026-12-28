@@ -31,6 +31,8 @@ pub mod crc;
 pub mod dma;
 pub mod gpio;
 pub mod i2c;
+#[cfg(feature = "profile")]
+pub mod profile;
 pub mod prs;
 pub mod rtcc;
 pub mod timer;
@@ -246,6 +248,10 @@ pub fn init(config: Config) -> Peripherals {
     timer_le::efemb::time_driver::Ticker::<peripherals::LeTimer0>::init();
     #[cfg(feature = "_timdrv-rtcc")]
     rtcc::efemb::time_driver::Ticker::init();
+
+    // The time and the frequency of the core clock are only known from now on
+    #[cfg(feature = "profile")]
+    profile::reset();
 
     peripherals
 }

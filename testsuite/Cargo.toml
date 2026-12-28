@@ -23,7 +23,7 @@ embedded-test = { version = "0.7.2", features = ["defmt", "embassy-010"] }
 # Embassy executor used by `embedded-test`'s async test support. `embedded-test` pulls
 # `embassy-executor` with `default-features = false`, so the `platform-cortex-m` and
 # `executor-thread` features must be enabled here for `Executor::run()` to be available.
-embassy-executor = { version = "0.10", default-features = false, features = ["platform-cortex-m", "executor-thread"] }
+embassy-executor = { version = "0.10", default-features = false, features = ["platform-cortex-m", "executor-thread", "executor-interrupt"] }
 embassy-time = { version = "0.5.1", default-features = false, features = ["defmt"] }
 embassy-futures = "0.1"
 critical-section = "1.2"
@@ -44,6 +44,8 @@ _board = []
 
 # Embassy support for the HAL, which adds the async tests, and removes the ones of LETIMER0 (used by the time driver)
 efemb = ["efemb-timdrv-letim0-hz-32_768"]
+# The profiler of the HAL, which adds its tests
+profile = ["efemb", "efm32-s1-hal/profile"]
 
 # Pass-through features for rust-analyzer compatibility (the root crate defines these,
 # and rust-analyzer may forward them to all workspace members).
@@ -85,6 +87,11 @@ harness = false
 [[test]]
 name = "part"
 harness = false
+
+[[test]]
+name = "profile"
+harness = false
+required-features = ["profile"]
 
 [[test]]
 name = "prs"

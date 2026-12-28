@@ -626,7 +626,7 @@ impl Clocks {
     }
 
     /// Calculate the frequencies from the state of the clock tree, except the watchdog and cryotimer clocks
-    fn from_registers(p: crate::pac::cmu::Cmu) -> Self {
+    pub(crate) fn from_registers(p: crate::pac::cmu::Cmu) -> Self {
         let lfxo = LFXO_FREQUENCY.load(Ordering::Relaxed);
 
         let hf_clk_prescaler: u32 = p.hfpresc().read().presc().to_bits() as u32;

@@ -17,6 +17,7 @@ features = [
     "defmt",
     "crc-lib-compat",
     "efemb-timdrv-letim0-hz-32_768",
+    "profile",
     "use_debug_pins_as_gpio",
 ]
 default-target = "thumbv7em-none-eabihf"
@@ -47,6 +48,8 @@ defmt = { version = "1.2", optional = true }
 embassy-time-driver = { version = "0.2", optional = true}
 embassy-time-queue-utils = { version = "0.3", optional = true }
 embassy-sync = { version = "0.8", optional = true}
+# Only for its trace hooks. The application selects the platform and the kind of executor
+embassy-executor = { version = "0.10", default-features = false, features = ["trace"], optional = true }
 # Used for testing the HAL CRC functions
 crc = { version = "3.4", optional = true }
 
@@ -275,6 +278,10 @@ _timdrv-rtcc = ["_timdrv"]
 efemb-timdrv-rtcc-hz-32_768 = ["_timdrv-rtcc", "embassy-time-driver/tick-hz-32_768"]
 ## Use the RTCC as embassy timer base with 1000 Hz tick rate (ULFRCO)
 efemb-timdrv-rtcc-hz-1_000 = ["_timdrv-rtcc", "embassy-time-driver/tick-hz-1_000"]
+
+## Measure how long the CPU is active and asleep, and how long each task runs, see the `profile` module. This needs one of
+## the features above, and takes the trace hooks of `embassy-executor`, so no other tracer can be used
+profile = ["_efemb", "dep:embassy-executor"]
 
 #! ### Misc
 

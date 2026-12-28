@@ -129,6 +129,7 @@ async fn main(_spawner: embassy_executor::Spawner) {
 | `memory-x`                                                      | Provides the `memory.x`, with the memory sizes of the part                                                                                             |
 | `efemb-timdrv-letim0-hz-32_768`, `efemb-timdrv-letim0-hz-1_000` | Embassy support, with LETIMER0 as the time driver                                                                                                      |
 | `efemb-timdrv-rtcc-hz-32_768`, `efemb-timdrv-rtcc-hz-1_000`     | Embassy support, with the RTCC as the time driver                                                                                                      |
+| `profile`                                                       | Measures how long the CPU is active and asleep, and how long each Embassy task runs. Needs one of the `efemb-timdrv-*` features                        |
 | `defmt` or `log`                                                | Logging, and `defmt::Format` for the HAL types. Enable at most one                                                                                     |
 | `crc-lib-compat`                                                | Conversions from the algorithms of the `crc` crate                                                                                                     |
 | `use_debug_pins_as_gpio`                                        | Lets `gpio::debug` release PF0..PF3 (EFM32GG11B and EFM32GG12B: PF0..PF2 and PF5). **Can lock the debugger out**, read its docs first                  |
@@ -150,6 +151,11 @@ be bound. Features which start with `_` are private.
   with the current frequencies. The low frequency clocks are off by default: configure `lfa` before using the drivers
   of `timer_le`, and `lfe` before using `RtTimer`. The embassy time driver configures its own.
 - **PAC access:** `efm32_s1_hal::pac` is the register access crate, for what the HAL doesn't cover.
+
+### Profiling
+
+- With the feature `profile`, a program measures itself: `profile::stats()` returns the time awake, asleep (EM1) and in deep
+  sleep (EM2 or EM3), and `profile::tasks()` the time of each task. Both can be logged with `defmt`.
 
 ### Drivers
 
@@ -214,6 +220,7 @@ cargo test-pg1 --test gpio -- exti_edges                   # a single test
 cargo test-gg11                                            # same options, on the SLSTK3701A kit
 cargo test -p testsuite --features efm32pg1b               # only the chip tests, on any board with this chip
 cargo test -p testsuite --features efm32pg1b,efemb         # same, with the async tests
+cargo test-pg1 --features profile                          # the async tests with the profiler, and its own tests
 ```
 
 `cargo test-pg1` is an alias for `cargo test -p testsuite --features slstk3401a`. These environment variables replace the
@@ -227,8 +234,8 @@ check that the tests build. Run the full tests with and without `efemb`: some te
 to a test, also run the chip tests alone, since they use other clocks.
 
 Before finishing a change, also run clippy for the feature sets which it can affect, each with a part of every family: only the
-part number, `defmt`, `log`, each time driver, and `use_debug_pins_as_gpio`. After a change to `build.rs` or to the peripherals
-and pins in `src/chip/`, build all of the parts:
+part number, `defmt`, `log`, each time driver, `profile`, and `use_debug_pins_as_gpio`. After a change to `build.rs` or to the
+peripherals and pins in `src/chip/`, build all of the parts:
 
 ```sh
 for part in $(grep -oE '^efm32\w+b[0-9]\w+' Cargo.toml); do
@@ -302,7 +309,7 @@ which needs it.
   chips. **Board tests** need the hardware of a development kit, such as a crystal or a sensor. Write a chip test if you
   can.
 - Features select the tests: one per chip (`efm32pg1b`, `efm32gg11b`), one per board (`slstk3401a`, `slstk3701a`, which select
-  their chip), and `efemb` for the async ones.
+  their chip), `efemb` for the async ones, and `profile` for the ones of the profiler.
 - A new chip needs a file in `src/chip/` of the testsuite, and a new board one in `src/board/`, each with its feature.
 - Tests must run **unattended**: no buttons, no jumpers, no expected output for somebody to read. Use loopback modes,
   pull resistors (see `PinId::pull` in `gpio.rs`) or a second clock (see `board/clocks.rs`) as the stimulus or the
