@@ -2,7 +2,7 @@
 
 Shows in the browser, in real time, how much current the chip needs, and what its tasks and interrupts do at the same moment.
 
-![The blinky example: each LED needs 0.5 mA. One button turns LED1 on and off, and the other one the blinking of LED0. Both are off in the selected part](screenshot.png)
+![The blinky example: each LED needs 0.5 mA. The task `heartbeat` lets LED1 blink, and `blink` does it with LED0. One blink of LED1 is selected. Most of the spikes are the current of the debug probe](screenshot.png)
 
 - **Current**, average, charge and energy, measured by the kit itself. This works with any program.
 - **Tasks and interrupts** of a program which uses Embassy: when each one runs, and for how long.
@@ -26,9 +26,9 @@ cargo build -p examples --features slstk3701a --bin blinky
 tools/live/live.py --flash target/thumbv7em-none-eabihf/debug/blinky
 ```
 
-Both LEDs are off at first, so there is only the current of the sleeping chip: "Log" shows it. The button BTN0 turns LED1 on and
-off: press it, and look for the rows `switch` and `GPIO_EVEN`. BTN1 turns the blinking of LED0 on and off, in the rows `blink` and
-`GPIO_ODD`. Ctrl-C in the terminal stops the script, and the program keeps running.
+LED1 blinks every 1.4 s, in the row `heartbeat`. While it's off, there is only the current of the sleeping chip: "Log" shows it. The
+button BTN0 turns LED1 on instead, until it's pressed again: look for the rows `switch` and `GPIO_EVEN`. BTN1 turns the blinking of
+LED0 on and off, in the rows `blink` and `GPIO_ODD`. Ctrl-C in the terminal stops the script, and the program keeps running.
 
 Reading the events needs current too, for this program about 50 µA on average. The row `Debug probe` shows when that happens, and the
 plot what it costs. "Without probe" hides it, see [below](#accuracy).
