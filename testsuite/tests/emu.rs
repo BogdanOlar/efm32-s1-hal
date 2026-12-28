@@ -80,6 +80,8 @@ mod tests {
         };
         config.channels[0].mode = ChannelMode::Compare;
         let mut rtc = RtTimer::new(rtcc, Irqs, &config);
+        // It would match right after the start otherwise, during the first sleep
+        rtc.set_compare(ChannelId::Ch0, u32::MAX);
         rtc.start();
         State { p, rtc }
     }
