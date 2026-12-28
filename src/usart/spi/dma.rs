@@ -7,10 +7,7 @@ use crate::{
         list::{DescList, FinMode, TargetAddr},
         transfer::{ChannelTransfer, NoParams, TransferParams},
     },
-    usart::{
-        Instance,
-        spi::{Config, Error, Parts, SpiLowLevel, TX_FILLER_BYTE, wait_idle},
-    },
+    usart::spi::{Config, Error, Instance, Parts, SpiLowLevel, TX_FILLER_BYTE, wait_idle},
 };
 use embassy_hal_internal::Peri;
 use embedded_hal::spi::ErrorType;

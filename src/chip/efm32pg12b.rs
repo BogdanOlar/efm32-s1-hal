@@ -11,8 +11,9 @@ use crate::{
     timer::{self, ChannelPin},
     timer_le::{self, OutPin},
     usart::{
-        self,
-        spi::{ClkPin, CsPin, RxPin, TxPin},
+        self, RxPin, TxPin,
+        spi::{ClkPin, CsPin},
+        uart::{CtsPin, RtsPin},
     },
 };
 use peripherals::*;
@@ -262,6 +263,16 @@ pub(crate) fn hf_bus_divider(_cmu: crate::pac::cmu::Cmu) -> u32 {
     1
 }
 
+/// Whether the clock of a USART is on
+pub(crate) fn usart_clock(cmu: crate::pac::cmu::Cmu, index: usize) -> bool {
+    cmu.hfperclken0().read().usart(index)
+}
+
+/// Turn the clock of a USART on or off
+pub(crate) fn set_usart_clock(cmu: crate::pac::cmu::Cmu, index: usize, enabled: bool) {
+    cmu.hfperclken0().modify(|w| w.set_usart(index, enabled));
+}
+
 // ==== Energy modes ====
 
 /// EM2 and EM3 need no workaround, as long as the HAL doesn't scale the voltage (errata EMU_E220)
@@ -314,11 +325,12 @@ timer_le::impl_instances!(
 );
 
 usart::impl_instances!(
-    Usart0: USART0, 0, Usart0TxBl, Usart0RxDataAvl, Irda;
-    Usart1: USART1, 1, Usart1TxBl, Usart1RxDataAvl, I2s;
-    Usart2: USART2, 2, Usart2TxBl, Usart2RxDataAvl, Irda;
-    Usart3: USART3, 3, Usart3TxBl, Usart3RxDataAvl, I2s;
+    Usart0: USART0, 0, USART0_TX, USART0_RX, Usart0TxBl, Usart0RxDataAvl, Irda;
+    Usart1: USART1, 1, USART1_TX, USART1_RX, Usart1TxBl, Usart1RxDataAvl, I2s;
+    Usart2: USART2, 2, USART2_TX, USART2_RX, Usart2TxBl, Usart2RxDataAvl, Irda;
+    Usart3: USART3, 3, USART3_TX, USART3_RX, Usart3TxBl, Usart3RxDataAvl, I2s;
 );
+usart::spi::impl_instances!(Usart0 Usart1 Usart2 Usart3);
 
 // ==== GPIO ====
 
@@ -637,6 +649,36 @@ impl_locations!(CsPin<Usart3> => [
     0 PD11, 1 PD12, 2 PD13, 3 PD14, 4 PD15, 5 PI2, 6 PI3, 7 PB6, 8 PB7, 9 PB8, 10 PB9, 11 PB10,
     12 PB11, 13 PJ14, 14 PJ15, 15 PC0, 16 PC1, 17 PC2, 18 PC3, 19 PC4, 20 PC5, 21 PF11, 22 PF12,
     23 PF13, 24 PF14, 25 PF15, 26 PK0, 27 PK1, 28 PK2, 29 PD8, 30 PD9, 31 PD10,
+]);
+impl_locations!(CtsPin<Usart0>, CtsPin<Usart1> => [
+    0 PA4, 1 PA5, 2 PB11, 3 PB12, 4 PB13, 5 PB14, 6 PB15, 7 PC6, 8 PC7, 9 PC8, 10 PC9, 11 PC10,
+    12 PC11, 13 PD9, 14 PD10, 15 PD11, 16 PD12, 17 PD13, 18 PD14, 19 PD15, 20 PF0, 21 PF1, 22 PF2,
+    23 PF3, 24 PF4, 25 PF5, 26 PF6, 27 PF7, 28 PA0, 29 PA1, 30 PA2, 31 PA3,
+]);
+impl_locations!(CtsPin<Usart2> => [
+    0 PA9, 1 PI0, 2 PI1, 3 PI2, 4 PI3, 5 PB6, 6 PB7, 7 PB8, 8 PB9, 9 PB10, 10 PF0, 11 PF1, 12 PF3,
+    13 PF4, 14 PF5, 15 PF6, 16 PF7, 17 PF8, 18 PF9, 19 PF10, 20 PF11, 21 PF12, 22 PF13, 23 PF14,
+    24 PF15, 25 PK0, 26 PK1, 27 PK2, 28 PA5, 29 PA6, 30 PA7, 31 PA8,
+]);
+impl_locations!(CtsPin<Usart3> => [
+    0 PD12, 1 PD13, 2 PD14, 3 PD15, 4 PI2, 5 PI3, 6 PB6, 7 PB7, 8 PB8, 9 PB9, 10 PB10, 11 PB11,
+    12 PJ14, 13 PJ15, 14 PC0, 15 PC1, 16 PC2, 17 PC3, 18 PC4, 19 PC5, 20 PF11, 21 PF12, 22 PF13,
+    23 PF14, 24 PF15, 25 PK0, 26 PK1, 27 PK2, 28 PD8, 29 PD9, 30 PD10, 31 PD11,
+]);
+impl_locations!(RtsPin<Usart0>, RtsPin<Usart1> => [
+    0 PA5, 1 PB11, 2 PB12, 3 PB13, 4 PB14, 5 PB15, 6 PC6, 7 PC7, 8 PC8, 9 PC9, 10 PC10, 11 PC11,
+    12 PD9, 13 PD10, 14 PD11, 15 PD12, 16 PD13, 17 PD14, 18 PD15, 19 PF0, 20 PF1, 21 PF2, 22 PF3,
+    23 PF4, 24 PF5, 25 PF6, 26 PF7, 27 PA0, 28 PA1, 29 PA2, 30 PA3, 31 PA4,
+]);
+impl_locations!(RtsPin<Usart2> => [
+    0 PI0, 1 PI1, 2 PI2, 3 PI3, 4 PB6, 5 PB7, 6 PB8, 7 PB9, 8 PB10, 9 PF0, 10 PF1, 11 PF3, 12 PF4,
+    13 PF5, 14 PF6, 15 PF7, 16 PF8, 17 PF9, 18 PF10, 19 PF11, 20 PF12, 21 PF13, 22 PF14, 23 PF15,
+    24 PK0, 25 PK1, 26 PK2, 27 PA5, 28 PA6, 29 PA7, 30 PA8, 31 PA9,
+]);
+impl_locations!(RtsPin<Usart3> => [
+    0 PD13, 1 PD14, 2 PD15, 3 PI2, 4 PI3, 5 PB6, 6 PB7, 7 PB8, 8 PB9, 9 PB10, 10 PB11, 11 PJ14,
+    12 PJ15, 13 PC0, 14 PC1, 15 PC2, 16 PC3, 17 PC4, 18 PC5, 19 PF11, 20 PF12, 21 PF13, 22 PF14,
+    23 PF15, 24 PK0, 25 PK1, 26 PK2, 27 PD8, 28 PD9, 29 PD10, 30 PD11, 31 PD12,
 ]);
 impl_locations!(SclPin<I2c1> => [
     0 PA7, 1 PA8, 2 PA9, 3 PI2, 4 PI3, 5 PB6, 6 PB7, 7 PB8, 8 PB9, 9 PB10, 10 PJ14, 11 PJ15,

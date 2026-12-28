@@ -9,8 +9,9 @@ use crate::{
     timer::{self, ChannelPin},
     timer_le::{self, OutPin},
     usart::{
-        self,
-        spi::{ClkPin, CsPin, RxPin, TxPin},
+        self, RxPin, TxPin,
+        spi::{ClkPin, CsPin},
+        uart::{CtsPin, RtsPin},
     },
 };
 use peripherals::*;
@@ -400,6 +401,25 @@ pub(crate) fn hf_bus_divider(cmu: crate::pac::cmu::Cmu) -> u32 {
     u32::from(cmu.hfbuspresc().read().presc().to_bits()) + 1
 }
 
+/// Number of the first UART, after the USARTs
+const FIRST_UART: usize = 6;
+
+/// Whether the clock of a USART or UART is on
+pub(crate) fn usart_clock(cmu: crate::pac::cmu::Cmu, index: usize) -> bool {
+    match index.checked_sub(FIRST_UART) {
+        None => cmu.hfperclken0().read().usart(index),
+        Some(uart) => cmu.hfperclken1().read().uart(uart),
+    }
+}
+
+/// Turn the clock of a USART or UART on or off
+pub(crate) fn set_usart_clock(cmu: crate::pac::cmu::Cmu, index: usize, enabled: bool) {
+    match index.checked_sub(FIRST_UART) {
+        None => cmu.hfperclken0().modify(|w| w.set_usart(index, enabled)),
+        Some(uart) => cmu.hfperclken1().modify(|w| w.set_uart(uart, enabled)),
+    }
+}
+
 // ==== Energy modes ====
 
 /// EM2 and EM3 need no workaround, as long as the HAL doesn't scale the voltage (errata EMU_E220)
@@ -460,15 +480,18 @@ timer_le::impl_instances!(
     LeTimer1: LETIMER1, 1;
 );
 
-// The UARTs can't be used as SPI
 usart::impl_instances!(
-    Usart0: USART0, 0, Usart0TxBl, Usart0RxDataAvl, Irda;
-    Usart1: USART1, 1, Usart1TxBl, Usart1RxDataAvl, I2s;
-    Usart2: USART2, 2, Usart2TxBl, Usart2RxDataAvl, Irda;
-    Usart3: USART3, 3, Usart3TxBl, Usart3RxDataAvl, I2s;
-    Usart4: USART4, 4, Usart4TxBl, Usart4RxDataAvl, I2s;
-    Usart5: USART5, 5, Usart5TxBl, Usart5RxDataAvl, None;
+    Usart0: USART0, 0, USART0_TX, USART0_RX, Usart0TxBl, Usart0RxDataAvl, Irda;
+    Usart1: USART1, 1, USART1_TX, USART1_RX, Usart1TxBl, Usart1RxDataAvl, I2s;
+    Usart2: USART2, 2, USART2_TX, USART2_RX, Usart2TxBl, Usart2RxDataAvl, Irda;
+    Usart3: USART3, 3, USART3_TX, USART3_RX, Usart3TxBl, Usart3RxDataAvl, I2s;
+    Usart4: USART4, 4, USART4_TX, USART4_RX, Usart4TxBl, Usart4RxDataAvl, I2s;
+    Usart5: USART5, 5, USART5_TX, USART5_RX, Usart5TxBl, Usart5RxDataAvl, None;
+    Uart0: UART0, 6, UART0_TX, UART0_RX, Uart0TxBl, Uart0RxDataAvl, None;
+    Uart1: UART1, 7, UART1_TX, UART1_RX, Uart1TxBl, Uart1RxDataAvl, None;
 );
+// The UARTs can't be used as SPI
+usart::spi::impl_instances!(Usart0 Usart1 Usart2 Usart3 Usart4 Usart5);
 
 // ==== GPIO ====
 
@@ -1065,6 +1088,66 @@ impl_locations!(CsPin<Usart4> => [
 ]);
 impl_locations!(CsPin<Usart5> => [
     0 PB13, 1 PD14, 2 PF12, 3 PH13,
+]);
+impl_locations!(TxPin<Uart0> => [
+    0 PF6, 1 PE0, 2 PA3, 3 PC14, 4 PC4, 5 PF1, 6 PD7,
+]);
+impl_locations!(TxPin<Uart1> => [
+    0 PC12, 1 PF10, 2 PB9, 3 PE2, 4 PE12, 5 PH11,
+]);
+impl_locations!(RxPin<Uart0> => [
+    0 PF7, 1 PE1, 2 PA4, 3 PC15, 4 PC5, 5 PF2, 6 PE4,
+]);
+impl_locations!(RxPin<Uart1> => [
+    0 PC13, 1 PF11, 2 PB10, 3 PE3, 4 PE13, 5 PH12,
+]);
+impl_locations!(CtsPin<Uart0> => [
+    0 PF8, 1 PE2, 2 PA5, 3 PC13, 4 PB7, 5 PD5,
+]);
+impl_locations!(CtsPin<Uart1> => [
+    0 PC14, 1 PF9, 2 PB11, 3 PE4, 4 PC4, 5 PH13,
+]);
+impl_locations!(CtsPin<Usart0> => [
+    0 PE14, 1 PE3, 2 PC7, 3 PC13, 4 PB6, 5 PB11, 6 PH0,
+]);
+impl_locations!(CtsPin<Usart1> => [
+    0 PB9, 1 PD4, 2 PF3, 3 PC6, 4 PC12, 5 PB13, 6 PH2,
+]);
+impl_locations!(CtsPin<Usart2> => [
+    0 PC1, 1 PB12, 2 PA11, 3 PB10, 4 PC12, 5 PD6,
+]);
+impl_locations!(CtsPin<Usart3> => [
+    0 PA4, 1 PE5, 2 PD6, 3 PG10, 4 PG4, 5 PG9,
+]);
+impl_locations!(CtsPin<Usart4> => [
+    0 PA7, 1 PD13, 2 PI4, 3 PI10, 4 PH8,
+]);
+impl_locations!(CtsPin<Usart5> => [
+    0 PB14, 1 PD15, 2 PF11, 3 PH14,
+]);
+impl_locations!(RtsPin<Uart0> => [
+    0 PF9, 1 PE3, 2 PA6, 3 PC12, 4 PB8, 5 PD6,
+]);
+impl_locations!(RtsPin<Uart1> => [
+    0 PC15, 1 PF8, 2 PB12, 3 PE5, 4 PC5, 5 PH14,
+]);
+impl_locations!(RtsPin<Usart0> => [
+    0 PE15, 1 PE2, 2 PC6, 3 PC12, 4 PB5, 5 PD6, 6 PH1,
+]);
+impl_locations!(RtsPin<Usart1> => [
+    0 PB10, 1 PD5, 2 PF4, 3 PC7, 4 PC13, 5 PB14, 6 PH3,
+]);
+impl_locations!(RtsPin<Usart2> => [
+    0 PC0, 1 PB15, 2 PA12, 3 PC14, 4 PC13, 5 PD8,
+]);
+impl_locations!(RtsPin<Usart3> => [
+    0 PA5, 1 PC1, 2 PA14, 3 PC15, 4 PG5, 5 PG11,
+]);
+impl_locations!(RtsPin<Usart4> => [
+    0 PA8, 1 PD14, 2 PI5, 3 PI11, 4 PH9,
+]);
+impl_locations!(RtsPin<Usart5> => [
+    0 PB12, 1 PB15, 2 PF10, 3 PH15,
 ]);
 impl_locations!(SclPin<I2c0> => [
     0 PA1, 1 PD7, 2 PC7, 3 PD15, 4 PC1, 5 PF1, 6 PE13, 7 PE5,

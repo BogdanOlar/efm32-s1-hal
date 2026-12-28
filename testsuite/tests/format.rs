@@ -17,6 +17,14 @@ efm32_s1_hal::bind_interrupts!(struct Irqs {
     I2C0 => efm32_s1_hal::i2c::InterruptHandler<testsuite::chip::I2c>;
     #[cfg(all(feature = "efemb", feature = "efm32gg11b"))]
     I2C1 => efm32_s1_hal::i2c::InterruptHandler<testsuite::chip::I2c>;
+    #[cfg(feature = "efemb")]
+    USART0_TX => efm32_s1_hal::usart::uart::TxInterruptHandler<efm32_s1_hal::peripherals::Usart0>;
+    #[cfg(feature = "efemb")]
+    USART0_RX => efm32_s1_hal::usart::uart::RxInterruptHandler<efm32_s1_hal::peripherals::Usart0>;
+    #[cfg(feature = "efemb")]
+    USART1_TX => efm32_s1_hal::usart::uart::TxInterruptHandler<efm32_s1_hal::peripherals::Usart1>;
+    #[cfg(feature = "efemb")]
+    USART1_RX => efm32_s1_hal::usart::uart::RxInterruptHandler<efm32_s1_hal::peripherals::Usart1>;
 });
 
 #[embedded_test::tests]
@@ -32,7 +40,10 @@ mod tests {
         prs::Prs,
         rtcc::{self, RtTimer},
         timer::{self, delay::Delay, pwm::Pwm, Timer},
-        usart::spi::{dma::Spi, Config, Parts},
+        usart::{
+            spi::{dma::Spi, Config, Parts},
+            uart::{self, UartBlocking},
+        },
         Peripherals,
     };
     use testsuite::peri;
@@ -139,5 +150,42 @@ mod tests {
             let dma = Dma::init(p.Ldma, Irqs);
             info!("{}", i2c.with_dma(dma.ch0, dma.ch1));
         }
+    }
+
+    #[test]
+    #[timeout(5)]
+    fn uart(mut p: Peripherals) {
+        let clocks = Cmu::new(p.Cmu).freeze();
+        let baud = unwrap!(uart::Baud::new(&clocks, 115_200));
+        let config = uart::Config::default();
+        info!(
+            "{} {} {} {}",
+            baud,
+            config,
+            uart::Error::Framing,
+            uart::BaudError
+        );
+        let uart = UartBlocking::new(
+            peri!(p, UART0).reborrow(),
+            peri!(p, UART0_TX).reborrow(),
+            peri!(p, UART0_RX).reborrow(),
+            baud,
+            &config,
+        );
+        info!("{}", uart);
+        drop(uart);
+        #[cfg(feature = "efemb")]
+        info!(
+            "{}",
+            uart::Uart::new(
+                peri!(p, UART0),
+                Irqs,
+                peri!(p, UART0_TX),
+                peri!(p, UART0_RX),
+                &mut [0; 8],
+                baud,
+                &config,
+            )
+        );
     }
 }

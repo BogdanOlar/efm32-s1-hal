@@ -17,6 +17,8 @@ defmt = "1.2"
 defmt-rtt = "1.3"
 embedded-hal = { version = "1.0", features = ["defmt-03"] }
 embedded-hal-async = "1.0"
+embedded-io = { version = "0.7", features = ["defmt"] }
+embedded-io-async = "0.7"
 # `embassy-010` is needed even without `efemb`: `embedded-test` rejects the async tests otherwise, although they are
 # compiled out
 embedded-test = { version = "0.7.2", features = ["defmt", "embassy-010"] }
@@ -119,6 +121,15 @@ harness = false
 
 [[test]]
 name = "time_driver"
+harness = false
+required-features = ["efemb"]
+
+[[test]]
+name = "uart"
+harness = false
+
+[[test]]
+name = "uart_async"
 harness = false
 required-features = ["efemb"]
 

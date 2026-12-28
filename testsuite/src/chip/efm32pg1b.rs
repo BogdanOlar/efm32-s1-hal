@@ -1,7 +1,7 @@
 //! EFM32PG1B, in a QFN48 package
 //!
-//! `PD10` and `PD11` must be left unconnected. The other pins below are only used by the SPI tests, which drive the CLK
-//! and TX pins.
+//! `PD10` and `PD11` must be left unconnected. The other pins below are only used by the SPI and UART tests, which drive
+//! `PC6`, `PC8` and `PD9`.
 
 use efm32_s1_hal::{
     interrupt,
@@ -27,6 +27,16 @@ macro_rules! peri {
     ($p:ident, SPI1_CLK) => { $p.PD9 };
     ($p:ident, SPI1_TX) => { $p.PD10 };
     ($p:ident, SPI1_RX) => { $p.PD11 };
+    // Two UARTs. The TX and CTS pins of the first one are also the RX and RTS pins of the second one.
+    ($p:ident, UART0) => { $p.Usart0 };
+    ($p:ident, UART0_TX) => { $p.PD10 };
+    ($p:ident, UART0_RX) => { $p.PC7 };
+    ($p:ident, UART0_RTS) => { $p.PC8 };
+    ($p:ident, UART0_CTS) => { $p.PD11 };
+    ($p:ident, UART1) => { $p.Usart1 };
+    ($p:ident, UART1_TX) => { $p.PC6 };
+    ($p:ident, UART1_RX) => { $p.PD10 };
+    ($p:ident, UART1_RTS) => { $p.PD11 };
     // An I2C. The pins have different numbers.
     ($p:ident, I2C) => { $p.I2c0 };
     ($p:ident, I2C_SCL) => { $p.PD11 };
@@ -58,6 +68,16 @@ macro_rules! for_each_usart {
     }};
 }
 
+/// Call `$check` with the registers, the peripheral, and the TX and RX pins of each USART and UART
+#[macro_export]
+macro_rules! for_each_uart {
+    ($p:ident, $check:ident) => {{
+        use efm32_s1_hal::pac;
+        $check(pac::USART0, $p.Usart0, $p.PC6, $p.PC7);
+        $check(pac::USART1, $p.Usart1, $p.PD10, $p.PD11);
+    }};
+}
+
 /// Call `$check` with each timer
 #[macro_export]
 macro_rules! for_each_timer {
@@ -75,6 +95,12 @@ pub const SPI0_REGS: pac::usart::Usart = pac::USART0;
 pub type Spi1 = peripherals::Usart1;
 /// Registers of `peri!(p, SPI1)`
 pub const SPI1_REGS: pac::usart::Usart = pac::USART1;
+/// Type of `peri!(p, UART0)`
+pub type Uart0 = peripherals::Usart0;
+/// Registers of `peri!(p, UART0)`
+pub const UART0_REGS: pac::usart::Usart = pac::USART0;
+/// Type of `peri!(p, UART1)`
+pub type Uart1 = peripherals::Usart1;
 /// Type of `peri!(p, I2C)`
 pub type I2c = peripherals::I2c0;
 /// Interrupt of `peri!(p, I2C)`
@@ -89,3 +115,16 @@ pub const HFRCO_WAIT_STATES: Mode = Mode::Ws0;
 
 /// An address without memory: an access from the DMA is a bus error
 pub const UNMAPPED: usize = 0x7000_0000;
+
+/// The registers which enable the clocks of the high frequency peripherals
+pub fn peripheral_clocks() -> [u32; 2] {
+    [pac::CMU.hfperclken0().read().0, 0]
+}
+
+/// Turn on the clocks of all the USARTs, to read their registers without a driver
+pub fn enable_uart_clocks() {
+    pac::CMU.hfperclken0().modify(|w| {
+        w.set_usart(0, true);
+        w.set_usart(1, true);
+    });
+}

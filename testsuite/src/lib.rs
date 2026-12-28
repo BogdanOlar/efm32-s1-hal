@@ -10,6 +10,12 @@
 use defmt_rtt as _;
 use efm32_s1_hal::{cmu::ClockConfig, emu::Supply, Peripherals};
 
+// The first one, since the others use its macros
+#[cfg_attr(feature = "efm32pg1b", path = "chip/efm32pg1b.rs")]
+#[cfg_attr(feature = "efm32gg11b", path = "chip/efm32gg11b.rs")]
+#[macro_use]
+pub mod chip;
+
 #[cfg(feature = "efemb")]
 pub mod block;
 pub mod buf;
@@ -19,10 +25,7 @@ pub mod race;
 pub mod spi;
 #[cfg(feature = "efemb")]
 pub mod time;
-
-#[cfg_attr(feature = "efm32pg1b", path = "chip/efm32pg1b.rs")]
-#[cfg_attr(feature = "efm32gg11b", path = "chip/efm32gg11b.rs")]
-pub mod chip;
+pub mod uart;
 
 #[cfg(feature = "_board")]
 #[cfg_attr(feature = "slstk3401a", path = "board/slstk3401a.rs")]

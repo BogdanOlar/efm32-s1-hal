@@ -14,10 +14,7 @@ mod tests {
     use defmt::{assert, unwrap, Format};
     use efm32_s1_hal::{
         dma::Dma,
-        usart::{
-            spi::{dma::Spi, Error, Parts},
-            Instance,
-        },
+        usart::spi::{dma::Spi, Error, Instance, Parts},
         Peripherals,
     };
     use embedded_hal::spi::SpiBus;

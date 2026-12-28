@@ -26,6 +26,8 @@
 //! - an output of a [`Pwm`](crate::timer::pwm::Pwm)
 //! - a transfer of the [SPI](crate::usart::spi), the [I2C](crate::i2c) or the [DMA](crate::dma). After `SpiBus::write` of the
 //!   blocking SPI driver, the transfer lasts until `flush`.
+//! - a receiver of the [UART](crate::usart::uart), as long as it exists, and a transmitter while it sends. After `write` of the
+//!   blocking driver, this lasts until `flush`.
 //! - a [`WakeGuard`], for everything which the drivers can't know. That's the case for peripherals which are used without a driver
 //!   of the HAL, and for the [PRS](crate::prs), whose signals don't reach their consumers in EM2 and EM3.
 //! - the CPU clock, if it comes from the LFXO or the LFRCO. EM1 needs little then, and the CPU would wake up with another clock.

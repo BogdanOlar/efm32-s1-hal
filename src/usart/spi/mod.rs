@@ -9,15 +9,26 @@ use crate::pac::usart::{
     vals::{Clkloc, Cshold, Cssetup, Databits, Parity, Rxloc, Stopbits, Txloc},
 };
 use crate::{
-    cmu::PeripheralClock,
     emu::HfUser,
     gpio::{Drive, Flex, Pin, Pull},
-    usart::{ExtraMode, Instance},
+    usart,
 };
 use core::cmp::max;
 use embassy_hal_internal::Peri;
 use embedded_hal::spi::{ErrorKind, ErrorType, SpiBus};
 pub use embedded_hal::spi::{MODE_0, MODE_1, MODE_2, MODE_3, Mode, Phase, Polarity};
+pub use usart::{RxPin, TxPin};
+
+/// A USART which can be used as an SPI: all of them, but not the UARTs of the EFM32GG11B and EFM32GG12B
+pub trait Instance: usart::Instance {}
+
+/// Implement [`Instance`] for the USARTs of the chip
+macro_rules! impl_instances {
+    ($($usart:ident)+) => {
+        $(impl $crate::usart::spi::Instance for $crate::peripherals::$usart {})+
+    };
+}
+pub(crate) use impl_instances;
 
 /// SPI filler byte
 ///
@@ -159,7 +170,7 @@ impl<'d, T: Instance> Drop for SpiLowLevel<'d, T> {
         self.pin_clk.set_as_disconnected();
         self.pin_tx.set_as_disconnected();
         self.pin_rx.set_as_disconnected();
-        self.reset();
+        usart::reset(&self.peri);
         HfUser::Usart(T::INDEX).stop();
     }
 }
@@ -174,10 +185,7 @@ impl<'d, T: Instance> SpiLowLevel<'d, T> {
         };
         let p = instance.peri.regs();
 
-        // Enable clock
-        PeripheralClock::Usart(T::INDEX).enable();
-
-        instance.reset();
+        usart::enable(&instance.peri);
 
         p.ctrl().write(|w| {
             // Set USART to Synchronous Mode
@@ -321,45 +329,6 @@ impl<'d, T: Instance> SpiLowLevel<'d, T> {
         self.set_loopback(config.loopback);
         self.set_sms_delay(config.sms_delay);
         self.set_divider(config.divider);
-    }
-
-    fn reset(&mut self) {
-        let usart_p = self.peri.regs();
-
-        // Use CMD first
-        usart_p.cmd().write(|w| {
-            w.set_rxdis(true);
-            w.set_txdis(true);
-            w.set_masterdis(true);
-            w.set_rxblockdis(true);
-            w.set_txtridis(true);
-            w.set_cleartx(true);
-            w.set_clearrx(true)
-        });
-
-        usart_p.ctrl().write_value(Default::default());
-        usart_p.frame().write_value(Default::default());
-        usart_p.trigctrl().write_value(Default::default());
-        usart_p.clkdiv().write_value(Default::default());
-        usart_p.ien().write_value(Default::default());
-
-        // All flags for the IFC register fields
-        const IFC_MASK: u32 = 0x0001FFF9;
-        usart_p
-            .ifc()
-            .write_value(crate::pac::usart::regs::Ifs(IFC_MASK));
-
-        usart_p.timing().write_value(Default::default());
-        usart_p.routepen().write_value(Default::default());
-        usart_p.routeloc0().write_value(Default::default());
-        usart_p.routeloc1().write_value(Default::default());
-        usart_p.input().write_value(Default::default());
-
-        match T::EXTRA_MODE {
-            ExtraMode::Irda => usart_p.irctrl().write_value(Default::default()),
-            ExtraMode::I2s => usart_p.i2sctrl().write_value(Default::default()),
-            ExtraMode::None => {}
-        }
     }
 }
 
@@ -659,30 +628,6 @@ impl<'d, T: Instance> SpiBus<u8> for SpiBlocking<'d, T> {
     label = "this pin can't be routed to the CLK signal of the USART"
 )]
 pub trait ClkPin<T: Instance>: Pin {
-    /// `USARTn_ROUTELOC0` value which selects this pin
-    fn loc(&self) -> u8;
-}
-
-/// Pins which can be used as the SPI data output (MOSI) of the USART `T`
-///
-/// See the alternate functions `US0_TX`, etc. in the datasheet.
-#[diagnostic::on_unimplemented(
-    message = "`{Self}` can't be used as the TX pin of `{T}`",
-    label = "this pin can't be routed to the TX signal of the USART"
-)]
-pub trait TxPin<T: Instance>: Pin {
-    /// `USARTn_ROUTELOC0` value which selects this pin
-    fn loc(&self) -> u8;
-}
-
-/// Pins which can be used as the SPI data input (MISO) of the USART `T`
-///
-/// See the alternate functions `US0_RX`, etc. in the datasheet.
-#[diagnostic::on_unimplemented(
-    message = "`{Self}` can't be used as the RX pin of `{T}`",
-    label = "this pin can't be routed to the RX signal of the USART"
-)]
-pub trait RxPin<T: Instance>: Pin {
     /// `USARTn_ROUTELOC0` value which selects this pin
     fn loc(&self) -> u8;
 }

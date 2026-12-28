@@ -11,8 +11,9 @@ use crate::{
     timer::{self, ChannelPin},
     timer_le::{self, OutPin},
     usart::{
-        self,
-        spi::{ClkPin, CsPin, RxPin, TxPin},
+        self, RxPin, TxPin,
+        spi::{ClkPin, CsPin},
+        uart::{CtsPin, RtsPin},
     },
 };
 use peripherals::*;
@@ -197,6 +198,16 @@ pub(crate) fn hf_bus_divider(_cmu: crate::pac::cmu::Cmu) -> u32 {
     1
 }
 
+/// Whether the clock of a USART is on
+pub(crate) fn usart_clock(cmu: crate::pac::cmu::Cmu, index: usize) -> bool {
+    cmu.hfperclken0().read().usart(index)
+}
+
+/// Turn the clock of a USART on or off
+pub(crate) fn set_usart_clock(cmu: crate::pac::cmu::Cmu, index: usize, enabled: bool) {
+    cmu.hfperclken0().modify(|w| w.set_usart(index, enabled));
+}
+
 // ==== Energy modes ====
 
 /// Workaround for the errata EMU_E210 and EMU_E215: entering or leaving EM2 or EM3 can reset the chip otherwise
@@ -278,9 +289,10 @@ timer_le::impl_instances!(
 );
 
 usart::impl_instances!(
-    Usart0: USART0, 0, Usart0TxBl, Usart0RxDataAvl, Irda;
-    Usart1: USART1, 1, Usart1TxBl, Usart1RxDataAvl, I2s;
+    Usart0: USART0, 0, USART0_TX, USART0_RX, Usart0TxBl, Usart0RxDataAvl, Irda;
+    Usart1: USART1, 1, USART1_TX, USART1_RX, Usart1TxBl, Usart1RxDataAvl, I2s;
 );
+usart::spi::impl_instances!(Usart0 Usart1);
 
 // ==== GPIO ====
 
@@ -482,6 +494,16 @@ impl_locations!(ChannelPin<Timer1, 3>, CsPin<Usart0>, CsPin<Usart1> => [
     0 PA3, 1 PA4, 2 PA5, 3 PB11, 4 PB12, 5 PB13, 6 PB14, 7 PB15, 8 PC6, 9 PC7, 10 PC8, 11 PC9,
     12 PC10, 13 PC11, 14 PD9, 15 PD10, 16 PD11, 17 PD12, 18 PD13, 19 PD14, 20 PD15, 21 PF0, 22 PF1,
     23 PF2, 24 PF3, 25 PF4, 26 PF5, 27 PF6, 28 PF7, 29 PA0, 30 PA1, 31 PA2,
+]);
+impl_locations!(CtsPin<Usart0>, CtsPin<Usart1> => [
+    0 PA4, 1 PA5, 2 PB11, 3 PB12, 4 PB13, 5 PB14, 6 PB15, 7 PC6, 8 PC7, 9 PC8, 10 PC9, 11 PC10,
+    12 PC11, 13 PD9, 14 PD10, 15 PD11, 16 PD12, 17 PD13, 18 PD14, 19 PD15, 20 PF0, 21 PF1, 22 PF2,
+    23 PF3, 24 PF4, 25 PF5, 26 PF6, 27 PF7, 28 PA0, 29 PA1, 30 PA2, 31 PA3,
+]);
+impl_locations!(RtsPin<Usart0>, RtsPin<Usart1> => [
+    0 PA5, 1 PB11, 2 PB12, 3 PB13, 4 PB14, 5 PB15, 6 PC6, 7 PC7, 8 PC8, 9 PC9, 10 PC10, 11 PC11,
+    12 PD9, 13 PD10, 14 PD11, 15 PD12, 16 PD13, 17 PD14, 18 PD15, 19 PF0, 20 PF1, 21 PF2, 22 PF3,
+    23 PF4, 24 PF5, 25 PF6, 26 PF7, 27 PA0, 28 PA1, 29 PA2, 30 PA3, 31 PA4,
 ]);
 impl_locations!(ClkOut0Pin => [
     0 PA1, 1 PB15, 2 PC6, 3 PC11, 4 PD9, 5 PD14, 6 PF2, 7 PF7,

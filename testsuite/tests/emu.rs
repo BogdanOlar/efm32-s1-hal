@@ -30,6 +30,10 @@ efm32_s1_hal::bind_interrupts!(struct Irqs {
     I2C0 => efm32_s1_hal::i2c::InterruptHandler<testsuite::chip::I2c>;
     #[cfg(all(feature = "efemb", feature = "efm32gg11b"))]
     I2C1 => efm32_s1_hal::i2c::InterruptHandler<testsuite::chip::I2c>;
+    #[cfg(feature = "efemb")]
+    USART0_TX => efm32_s1_hal::usart::uart::TxInterruptHandler<efm32_s1_hal::peripherals::Usart0>;
+    #[cfg(feature = "efemb")]
+    USART1_TX => efm32_s1_hal::usart::uart::TxInterruptHandler<efm32_s1_hal::peripherals::Usart1>;
 });
 
 #[embedded_test::tests]
@@ -53,6 +57,7 @@ mod tests {
         Config, Peripherals,
     };
     use embedded_hal::spi::SpiBus;
+    use embedded_io::Write;
     use testsuite::{peri, spi};
 
     /// Length of a sleep, in ticks of the RTCC: about 5 ms
@@ -377,6 +382,63 @@ mod tests {
         let transfer = unwrap!(spi.transfer_in_place_nb(&mut words));
         assert!(!is_deep_sleep_next());
         drop(transfer);
+        assert!(state.sleep());
+    }
+
+    /// A receiver keeps the chip in EM1, since a byte can arrive at any time. A transmitter only does while it sends.
+    #[test]
+    #[timeout(5)]
+    fn uart_blocking() {
+        use testsuite::uart;
+
+        let mut state = init(true);
+        let clocks = state.clocks();
+        let rx = uart::receiver(&clocks, &uart::pulled_up());
+        assert!(!state.sleep());
+        drop(rx);
+        assert!(state.sleep());
+
+        let mut tx = uart::transmitter(&clocks, &uart::Config::default());
+        assert!(state.sleep());
+        unwrap!(tx.write_all(&[1, 2, 3]));
+        assert!(!state.sleep());
+        unwrap!(tx.flush());
+        assert!(state.sleep());
+        unwrap!(tx.write(&[1]));
+        drop(tx);
+        assert!(state.sleep());
+    }
+
+    /// The interrupt handler notices when everything is sent, without a `flush`
+    #[cfg(feature = "efemb")]
+    #[test]
+    #[timeout(5)]
+    fn uart() {
+        use efm32_s1_hal::usart::uart::UartTx;
+        use testsuite::uart;
+
+        let mut state = init(true);
+        let clocks = state.clocks();
+        // SAFETY: `state` doesn't use the UART and its pin
+        let p = unsafe { Peripherals::steal() };
+        let mut tx = UartTx::new(
+            peri!(p, UART0),
+            Irqs,
+            peri!(p, UART0_TX),
+            uart::baud(&clocks),
+            &uart::Config::default(),
+        );
+        assert!(state.sleep());
+        for _ in 0..3 {
+            unwrap!(tx.write_all(&[1, 2, 3]));
+            assert!(!is_deep_sleep_next());
+            // 3 bytes take 0.3 ms
+            uart::wait_bits(&clocks, 40);
+            assert!(is_deep_sleep_next());
+            assert!(state.sleep());
+        }
+        unwrap!(tx.write(&[1]));
+        drop(tx);
         assert!(state.sleep());
     }
 

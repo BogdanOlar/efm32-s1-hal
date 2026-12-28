@@ -157,8 +157,8 @@ be bound. Features which start with `_` are private.
   of `timer_le`, and `lfe` before using `RtTimer`. The embassy time driver configures its own.
 - **Sleep modes:** the CPU sleeps in EM1 while it waits. With `Config::deep_sleep`, it's EM2 instead (3 to 11 µA on the kits)
   whenever nothing needs the high frequency clocks, or EM3 if the LFXO and the LFRCO are off too. The drivers take care of that:
-  a running `Timer` or `Pwm`, and a transfer (SPI, I2C, DMA), keep the chip in EM1. Hold an `emu::WakeGuard` for anything
-  else. The docs of `emu` have the details.
+  a running `Timer` or `Pwm`, a transfer (SPI, I2C, DMA), and a UART receiver keep the chip in EM1. Hold an `emu::WakeGuard` for
+  anything else. The docs of `emu` have the details.
 - **Supply voltage:** set `Config::supply` to what the board has. The default, `Supply::Unconfigured`, works with every board, but
   the chip then needs more current than necessary, and only up to 20 mA are allowed. For the kits, use `Supply::DcDcLowNoise`,
   with `Capacitor::Uf1` for the SLSTK3401A and `Capacitor::Uf4_7` for the SLSTK3701A. A setting which doesn't fit the board can
@@ -192,6 +192,8 @@ be bound. Features which start with `_` are private.
 | `dma`                         | `Dma::init(p.Ldma, Irqs)`, then `ch0`..`ch7` (EFM32GG11B: `ch23`, EFM32GG12B: `ch11`)    |                          |
 | `usart::spi`                  | `SpiBlocking::new(Parts::new(p.Usart0, clk, tx, rx), &config)`                           | `SpiBus`                 |
 | `usart::spi::dma`             | `Spi::new(parts, &config, tx_channel, rx_channel)`                                       | `SpiBus`, async `SpiBus` |
+| `usart::uart`                 | `UartBlocking::new(p.Usart0, tx, rx, baud, &config)`, or only one half of it             | `embedded-io`, see below |
+| the same, with Embassy        | `Uart::new(p.Usart0, Irqs, tx, rx, &mut rx_buffer, baud, &config)`                       | the same, and async      |
 | `i2c`                         | `I2cBlocking::new(p.I2c0, &clocks, scl, sda, &config)`                                   | `I2c`                    |
 | `i2c` with an Embassy feature | `I2c::new(p.I2c0, Irqs, &clocks, scl, sda, &config)`                                     | `I2c`, async `I2c`       |
 | `i2c::dma`                    | the same, then `.with_dma(tx_channel, rx_channel)`                                       | `I2c`, async `I2c`       |
@@ -200,7 +202,10 @@ be bound. Features which start with `_` are private.
 | `cmu`                         | `Cmu::new(p.Cmu)`                                                                        |                          |
 | `emu`                         | `Config::deep_sleep`, `WakeGuard::new()` to stay in EM1, and `Config::supply`            |                          |
 
-There are no drivers yet for UART, LEUART, ADC, IDAC, PCNT, WDOG, CRYOTIMER and CRYPTO, nor for the peripherals which the
+The UART drivers implement `Read` and `Write` of `embedded-io` 0.7, and of `embedded-io-async` 0.7 with an Embassy feature. They also
+work with the UARTs of the Giant Geckos. The baud rate is a value which the clock can reach: `Baud::new(&clocks, 115_200)`.
+
+There are no drivers yet for LEUART, ADC, IDAC, PCNT, WDOG, CRYOTIMER and CRYPTO, nor for the peripherals which the
 EFM32PG1B doesn't have, such as WTIMER, USB, ETH or QSPI. Their singletons exist, but do nothing. The EM4 sleep mode isn't
 supported yet either.
 
@@ -216,6 +221,13 @@ supported yet either.
   chip (`Config::with_pull_ups`) are only enough for short wires at 100 kHz.
 - I2C: a transfer fails with `Error::Timeout` if a device holds a line low for longer than `Config::with_timeout`, by default
   1 s. Some sensors stretch the clock during a whole measurement.
+- UART: the RX and TX interrupts have their own handlers, `uart::RxInterruptHandler` and `uart::TxInterruptHandler`.
+- UART: `UartRxBlocking` only has the 3 bytes of the hardware as its buffer. A program which does something else meanwhile needs the
+  async `UartRx`, or flow control.
+- UART: its interrupt handler must not be delayed for longer than two bytes take, which is 170 µs at 115200 baud. Otherwise bytes
+  get lost, and `read` returns `Error::Overrun` in their place.
+- UART: `read` returns what has arrived, at least one byte. For a pause between two messages, use `with_timeout` with `read`.
+- UART in deep sleep: a receiver keeps the chip in EM1 as long as it exists. So does `UartTxBlocking::write` without `flush`.
 - `Timer`, `Pwm` and `Delay` each take a whole timer, so PWM and delays need two timers.
 - The PWM drivers also take a frequency in Hz (`new_with_frequency`, `set_frequency`), up to half the clock of the timer. It's
   rounded to a whole number of timer ticks, which makes a difference near the upper end.
@@ -326,15 +338,18 @@ which needs it.
   driver uses `T::REGS`, such as an interrupt handler. If a driver is split into parts, such as channels, each part holds
   its own copy of the `Peri`, with the same lifetime. Pins and external interrupts are the exception: they are singletons
   themselves, and use `pac::GPIO`.
+- The types for settings, such as `Config` and `uart::Baud`, only hold and calculate values. The driver writes them to the registers.
 - Registers which several drivers share are only changed by the module which owns them, atomically: `cmu::PeripheralClock`
   enables the clock of a peripheral.
 - A driver whose peripheral needs the high frequency clocks while the CPU sleeps keeps the chip in EM1 meanwhile: with
   `emu::HfUser::start` and `stop`, or with a `WakeGuard` in an async function.
-- A pin trait takes the instance too (`spi::TxPin<T>`, `timer::ChannelPin<T, CN>`), since each instance can have its own pins.
+- A pin trait takes the instance too (`usart::TxPin<T>`, `timer::ChannelPin<T, CN>`), since each instance can have its own pins.
 - The types of all the pins and peripherals of a family always exist, so that the tables don't depend on the part. Only the
   fields of `Peripherals` do.
 - Check register behaviour in the reference manual **and** the errata, and cite the section in a comment when it isn't
   obvious.
+- The `default()` of a PAC register is always 0, not its reset value, and `write(|w| ..)` starts with it too. Some registers have
+  another reset value, such as `USARTn_FRAME`, `TIMERn_TOP` and `ACMPn_CTRL`: write all of their fields, or use `modify`.
 - Use `sc_set` / `sc_clear` for atomic bit changes, but never on the EMU, RMU and CRYOTIMER, nor on the ETH, SDIO, CAN, QSPI,
   USB and TRNG, which don't support them. Never on the low energy peripherals either (WDOG, PCNT, LEUART,
   LETIMER, RTCC), because of the errata EFR_E201. Use `write_value` for the write-only `IFS` and `IFC` registers.
@@ -367,5 +382,7 @@ which needs it.
 - Keep large buffers out of the futures of async tests, which would overflow the RAM.
 - A bug fix comes with a test which fails without it.
 - Each test runs after a reset, and gets the peripherals from the `#[init]` function.
-- On the EFM32PG1B, `PD10` and `PD11` must be left unconnected, and the SPI tests drive `PC6`, `PC8` and `PD9`. The pins of
+- In the UART tests, two UARTs share a pin, so that one receives what the other one sends, with other settings. A GPIO can't drive the
+  RX pin of a USART: use the `TXINV` bit of the other UART.
+- On the EFM32PG1B, `PD10` and `PD11` must be left unconnected, and the SPI and UART tests drive `PC6`, `PC8` and `PD9`. The pins of
   the EFM32GG11B are in `testsuite/src/chip/efm32gg11b.rs`.

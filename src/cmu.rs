@@ -525,6 +525,7 @@ pub(crate) enum PeripheralClock {
     Prs,
     Rtcc,
     Timer(usize),
+    /// USART or UART, by its number in `usart::SealedInstance`
     Usart(usize),
 }
 
@@ -554,7 +555,7 @@ impl PeripheralClock {
             Self::Prs => Self::REGS.hfbusclken0().read().prs(),
             Self::Rtcc => Self::REGS.lfeclken0().read().rtcc(),
             Self::Timer(n) => Self::REGS.hfperclken0().read().timer(n),
-            Self::Usart(n) => Self::REGS.hfperclken0().read().usart(n),
+            Self::Usart(n) => chip::usart_clock(Self::REGS, n),
         }
     }
 
@@ -589,7 +590,7 @@ impl PeripheralClock {
             Self::Prs => Self::REGS.hfbusclken0().modify(|w| w.set_prs(enabled)),
             Self::Rtcc => Self::REGS.lfeclken0().modify(|w| w.set_rtcc(enabled)),
             Self::Timer(n) => Self::REGS.hfperclken0().modify(|w| w.set_timer(n, enabled)),
-            Self::Usart(n) => Self::REGS.hfperclken0().modify(|w| w.set_usart(n, enabled)),
+            Self::Usart(n) => chip::set_usart_clock(Self::REGS, n, enabled),
         }
     }
 
