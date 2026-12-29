@@ -399,7 +399,7 @@ readColors();
 matchMedia("(prefers-color-scheme: dark)").onchange = readColors;
 
 /// The groups of the rows, from the top
-const GROUPS = ["cpu", "blocker", "task", "interrupt", "probe"];
+const GROUPS = ["cpu", "task", "interrupt", "blocker", "probe"];
 /// The rows: the first one shows what the CPU does, then one for everything which kept the chip in EM1 while the CPU slept, for
 /// each task and for each interrupt, and the one of the debug probe
 function rows() {

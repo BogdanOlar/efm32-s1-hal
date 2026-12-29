@@ -14,6 +14,7 @@
 //! | `WakeUp`, `WakeUpDeep`, `Sleep`     | embassy ticks since the last `Tick`              | time since the last of these |
 //! | `TaskStart`, `TaskEnd`              | index of the task in [`Header::tasks`], or `255` | the same                     |
 //! | `InterruptStart`, `InterruptEnd`    | number of the interrupt                          | the same                     |
+//! | `Blocker`                           | whether it starts, its word, and its bit there   | the same                     |
 //! | `Stamp`, `Tick`, `Blockers`         | 28 bits: see [`Kind`]                            |                              |
 //!
 //! The time is the cycle counter of the core, divided by 16. A `Stamp` has all of it, and the events after it the difference to
@@ -121,6 +122,10 @@ pub(super) enum Kind {
     /// Why the CPU only sleeps in EM1 after the next `Sleep`: the number of a word of [`emu::blockers`] in the upper 2 bits, and
     /// its lowest 26 bits. Only the words which changed since the sleep before
     Blockers = 10,
+    /// Something starts or stops to keep the chip in EM1, at this time: whether it starts in bit 27, the number of the word of
+    /// [`emu::blockers`] in the bits 25 and 26, and the number of its bit there in the bits 20 to 24. For the number of
+    /// guards, that's the bit 0
+    Blocker = 11,
 }
 
 /// What the script needs to find and to understand the events
@@ -154,9 +159,9 @@ struct Header {
     tasks: [AtomicU32; MAX_TASKS],
 }
 
-const MAGIC: u32 = 0x7ACE_0002;
+const MAGIC: u32 = 0x7ACE_0003;
 
-#[unsafe(export_name = "EFM32_S1_HAL_TRACE_V2")]
+#[unsafe(export_name = "EFM32_S1_HAL_TRACE_V3")]
 static HEADER: Header = Header {
     magic: AtomicU32::new(0),
     events: AtomicPtr::new(core::ptr::null_mut()),
@@ -365,6 +370,14 @@ impl Profiler {
             since = 0;
         }
         self.push(kind, since << TIME_BITS | time);
+    }
+
+    /// Add [`Kind::Blocker`] to the trace, at the time of the last [`Self::account`]
+    pub(super) fn record_blocker(&mut self, word: usize, bit: u32, is_on: bool) {
+        self.record(
+            Kind::Blocker,
+            (is_on as u32) << 7 | (word as u32 & 3) << 5 | bit & 31,
+        );
     }
 
     /// The time since the last event for the next one, after a [`Kind::Stamp`] if it's needed

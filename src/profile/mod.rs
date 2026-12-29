@@ -436,6 +436,17 @@ fn duration(ticks: u64, frequency: u64) -> Duration {
     Duration::new(ticks / frequency, nanos as u32)
 }
 
+/// Something starts or stops to keep the chip in EM1: a bit of a word of the blockers, see [`crate::emu`]
+pub(crate) fn blocker_changed(word: usize, bit: u32, is_on: bool) {
+    with(|profiler| {
+        if !profiler.trace.is_empty() {
+            // The time of the events is the one of the last call
+            profiler.account();
+            profiler.record_blocker(word, bit, is_on);
+        }
+    });
+}
+
 /// An interrupt handler starts to run, see [`crate::handle_interrupt`]
 pub(crate) fn interrupt_start(number: u16) {
     with(|profiler| profiler.interrupt_start(number));

@@ -83,7 +83,7 @@ mod trace {
     }
 
     unsafe extern "C" {
-        #[link_name = "EFM32_S1_HAL_TRACE_V2"]
+        #[link_name = "EFM32_S1_HAL_TRACE_V3"]
         static HEADER: Header;
     }
 
@@ -102,6 +102,7 @@ mod trace {
     pub const STAMP: u32 = 8;
     pub const TICK: u32 = 9;
     pub const BLOCKERS: u32 = 10;
+    pub const BLOCKER: u32 = 11;
 
     /// The kind and the value of the words in the buffer
     pub fn words() -> impl Iterator<Item = (u32, u32)> {
@@ -121,7 +122,7 @@ mod trace {
         /// Value of the cycle counter, of which the lowest 4 bits are missing
         pub cycles: u32,
         pub kind: u32,
-        /// The embassy tick, the address of the task, or the number of the interrupt
+        /// The embassy tick, the address of the task, the number of the interrupt, or what starts or stops to keep the chip in EM1
         pub value: u32,
         /// The words of `emu::blockers` for the next sleep
         pub blockers: [u32; 4],
@@ -137,7 +138,7 @@ mod trace {
                 BLOCKERS => blockers[(value >> 26) as usize] = value & (u32::MAX >> 6),
                 _ => {}
             }
-            if kind >= STAMP {
+            if (STAMP..=BLOCKERS).contains(&kind) {
                 return None;
             }
             let (id, time) = (value >> 20, value & 0xF_FFFF);
@@ -148,7 +149,7 @@ mod trace {
                     defmt::unwrap!(tick, "no tick before {}", kind) + id
                 }
                 TASK_START | TASK_END => header().tasks[id as usize].load(Relaxed),
-                INTERRUPT_START | INTERRUPT_END => id,
+                INTERRUPT_START | INTERRUPT_END | BLOCKER => id,
                 _ => defmt::panic!("word of the kind {}", kind),
             };
             Some(Event {
@@ -386,7 +387,7 @@ mod tests {
             set_deep_sleep(false);
 
             let header = trace::header();
-            assert_eq!(header.magic.load(Relaxed), 0x7ACE_0002);
+            assert_eq!(header.magic.load(Relaxed), 0x7ACE_0003);
             assert_eq!(header.tick_hz.load(Relaxed) as u64, embassy_time::TICK_HZ);
             let core_clock = header.core_clock.load(Relaxed);
             let written = header.written.load(Relaxed);
@@ -575,6 +576,26 @@ mod tests {
         // Only what changed is written: the second word 5 times, and the number of guards twice
         let words = trace::words().filter(|word| word.0 == trace::BLOCKERS);
         assert_eq!(words.count(), 7);
+
+        // Each start and end has its own time, also while the CPU is awake: TIMER0 is the bit 0 of the word 1, and the guards
+        // are the bit 0 of the word 3. Only the first and the last guard count
+        const ON: u32 = 1 << 7;
+        let mut changes = trace::events().filter(|event| event.kind == trace::BLOCKER);
+        let expected = [ON | 1 << 5, ON | 3 << 5, 1 << 5, 3 << 5];
+        let mut last = None;
+        for value in expected {
+            let event = unwrap!(changes.next());
+            assert_eq!(event.value, value);
+            // The timer stops right after the guards were created, and everything else is 2 ms apart
+            let since = last.map_or(0, |last: u32| event.cycles.wrapping_sub(last));
+            assert!(
+                last.is_none()
+                    || value == 1 << 5
+                    || since > trace::header().core_clock.load(Relaxed) / 1000
+            );
+            last = Some(event.cycles);
+        }
+        assert!(changes.next().is_none());
     }
 
     /// The CPU waits for `tools/live/live.py` before it enters EM2, for up to 50 ms, unless a task is ready

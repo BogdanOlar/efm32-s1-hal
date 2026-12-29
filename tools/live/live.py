@@ -39,7 +39,7 @@ import webbrowser
 HISTORY = 600
 # The versions of the trace format which this script reads, see `src/profile/trace.rs`. A program with another one was built with
 # another version of the HAL, and needs the script of that version
-FORMATS = (2,)
+FORMATS = (3,)
 
 
 def main():
@@ -383,7 +383,7 @@ def host_time():
 class Program:
     """What the script needs from the ELF file"""
 
-    # Symbol of the header of the trace, which ends with the version of its format: `EFM32_S1_HAL_TRACE_V2`
+    # Symbol of the header of the trace, which ends with the version of its format: `EFM32_S1_HAL_TRACE_V3`
     TRACE = "EFM32_S1_HAL_TRACE"
 
     def __init__(self, elf):
@@ -483,13 +483,13 @@ class Trace:
     How long before is measured at a few wake-ups which aren't read. If there are none, then the script leaves some alone.
     """
 
-    MAGIC = 0x7ACE_0002
+    MAGIC = 0x7ACE_0003
     # Offsets of what is written to the header, and of what is only read once
     READ_AT, IS_NEW, SYNC, USARTS, READING, TASKS = 36, 40, 44, 48, 52, 56
     # Number of tasks which the program can tell apart, and what it writes for the other ones
     MAX_TASKS, OTHER_TASKS = 16, 255
     # What a word of the buffer is, in its upper 4 bits
-    WAKE_UP, WAKE_UP_DEEP, SLEEP, TASK_START, TASK_END, INTERRUPT_START, INTERRUPT_END, STAMP, TICK, BLOCKERS = range(1, 11)
+    WAKE_UP, WAKE_UP_DEEP, SLEEP, TASK_START, TASK_END, INTERRUPT_START, INTERRUPT_END, STAMP, TICK, BLOCKERS, BLOCKER = range(1, 12)
     # The time of the events counts this many cycles of the core clock at once
     CYCLES = 16
     # DWT_CTRL, and the cycle counter after it. The J-Link library returns an old value if only the counter is read
@@ -556,8 +556,8 @@ class Trace:
         self.desynchronize()
         # Address of each task which ran so far, by its number in the events, and whether one of them is missing here
         self.tasks, self.has_new_task = [], False
-        # The rows of what keeps the chip in EM1 at the moment, with the end of the last sleep at which that was known
-        self.blocking = {}
+        # The rows of what keeps the chip in EM1 at the moment, and the changes of them while the CPU was "asleep"
+        self.blocking, self.early = set(), []
         # Moments on this computer, with the tick of the chip
         self.ticks = collections.deque(maxlen=60)
         self.newest_tick = None
@@ -925,9 +925,14 @@ class Trace:
                 # probe is powered
                 has_waited = kind == self.WAKE_UP_DEEP and self.newest["sleep"] >= self.due
                 self.newest["waited"] = self.cycles_length(cycles - self.newest["cycles"]) if has_waited else 0
-            self.awake = {"wake": self.newest_tick, "is_deep": kind == self.WAKE_UP_DEEP, "start": cycles, "events": []}
+            # What an interrupt changed which the program doesn't count as a wake-up
+            events = [(cycles, self.BLOCKER, value) for value in self.early]
+            self.early.clear()
+            self.awake = {"wake": self.newest_tick, "is_deep": kind == self.WAKE_UP_DEEP, "start": cycles, "events": events}
         elif self.awake:
             self.awake["events"].append((cycles, kind, value))
+        elif kind == self.BLOCKER:
+            self.early.append(value)
 
     def add_tick(self, now, low):
         """The tick of the chip at this moment, of which only the lowest 16 bits are known"""
@@ -1146,7 +1151,7 @@ class Trace:
             start = at(period["start"])
             if self.end:
                 changes += [[self.DEEP if period["is_deep"] else self.EM1, round(self.end), start]]
-                changes += self.block(() if period["is_deep"] else self.sent.get("blockers", ()), round(self.end), start)
+                changes += self.block(() if period["is_deep"] else self.sent.get("blockers", ()), round(self.end))
             changes += [[self.ACTIVE, start, None]]
             # Until when only the probe needed current. The crystal starts before the CPU wakes up. Without the last sample before
             # that, which could already be higher
@@ -1156,6 +1161,10 @@ class Trace:
                 rise = start if period["events"] else start + self.cycles_length(period["cycles"] - period["start"]) + self.SETTLE
             self.send_powered(self.end, start, period["is_deep"], rise)
         for cycles, kind, value in period["events"]:
+            if kind == self.BLOCKER:
+                name = "WakeGuard" if value >> 5 & 3 == 3 else self.blocker(value >> 5 & 3, value & 31)
+                changes += self.set_blocking(name, bool(value >> 7), at(cycles))
+                continue
             lane = self.task_lane(value) if kind in (self.TASK_START, self.TASK_END) else self.interrupt_lane(value)
             changes += [[lane, at(cycles), None] if kind in (self.TASK_START, self.INTERRUPT_START) else [lane, None, at(cycles)]]
         if is_done:
@@ -1246,15 +1255,17 @@ class Trace:
         """Some events are missing: nothing is known about what runs"""
         self.desynchronize()
         self.blocking.clear()
+        self.early.clear()
         self.waiting.clear()
         self.awake, self.newest, self.sent = None, {}, {}
         self.end = 0
         self.recording.add({"cut": True})
 
-    def block(self, blockers, asleep, awake):
-        """The changes of the rows which show what kept the chip in EM1 during a sleep. The words are the ones of `emu::blockers`
+    def block(self, blockers, asleep):
+        """The changes of the rows which show what keeps the chip in EM1, for the moment at which the CPU fell asleep
 
-        A row goes on while the CPU is awake in between, as long as it's the same at the next sleep.
+        The program tells when each of them starts and ends. So this is only for the ones from before the first event, or from
+        before some events were lost. The words are the ones of `emu::blockers`.
         """
         names = []
         for word, bits in enumerate(blockers[:3]):
@@ -1263,12 +1274,17 @@ class Trace:
             names.append("WakeGuard")
         changes = []
         for name in [name for name in self.blocking if name not in names]:
-            changes.append([self.lane("blocker", name, name), None, self.blocking.pop(name)])
-        for name in dict.fromkeys(names):
-            if name not in self.blocking:
-                changes.append([self.lane("blocker", name, name), asleep, None])
-            self.blocking[name] = awake
+            changes += self.set_blocking(name, False, asleep)
+        for name in names:
+            changes += self.set_blocking(name, True, asleep)
         return changes
+
+    def set_blocking(self, name, is_on, moment):
+        """The change of a row of what keeps the chip in EM1, if it starts or ends"""
+        if is_on == (name in self.blocking):
+            return []
+        self.blocking.add(name) if is_on else self.blocking.discard(name)
+        return [[self.lane("blocker", name, name), moment, None] if is_on else [self.lane("blocker", name, name), None, moment]]
 
     def blocker(self, word, bit):
         """Name of a bit of `REASONS` in `src/emu/mod.rs`"""

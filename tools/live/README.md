@@ -7,7 +7,8 @@ Shows in the browser, in real time, how much current the chip needs, and what it
 - **Current**, average, charge and energy, measured by the kit itself. This works with any program.
 - **Tasks and interrupts** of a program which uses Embassy: when each one runs, and for how long.
 - **Sleep modes**: when the CPU is active, in EM1, or in EM2 or EM3. The chip really enters them while it's being watched.
-- **What keeps the chip in EM1**: which timer, transfer or other part of the program didn't let it enter EM2 or EM3.
+- **What keeps the chip in EM1**: from when to when each timer, transfer or other part of the program doesn't let it enter EM2 or
+  EM3.
 
 ## Quick start
 
@@ -109,7 +110,9 @@ profile::start_trace(&TRACE);
 - **Interrupts** only have a row if they are bound with `bind_interrupts!`.
 - **Sleep modes:** the chip only enters EM2 and EM3 with `deep_sleep: true` in the `Config` of the HAL, as in the
   [blinky](../../examples/src/bin/blinky.rs). It stays in EM1 while something needs the high frequency clocks, such as a transfer.
-  The rows under "Keeps it in EM1" show what that was each time. A program can ask for the same with `emu::blockers()`.
+  The rows under "Keeps it in EM1" show from when to when each of them needs the clocks, also while the CPU is active. So the chip
+  sleeps in EM1 wherever one of these rows has a bar, and they also tell how long a transfer takes. A program can ask for the same
+  with `emu::blockers()`.
 - **Buffer:** an event takes a word of 4 bytes, and a wake-up in which one task runs takes about 6 words. The length is a power of
   two. The script reads the buffer at least twice per second, if the CPU wakes up that often, and more often if it fills up
   faster. If the page says that the buffer is too small, make it larger.
@@ -122,9 +125,9 @@ profile::start_trace(&TRACE);
 |------------------------------|-------------------------------------------------------------------------------------------|
 | Current                      | The average of each pixel as a line, and the lowest and highest values behind it          |
 | CPU                          | Active (EM0), EM1, or EM2/EM3                                                             |
-| Keeps it in EM1 (grey)       | One row for each reason why the chip couldn't enter EM2 or EM3 when the CPU slept         |
 | Tasks (green)                | One row for each task, with its name. The copies of a task are numbered                   |
 | Interrupts (orange, smaller) | One row for each interrupt, with the name of its vector                                   |
+| Keeps it in EM1 (grey)       | One row for each timer, transfer or guard, for as long as it doesn't allow EM2 and EM3    |
 | Debug probe                  | When the script was reading the events, which needs extra current. See [below](#accuracy) |
 
 The shortest bars are two pixels wide, so that they can be seen. Point at one for its real length.

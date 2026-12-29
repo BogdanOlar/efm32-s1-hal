@@ -441,7 +441,7 @@ impl defmt::Format for Blockers {
 /// }
 /// ```
 ///
-/// With the feature `profile`, `tools/live/live.py` shows them for each time in which the CPU slept in EM1.
+/// With the feature `profile`, `tools/live/live.py` shows from when to when each of them was there.
 pub fn blockers() -> Blockers {
     critical_section::with(|cs| Blockers {
         words: REASONS.borrow(cs).each_ref().map(Cell::get),
@@ -483,14 +483,33 @@ fn update(word: usize, change: impl FnOnce(u32) -> u32) {
         let before = reasons[word].get();
         reasons[word].set(change(before));
         #[cfg(feature = "profile")]
-        if reasons[word].get() != before {
-            HAVE_CHANGED.store(true, Relaxed);
-        }
+        trace_change(word, before, reasons[word].get());
         let has_reason = any();
         if had_reason != has_reason {
             set_sleepdeep(!has_reason);
         }
     });
+}
+
+/// Tell the profiler which reasons started or ended with a change of a word of [`REASONS`]. Has to be called in a critical section
+#[cfg(feature = "profile")]
+#[inline]
+fn trace_change(word: usize, before: u32, after: u32) {
+    if before == after {
+        return;
+    }
+    HAVE_CHANGED.store(true, Relaxed);
+    // The guards are counted, and only the first and the last one are a change
+    let bits = |value: u32| match word {
+        GUARDS => (value != 0) as u32,
+        _ => value,
+    };
+    let mut changed = bits(before) ^ bits(after);
+    while changed != 0 {
+        let bit = changed.trailing_zeros();
+        changed &= changed - 1;
+        crate::profile::blocker_changed(word, bit, bits(after) >> bit & 1 != 0);
+    }
 }
 
 /// Has to be called in a critical section
