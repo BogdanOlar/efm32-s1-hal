@@ -5,6 +5,7 @@
 use crate::{
     acmp,
     cmu::{ClkOut0Pin, ClkOut1Pin},
+    csen,
     emu::supply,
     i2c::{self, SclPin, SdaPin},
     leuart,
@@ -275,6 +276,16 @@ pub(crate) fn usart_clock(cmu: crate::pac::cmu::Cmu, index: usize) -> bool {
 /// Turn the clock of a USART on or off
 pub(crate) fn set_usart_clock(cmu: crate::pac::cmu::Cmu, index: usize, enabled: bool) {
     cmu.hfperclken0().modify(|w| w.set_usart(index, enabled));
+}
+
+/// Whether the clock of the capacitive sense module is on
+pub(crate) fn csen_clock(cmu: crate::pac::cmu::Cmu) -> bool {
+    cmu.hfperclken0().read().csen()
+}
+
+/// Turn the clock of the capacitive sense module on or off
+pub(crate) fn set_csen_clock(cmu: crate::pac::cmu::Cmu, enabled: bool) {
+    cmu.hfperclken0().modify(|w| w.set_csen(enabled));
 }
 
 // ==== Energy modes ====
@@ -703,3 +714,16 @@ impl_locations!(ClkOut0Pin => [
 impl_locations!(ClkOut1Pin => [
     0 PA0, 1 PB14, 2 PC7, 3 PC10, 4 PD10, 5 PD15, 6 PF3, 7 PF6,
 ]);
+
+// ==== Inputs of the capacitive sense module ("CSEN Bus and Pin Mapping" in the datasheet, table 6.8) ====
+
+// The inputs 0 to 31 are the channels of APORT1, and the inputs 32 to 63 the ones of APORT3
+#[rustfmt::skip]
+csen::impl_inputs!(
+    PC0 = 0, PC1 = 1, PC2 = 2, PC3 = 3, PC4 = 4, PC5 = 5, PC6 = 6, PC7 = 7, PC8 = 8, PC9 = 9,
+    PC10 = 10, PC11 = 11, PF0 = 16, PF1 = 17, PF2 = 18, PF3 = 19, PF4 = 20, PF5 = 21, PF6 = 22,
+    PF7 = 23, PF8 = 24, PF9 = 25, PF10 = 26, PF11 = 27, PF12 = 28, PF13 = 29, PF14 = 30, PF15 = 31,
+    PD8 = 32, PD9 = 33, PD10 = 34, PD11 = 35, PD12 = 36, PD13 = 37, PD14 = 38, PD15 = 39, PA0 = 40,
+    PA1 = 41, PA2 = 42, PA3 = 43, PA4 = 44, PA5 = 45, PA6 = 46, PA7 = 47, PB6 = 54, PB7 = 55,
+    PB8 = 56, PB9 = 57, PB10 = 58, PB11 = 59, PB12 = 60, PB13 = 61, PB14 = 62, PB15 = 63,
+);

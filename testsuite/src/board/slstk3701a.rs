@@ -33,3 +33,13 @@ macro_rules! sensor {
 
 /// Type of `sensor!(p, I2C)`
 pub type SensorI2c = peripherals::I2c2;
+
+/// The pads of the touch slider, from left to right: `slider!(p, PAD0)` is `p.PB6`
+#[rustfmt::skip]
+#[macro_export]
+macro_rules! slider {
+    ($p:ident, PAD0) => { $p.PB6 };
+    ($p:ident, PAD1) => { $p.PB15 };
+    ($p:ident, PAD2) => { $p.PB4 };
+    ($p:ident, PAD3) => { $p.PA7 };
+}

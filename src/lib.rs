@@ -28,6 +28,8 @@ mod fmt;
 pub mod acmp;
 pub mod cmu;
 pub mod crc;
+#[cfg(csen)]
+pub mod csen;
 pub mod dma;
 pub mod emu;
 pub mod gpio;

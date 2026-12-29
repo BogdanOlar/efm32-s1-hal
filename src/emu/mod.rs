@@ -147,6 +147,9 @@ pub(crate) enum HfUser {
     LeUartTx(usize),
     /// A receiver whose clock would stop in EM2
     LeUartRx(usize),
+    /// The timer of the capacitive sense module, whose clock would stop in EM2
+    #[cfg(all(csen, feature = "_efemb"))]
+    Csen,
 }
 
 impl HfUser {
@@ -176,6 +179,8 @@ impl HfUser {
             Self::SlowCpu => (PERIPHERALS, SLOW_CPU),
             Self::Usart(index) => (USARTS, 1 << index),
             Self::UartRx(index) => (USARTS, 1 << (UART_RXS + index as u32)),
+            #[cfg(all(csen, feature = "_efemb"))]
+            Self::Csen => (USARTS, CSEN),
         }
     }
 }
@@ -216,7 +221,7 @@ static REASONS: Mutex<[Cell<u32>; REASON_WORDS]> = Mutex::new([
 const CHANNELS: usize = 0;
 /// Word of [`REASONS`]: the active timers, I2Cs and LEUARTs, one per bit from the positions below on, [`SLOW_CPU`] and [`DISABLED`]
 const PERIPHERALS: usize = 1;
-/// Word of [`REASONS`]: the active USARTs, one per bit, and from [`UART_RXS`] on the ones with a UART receiver
+/// Word of [`REASONS`]: the active USARTs, one per bit, from [`UART_RXS`] on the ones with a UART receiver, and [`CSEN`]
 const USARTS: usize = 2;
 /// Word of [`REASONS`]: number of [`WakeGuard`]s
 const GUARDS: usize = 3;
@@ -237,6 +242,9 @@ const SLOW_CPU: u32 = 1 << 24;
 const DISABLED: u32 = 1 << 25;
 /// First bit of [`USARTS`] for the receivers, which is also the number of bits for each of the two kinds
 const UART_RXS: u32 = 12;
+/// Bit of [`USARTS`]: see [`Blocker::Csen`]
+#[cfg(csen)]
+const CSEN: u32 = 1 << 24;
 
 /// Something which keeps the chip out of EM2 and EM3, so that it only sleeps in EM1. See [`blockers`]
 ///
@@ -259,6 +267,9 @@ pub enum Blocker {
     I2c(u8),
     /// A [LEUART](crate::leuart) driver exists, and its clock would stop in EM2. Number of the LEUART
     LeUart(u8),
+    /// `Csen::wait` of [`csen`](crate::csen) runs, and the clock of its timer would stop in EM2
+    #[cfg(csen)]
+    Csen,
     /// A transfer of the [DMA](crate::dma). Number of the channel
     Dma(u8),
     /// This many [`WakeGuard`]s exist
@@ -291,6 +302,8 @@ impl core::fmt::Display for Blocker {
             }
             Self::I2c(index) => write!(f, "I2C{index}"),
             Self::LeUart(index) => write!(f, "LEUART{index}"),
+            #[cfg(csen)]
+            Self::Csen => f.write_str("CSEN"),
             Self::Dma(channel) => write!(f, "DMA channel {channel}"),
             Self::WakeGuards(1) => f.write_str("1 WakeGuard"),
             Self::WakeGuards(count) => write!(f, "{count} WakeGuards"),
@@ -315,6 +328,8 @@ impl defmt::Format for Blocker {
             }
             Self::I2c(index) => defmt::write!(f, "I2C{=u8}", index),
             Self::LeUart(index) => defmt::write!(f, "LEUART{=u8}", index),
+            #[cfg(csen)]
+            Self::Csen => defmt::write!(f, "CSEN"),
             Self::Dma(channel) => defmt::write!(f, "DMA channel {=u8}", channel),
             Self::WakeGuards(1) => defmt::write!(f, "1 WakeGuard"),
             Self::WakeGuards(count) => defmt::write!(f, "{=u32} WakeGuards", count),
@@ -363,6 +378,8 @@ impl Blockers {
         };
         match word {
             CHANNELS => Some(Blocker::Dma(bit as u8)),
+            #[cfg(csen)]
+            USARTS if 1 << bit == CSEN => Some(Blocker::Csen),
             USARTS => within(0, UART_RXS)
                 .map(Blocker::Usart)
                 .or(within(UART_RXS, UART_RXS).map(Blocker::UartRx)),

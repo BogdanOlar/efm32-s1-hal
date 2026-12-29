@@ -525,6 +525,27 @@ pub(crate) fn is_lfb_clk_on_in_em2() -> bool {
     )
 }
 
+/// Divide the clock of the timer of the capacitive sense module by `16 << shift`, with a `shift` of up to 3. Only while this clock
+/// is off
+#[cfg(all(csen, feature = "_efemb"))]
+pub(crate) fn set_csen_timer_divider(shift: u8) {
+    let cmu = peripherals::Cmu::REGS;
+    let is_busy = || cmu.syncbusy().read().lfbpresc0();
+    // The LEUARTs have their dividers in the same register, which can't be written again before the last change has
+    // reached the domain of the clock (RM 4.3.1.1)
+    while !critical_section::with(|_| {
+        let ready = !is_busy();
+        if ready {
+            cmu.lfbpresc0()
+                .modify(|w| w.set_csen(crate::pac::cmu::vals::Csen::from_bits(shift)));
+        }
+        ready
+    }) {}
+    while is_busy() {
+        nop();
+    }
+}
+
 /// Clock of a peripheral, which its driver enables
 ///
 /// The peripherals share the registers of their clocks, so the drivers only change them through this type.
@@ -532,6 +553,12 @@ pub(crate) fn is_lfb_clk_on_in_em2() -> bool {
 pub(crate) enum PeripheralClock {
     Acmp(usize),
     CryoTimer,
+    /// Registers of the capacitive sense module
+    #[cfg(csen)]
+    Csen,
+    /// Timer of the capacitive sense module
+    #[cfg(all(csen, feature = "_efemb"))]
+    CsenTimer,
     Gpcrc,
     Gpio,
     I2c(usize),
@@ -565,6 +592,10 @@ impl PeripheralClock {
         match self {
             Self::Acmp(n) => Self::REGS.hfperclken0().read().acmp(n),
             Self::CryoTimer => Self::REGS.hfperclken0().read().cryotimer(),
+            #[cfg(csen)]
+            Self::Csen => chip::csen_clock(Self::REGS),
+            #[cfg(all(csen, feature = "_efemb"))]
+            Self::CsenTimer => Self::REGS.lfbclken0().read().csen(),
             Self::Gpcrc => Self::REGS.hfbusclken0().read().gpcrc(),
             Self::Gpio => Self::REGS.hfbusclken0().read().gpio(),
             Self::I2c(n) => Self::REGS.hfperclken0().read().i2c(n),
@@ -604,6 +635,10 @@ impl PeripheralClock {
             Self::CryoTimer => Self::REGS
                 .hfperclken0()
                 .modify(|w| w.set_cryotimer(enabled)),
+            #[cfg(csen)]
+            Self::Csen => chip::set_csen_clock(Self::REGS, enabled),
+            #[cfg(all(csen, feature = "_efemb"))]
+            Self::CsenTimer => Self::REGS.lfbclken0().modify(|w| w.set_csen(enabled)),
             Self::Gpcrc => Self::REGS.hfbusclken0().modify(|w| w.set_gpcrc(enabled)),
             Self::Gpio => Self::REGS.hfbusclken0().modify(|w| w.set_gpio(enabled)),
             Self::I2c(n) => Self::REGS.hfperclken0().modify(|w| w.set_i2c(n, enabled)),
@@ -624,6 +659,8 @@ impl PeripheralClock {
         match self {
             Self::LeTimer(_) => Self::REGS.syncbusy().read().lfaclken0(),
             Self::LeUart(_) => Self::REGS.syncbusy().read().lfbclken0(),
+            #[cfg(all(csen, feature = "_efemb"))]
+            Self::CsenTimer => Self::REGS.syncbusy().read().lfbclken0(),
             Self::Rtcc => Self::REGS.syncbusy().read().lfeclken0(),
             _ => false,
         }

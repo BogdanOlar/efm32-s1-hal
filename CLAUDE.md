@@ -154,7 +154,7 @@ be bound. Features which start with `_` are private.
   Two comparators share an interrupt (`Acmp0` and `Acmp1` have `ACMP0`): bind the handler of each one which is used.
 - **Clocks:** set them in `Config::clocks`, or later with the `Cmu` builder. `Cmu::new(p.Cmu).freeze()` returns `Clocks`,
   with the current frequencies. The low frequency clocks are off by default: configure `lfa` before using the drivers
-  of `timer_le`, `lfb` before using the LEUART, and `lfe` before using `RtTimer`. The embassy time driver configures its own.
+  of `timer_le`, `lfb` before using the LEUART or `Csen::wait`, and `lfe` before using `RtTimer`. The embassy time driver configures its own.
   These drivers take their clock, which only exists if it's on: `clocks.lfa_clk()`, `lfb_clk()` and `lfe_clk()` return an `Option`.
 - **Sleep modes:** the CPU sleeps in EM1 while it waits. With `Config::deep_sleep`, it's EM2 instead (3 to 11 µA on the kits)
   whenever nothing needs the high frequency clocks, or EM3 if the LFXO and the LFRCO are off too. The drivers take care of that:
@@ -206,6 +206,8 @@ be bound. Features which start with `_` are private.
 | `i2c::dma`                    | the same, then `.with_dma(tx_channel, rx_channel)`                                       | `I2c`, async `I2c`       |
 | `prs`                         | `Prs::new(p.Prs).split()`                                                                |                          |
 | `crc`                         | `Crc::new(p.Gpcrc, &algo)`, with an algorithm of 16 or 32 bits                           |                          |
+| `csen`                        | `CsenBlocking::new(p.Csen, &config)`, then `.read(&mut input)` with `Input::new(p.PB6)`  |                          |
+| `csen` with Embassy           | `Csen::new(p.Csen, Irqs, &config)`: the same as `async`, and `.wait` for a touch in EM2  |                          |
 | `cmu`                         | `Cmu::new(p.Cmu)`                                                                        |                          |
 | `emu`                         | `Config::deep_sleep`, `WakeGuard::new()` to stay in EM1, `blockers()`, `Config::supply`  |                          |
 
@@ -214,8 +216,11 @@ work with the UARTs of the Giant Geckos. The baud rate is a value which the cloc
 has the same API, but works up to 9600 baud, also in deep sleep, and has its own `leuart::Config` and `leuart::Baud`, which takes its
 clock: `Baud::new(clocks.lfb_clk()?, 9600)`.
 
-There are no drivers yet for ADC, IDAC, PCNT, WDOG, CRYOTIMER and CRYPTO, nor for the peripherals which the EFM32PG1B doesn't have,
-such as WTIMER, USB, ETH or QSPI. Their singletons exist, but do nothing. The EM4 sleep mode isn't supported yet either.
+The capacitive sense module (`csen`) measures touch pads, on its own clock, also in EM2. The EFM32PG1B and EFM32JG1B don't have it, and
+then the module `csen` is missing.
+
+There are no drivers yet for ADC, IDAC, PCNT, WDOG, CRYOTIMER and CRYPTO, nor for the other peripherals which the EFM32PG1B doesn't
+have, such as WTIMER, LESENSE, USB, ETH or QSPI. Their singletons exist, but do nothing. The EM4 sleep mode isn't supported yet either.
 
 ### Pitfalls
 
@@ -250,6 +255,13 @@ such as WTIMER, USB, ETH or QSPI. Their singletons exist, but do nothing. The EM
 - All the timers are stopped when their driver is dropped.
 - The PWM drivers also take a frequency in Hz (`new_with_frequency`, `set_frequency`), up to half the clock of the timer. It's
   rounded to a whole number of timer ticks, which makes a difference near the upper end.
+- CSEN: a value only means something next to an earlier one of the same pad. It rises with the capacitance, and stays at 65535 if
+  that's too much for the `Gain`: several pads together (`read_bonded`, `wait`) need a lower one than a single pad.
+- CSEN: only the pins of the analog buses `APORT1` and `APORT3` can be inputs. A measurement fails with `Error::Conflict` while another
+  analog peripheral, such as an enabled `Acmp`, uses the bus of the pin, or the one of `APORT2` or `APORT4` next to it (`with_kelvin_sense`).
+- CSEN: `Csen::wait` only lets the chip sleep in EM2 if `lfb` is the LFXO or the LFRCO.
+- CSEN on revisions A and B of the EFM32PG12B and EFM32JG12B, and on revision A of the EFM32GG11B: a measurement may never end if
+  the ADC was enabled before (errata ADC_E224).
 - Deep sleep: if a sleeping chip needs more current than expected, log `emu::blockers()` before it sleeps. It names what keeps
   the chip in EM1, such as a timer which still runs.
 - Deep sleep on the EFM32PG1B and EFM32JG1B: `defmt` logs get lost, since the debug probe can't read the RAM in EM2. Use
@@ -327,8 +339,8 @@ which needs it.
 ### Layout
 
 - `build.rs`: takes the part number apart, and sets a `cfg` for the family (`efm32pg1b`), the device line (`line = "2"`, the
-  digit after the family), its DC-DC converter (`dcdc`, `dcdc_low_power`), and each pin which the package has (`PA0`). Writes the
-  `memory.x`
+  digit after the family), its DC-DC converter (`dcdc`, `dcdc_low_power`), its capacitive sense module (`csen`), and each pin
+  which the package has (`PA0`). Writes the `memory.x`
 - `src/lib.rs`: `init()`, `Config`, `bind_interrupts!`, `Registers`, `SingleCycleRMW`
 - `src/chip/<family>.rs`: everything which differs between the families: peripherals, interrupts, pins, also those of the
   drivers, DMA requests, PRS signals, clock limits. The drivers have no `cfg` for a chip. The EFM32JG1B shares the file of
@@ -411,5 +423,7 @@ which needs it.
 - In the UART tests, two UARTs share a pin, so that one receives what the other one sends, with other settings. A GPIO can't drive the
   RX pin of a USART: use the `TXINV` bit of the other UART. The LEUART shares its pins with two USARTs in the same way. Its clock is
   the LFXO, or the high frequency clock if the board isn't known.
+- The CSEN tests need no finger: the pull-down resistor of an input raises its value like one (`testsuite::csen::touch`). They only
+  run on a chip with the feature `_csen` in `testsuite/Cargo.toml`.
 - On the EFM32PG1B, `PD10` and `PD11` must be left unconnected, and the SPI and UART tests also drive `PC6`, `PC8` and `PD9`. The pins of
   the EFM32GG11B are in `testsuite/src/chip/efm32gg11b.rs`.

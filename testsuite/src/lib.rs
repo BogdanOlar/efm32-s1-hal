@@ -21,6 +21,8 @@ pub mod block;
 pub mod buf;
 #[cfg(feature = "efemb")]
 pub mod counter;
+#[cfg(feature = "_csen")]
+pub mod csen;
 pub mod i2c;
 pub mod leuart;
 pub mod pin;

@@ -5,7 +5,7 @@
 //! [`for_each_leuart!`](crate::for_each_leuart).
 
 use efm32_s1_hal::{
-    interrupt,
+    acmp, interrupt,
     pac::{self, msc::vals::Mode},
     peripherals,
 };
@@ -60,6 +60,11 @@ macro_rules! peri {
     ($p:ident, TIMER_4CH_CC3) => { $p.PI9 };
     ($p:ident, LETIMER_OUT0) => { $p.PC4 };
     ($p:ident, LETIMER_OUT1) => { $p.PC5 };
+    // Inputs of the capacitive sense module: two on the buses of APORT1 and APORT2, then two on the ones of APORT3 and APORT4
+    ($p:ident, CSEN_INPUT0) => { $p.PA8 };
+    ($p:ident, CSEN_INPUT1) => { $p.PB9 };
+    ($p:ident, CSEN_INPUT2) => { $p.PE8 };
+    ($p:ident, CSEN_INPUT3) => { $p.PE9 };
     // The last channels
     ($p:ident, DMA_LAST) => { $p.ch23 };
     ($p:ident, PRS_LAST) => { $p.ch23 };
@@ -146,6 +151,10 @@ pub type LeUartSender = peripherals::Usart5;
 pub const LEUART_SENDER_REGS: pac::usart::Usart = pac::USART5;
 /// Type of `peri!(p, LEUART_RECEIVER)`
 pub type LeUartReceiver = peripherals::Usart2;
+/// A channel of the analog bus which charges `peri!(p, CSEN_INPUT0)`, and one of the bus through which its voltage is measured
+pub const CSEN_BUS: acmp::InputSelect = acmp::InputSelect::Aport1XCh0;
+pub const CSEN_SENSE_BUS: acmp::InputSelect = acmp::InputSelect::Aport2YCh0;
+
 /// Type of `peri!(p, I2C)`
 pub type I2c = peripherals::I2c1;
 /// Interrupt of `peri!(p, I2C)`

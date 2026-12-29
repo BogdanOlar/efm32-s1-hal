@@ -1328,6 +1328,8 @@ class Trace:
         if word == 0:
             return f"DMA channel {bit}"
         if word == 2:
+            if bit == 24:
+                return "CSEN"
             number = bit % 12
             name = f"USART{number}" if number < self.usarts else f"UART{number - self.usarts}"
             return name if bit < 12 else f"{name} receiver"

@@ -35,7 +35,7 @@ crc = "3.4"
 # Chip under test: select one of these, or one of the boards below.
 # The chip tests only need the chip, on any board which leaves a few pins unconnected (see `src/chip/`).
 efm32pg1b = ["efm32-s1-hal/efm32pg1b200f256gm48"]
-efm32gg11b = ["efm32-s1-hal/efm32gg11b820f2048gl192"]
+efm32gg11b = ["efm32-s1-hal/efm32gg11b820f2048gl192", "_csen"]
 
 # Board under test. A board selects its chip, and adds the tests which need its hardware (see `src/board/`).
 # Silicon Labs EFM32PG1 starter kit
@@ -43,6 +43,8 @@ slstk3401a = ["efm32pg1b", "_board"]
 # Silicon Labs EFM32GG11 starter kit
 slstk3701a = ["efm32gg11b", "_board"]
 _board = []
+# The chip has a capacitive sense module
+_csen = []
 
 # Embassy support for the HAL, which adds the async tests, and removes the ones of LETIMER0 (used by the time driver)
 efemb = ["efemb-timdrv-letim0-hz-32_768"]
@@ -69,6 +71,16 @@ harness = false
 [[test]]
 name = "crc"
 harness = false
+
+[[test]]
+name = "csen"
+harness = false
+required-features = ["_csen"]
+
+[[test]]
+name = "csen_async"
+harness = false
+required-features = ["_csen", "efemb"]
 
 [[test]]
 name = "dma"
@@ -149,6 +161,12 @@ name = "board_clocks"
 path = "tests/board/clocks.rs"
 harness = false
 required-features = ["_board"]
+
+[[test]]
+name = "board_slider"
+path = "tests/board/slider.rs"
+harness = false
+required-features = ["slstk3701a"]
 
 [[test]]
 name = "board_si7021"
