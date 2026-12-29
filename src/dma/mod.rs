@@ -618,27 +618,31 @@ crate::chip::dma_requests!(define_requests);
 
 /// A type which the DMA can write to: the elements of the buffers of a transfer
 ///
-/// Implemented for the integers and their arrays.
-///
+/// Implemented for the integers and their arrays. It can't be implemented outside of this crate.
+#[allow(private_bounds)]
+pub trait Word: SealedWord {}
+
 /// # Safety
 ///
 /// Every bit pattern must be a valid value of the type. This excludes `bool`, `char`, most enums, references, and the
 /// structs which contain one of them. Padding is allowed.
-pub unsafe trait Word: Copy + 'static {}
+pub(crate) unsafe trait SealedWord: Copy + 'static {}
 
 /// Implement [`Word`]
 macro_rules! impl_word {
     ($($type:ty),+) => {
         $(
             // SAFETY: every bit pattern is a valid integer
-            unsafe impl Word for $type {}
+            unsafe impl SealedWord for $type {}
+            impl Word for $type {}
         )+
     };
 }
 impl_word!(u8, i8, u16, i16, u32, i32, u64, i64);
 
 // SAFETY: every bit pattern is valid for each of the elements, and an array has nothing else
-unsafe impl<W: Word, const N: usize> Word for [W; N] {}
+unsafe impl<W: Word, const N: usize> SealedWord for [W; N] {}
+impl<W: Word, const N: usize> Word for [W; N] {}
 
 /// DMA Error
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

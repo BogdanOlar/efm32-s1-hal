@@ -51,37 +51,6 @@ mod tests {
 
     static PATTERN: Pattern<MAX_LENGTH> = Pattern::new();
 
-    /// 4 bytes, aligned to 2
-    #[derive(Clone, Copy)]
-    #[allow(dead_code)]
-    struct Small {
-        a: u16,
-        b: u16,
-    }
-
-    /// 8 bytes
-    #[derive(Clone, Copy)]
-    #[allow(dead_code)]
-    struct Medium {
-        a: u32,
-        b: u32,
-    }
-
-    /// 13 bytes, and 3 bytes of padding
-    #[derive(Clone, Copy)]
-    #[allow(dead_code)]
-    struct Padded {
-        a: u32,
-        b: u32,
-        c: u32,
-        d: u8,
-    }
-
-    // SAFETY: they can be made of any bytes
-    unsafe impl Word for Small {}
-    unsafe impl Word for Medium {}
-    unsafe impl Word for Padded {}
-
     fn as_words<W: Word>(bytes: &[u8]) -> &[W] {
         // SAFETY: any bytes make a valid `W`
         let (before, words, after) = unsafe { bytes.align_to() };
@@ -145,15 +114,6 @@ mod tests {
         check::<i64>(&mut dma.ch0, buf);
         check::<[u8; 3]>(&mut dma.ch0, buf);
         check::<[u16; 3]>(&mut dma.ch0, buf);
-    }
-
-    #[test]
-    #[timeout(5)]
-    fn structs(mut dma: Dma) {
-        let buf = static_buf();
-        check::<Small>(&mut dma.ch0, buf);
-        check::<Medium>(&mut dma.ch0, buf);
-        check::<Padded>(&mut dma.ch0, buf);
     }
 
     /// The alignment of the buffers also decides which units are used, and where the descriptors are stored
