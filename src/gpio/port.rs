@@ -93,12 +93,12 @@ where
 
     /// Get the Slew Rate setting of this port (not in Alternate Mode). Higher values represent faster slewrates.
     pub fn slew_rate(&self) -> DriveSlewRate {
-        DriveSlewRate::from_u8_unchecked(self.regs().ctrl().read().slew_rate())
+        DriveSlewRate::from_bits(self.regs().ctrl().read().slew_rate())
     }
 
     /// Get the Alternate Slew Rate setting of this port. Higher values represent faster slewrates.
     pub fn slew_rate_alt(&self) -> DriveSlewRate {
-        DriveSlewRate::from_u8_unchecked(self.regs().ctrl().read().slew_rate_alt())
+        DriveSlewRate::from_bits(self.regs().ctrl().read().slew_rate_alt())
     }
 
     /// Set the Slew Rate setting of this port (not in Alternate Mode). Higher values represent faster slewrates.
@@ -202,13 +202,7 @@ macro_rules! define_ports {
         }
 
         impl PortId {
-            pub(crate) const fn from_u8_unchecked(u: u8) -> Self {
-                match u {
-                    $($number => Self::$port,)+
-                    _ => ::core::unreachable!(),
-                }
-            }
-
+            /// Only for constants: a letter without a port fails the build
             pub(crate) const fn from_char_unchecked(c: char) -> Self {
                 match c {
                     $($letter => Self::$port,)+
@@ -299,7 +293,8 @@ pub enum DriveSlewRate {
 }
 
 impl DriveSlewRate {
-    pub(crate) const fn from_u8_unchecked(u: u8) -> Self {
+    /// From the 3 bits of the register field
+    pub(crate) const fn from_bits(u: u8) -> Self {
         match u & 0b111 {
             0 => DriveSlewRate::SlewRate0,
             1 => DriveSlewRate::SlewRate1,
@@ -308,8 +303,7 @@ impl DriveSlewRate {
             4 => DriveSlewRate::SlewRate4,
             5 => DriveSlewRate::SlewRate5,
             6 => DriveSlewRate::SlewRate6,
-            7 => DriveSlewRate::SlewRate7,
-            _ => ::core::unreachable!(),
+            _ => DriveSlewRate::SlewRate7,
         }
     }
 }

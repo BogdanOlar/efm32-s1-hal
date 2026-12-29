@@ -99,7 +99,7 @@ fn raised(first: Id) -> impl Iterator<Item = Id> {
     let flags = GPIO.if_().read().ext() & GPIO.ien().read().ext();
     (first as u8..EXTI_COUNT as u8)
         .step_by(2)
-        .map(Id::from_u8_unchecked)
+        .map(Id::from_bits)
         .filter(move |exti| flags & exti.mask() != 0)
 }
 
@@ -551,7 +551,8 @@ pub enum Id {
 }
 
 impl Id {
-    pub(crate) const fn from_u8_unchecked(e: u8) -> Self {
+    /// From the lower 4 bits of the number
+    pub(crate) const fn from_bits(e: u8) -> Self {
         match e & 0b1111 {
             0 => Self::Exti0,
             1 => Self::Exti1,
@@ -568,8 +569,7 @@ impl Id {
             12 => Self::Exti12,
             13 => Self::Exti13,
             14 => Self::Exti14,
-            15 => Self::Exti15,
-            _ => ::core::unreachable!(),
+            _ => Self::Exti15,
         }
     }
 

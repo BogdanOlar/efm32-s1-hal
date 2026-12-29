@@ -86,6 +86,7 @@ macro_rules! define_channels {
             /// Number of PRS channels
             const COUNT: usize = [$($number),+].len();
 
+            /// Only for constants: a number without a channel fails the build
             const fn from_u8_unchecked(n: u8) -> Self {
                 match n {
                     $($number => Self::$id,)+
@@ -116,9 +117,12 @@ impl<'d, const CN: u8> Channel<'d, CN> {
         instance
     }
 
+    /// Channel id, evaluated at compile time (an invalid `CN` fails the build)
+    const ID: ChannelId = ChannelId::from_u8_unchecked(CN);
+
     /// Get the PRS channel ID
     pub fn id(&self) -> ChannelId {
-        ChannelId::from_u8_unchecked(CN)
+        Self::ID
     }
 
     /// Select edge detection

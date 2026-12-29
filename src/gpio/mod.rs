@@ -127,7 +127,8 @@ pub(crate) trait SealedPin {
 
     #[inline]
     fn _port(&self) -> PortId {
-        PortId::from_u8_unchecked(self.pin_port() / 16)
+        // Every pin has a port, so the other value is never used
+        PortId::try_from(self.pin_port() / 16).unwrap_or(PortId::A)
     }
 
     /// The registers of the pin's port
