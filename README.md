@@ -1,5 +1,9 @@
 # efm32-s1-hal
 
+[![crates.io](https://img.shields.io/crates/v/efm32-s1-hal.svg)](https://crates.io/crates/efm32-s1-hal)
+[![docs.rs](https://docs.rs/efm32-s1-hal/badge.svg)](https://docs.rs/efm32-s1-hal)
+[![license](https://img.shields.io/crates/l/efm32-s1-hal.svg)](#license)
+
 Hardware abstraction layer (HAL) for the Series 1 of the Silicon Labs EFM32 Gecko microcontrollers, written in Rust, in the
 style of the [Embassy](https://github.com/embassy-rs/embassy) HALs.
 
