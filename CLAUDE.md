@@ -237,6 +237,9 @@ mod no_logs {
 `uart::Baud::new`, `spi::Divider::from_frequency` and the other values which depend on the clocks can't be created on the
 computer, since only the chip has `Clocks`.
 
+All of this also holds for a browser (`wasm32-unknown-unknown`), where a simulation of the application can run. Move `defmt` to
+the dependency table of the chip for it, next to the time driver: the HAL builds with it there, but `defmt::timestamp!` doesn't.
+
 ### Drivers
 
 | Module                        | Created with                                                                             | `embedded-hal` traits    |
@@ -363,6 +366,10 @@ cargo test-pg1 --features profile                          # the async tests wit
 # Tests on the computer: these need no board
 cargo test --target $(rustc --print host-tuple) --features efm32pg1b200f256gm48
 cargo test --target $(rustc --print host-tuple) --features efm32gg11b820f2048gl192,efemb-timdrv-letim0-hz-32_768,crc-lib-compat
+
+# The build for a browser, which has no tests. Needs `rustup target add wasm32-unknown-unknown`
+cargo check --target wasm32-unknown-unknown --features efm32pg1b200f256gm48
+cargo check --target wasm32-unknown-unknown --features efm32gg11b820f2048gl192,defmt
 ```
 
 `cargo test-pg1` is an alias for `cargo test -p testsuite --features slstk3401a`. These environment variables replace the
@@ -379,10 +386,9 @@ right thing for both kinds: `.vscode/settings.json` has them call `tools/cargo_r
 Without a board, add `--no-run` to check that the on-device tests build. Run the full tests with and without `efemb`: some
 tests only exist without it. After a change to a test, also run the chip tests alone, since they use other clocks.
 
-Before finishing a change, also run the tests on the computer, and clippy for the feature sets which it can affect, each with a
-part of every family: only the part number, `defmt`, `log`, each time driver, `profile`, and `use_debug_pins_as_gpio`. After a
-change to `build.rs` or to the
-peripherals and pins in `src/chip/`, build all of the parts:
+Before finishing a change, also run the tests on the computer, the build for a browser, and clippy for the feature sets which
+it can affect, each with a part of every family: only the part number, `defmt`, `log`, each time driver, `profile`, and
+`use_debug_pins_as_gpio`. After a change to `build.rs` or to the peripherals and pins in `src/chip/`, build all of the parts:
 
 ```sh
 for part in $(grep -oE '^efm32\w+b[0-9]\w+' Cargo.toml); do
@@ -464,6 +470,8 @@ which needs it.
   with `##` in `Cargo.toml` become the feature docs.
 - The code examples in the documentation use `?`, not `unwrap`.
 - Log with the macros of `src/fmt.rs`, so that both `defmt` and `log` work.
+- The interrupt handlers of the HAL itself are written like the ones of `bind_interrupts!`, not with `#[interrupt]`: only the
+  builds for the chip (`target_os = "none"`) enable the `rt` feature of the PAC, since a browser can't build its vector table.
 - All files are `rustfmt` clean: run `cargo fmt --all` before finishing a change. Use `#[rustfmt::skip]` only
   for tables and long lists.
 

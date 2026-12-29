@@ -71,9 +71,8 @@ pub(crate) mod time_driver {
     //! The only requirement is that the LeTimer interrupt is never delayed by more than half a period
     //! (i.e. ~1s at 32.768 kHz, ~32s at 1 kHz).
 
-    use crate::{
-        pac::interrupt,
-        timer_le::{ChannelId, Config, Instance, Interrupt, Interrupts, LeTimer, RepeatMode},
+    use crate::timer_le::{
+        ChannelId, Config, Instance, Interrupt, Interrupts, LeTimer, RepeatMode,
     };
     use core::{
         cell::{Cell, RefCell},
@@ -313,9 +312,12 @@ pub(crate) mod time_driver {
     }
 
     /// If embassy is using LeTimer0 as time driver, then it also takes over its interrupt
+    ///
+    /// Not with `#[interrupt]`, which needs the `rt` feature of the PAC: only the builds for the chip have it
     #[cfg(feature = "_timdrv-letim0")]
-    #[interrupt]
-    fn LETIMER0() {
+    #[allow(non_snake_case)]
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn LETIMER0() {
         crate::handle_interrupt(crate::interrupt::LETIMER0, || {
             EFEMB_TIME_DRIVER.on_interrupt()
         });

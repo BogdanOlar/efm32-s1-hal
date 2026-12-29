@@ -36,7 +36,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("rt"))'] }
 [dependencies]
 # See `CLAUDE.md` for how to build with a local copy. The features of the part numbers enable it, so that without one, the
 # only error is the one of `build.rs`
-efm32-s1-pac = { version = "0.4.1", default-features = false, features = ["rt"], optional = true }
+efm32-s1-pac = { version = "0.4.1", default-features = false, optional = true }
 embassy-hal-internal = { version = "0.5", features = ["cortex-m", "prio-bits-3"] }
 embedded-hal = { version = "1.0" }
 embedded-hal-async = { version="1.0", optional = true }
@@ -56,6 +56,10 @@ embassy-sync = { version = "0.8", optional = true}
 embassy-executor = { version = "0.10", default-features = false, features = ["trace"], optional = true }
 # Used for testing the HAL CRC functions
 crc = { version = "3.4", optional = true }
+
+# The interrupt vector table of the PAC, which only the chip needs. A browser (`wasm32-unknown-unknown`) can't build it
+[target.'cfg(target_os = "none")'.dependencies]
+efm32-s1-pac = { version = "0.4.1", default-features = false, features = ["rt"], optional = true }
 
 # For the tests which run on the computer (`cargo test --target <host>`). No device target enables these
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]

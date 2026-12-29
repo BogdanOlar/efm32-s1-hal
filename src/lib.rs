@@ -119,7 +119,7 @@ macro_rules! impl_locations {
 // What differs between the chips: peripherals, interrupts, pins, and the lists which the drivers turn into types.
 //
 // `interrupt_mod!`, which it uses, also re-exports `cortex_m_rt::interrupt` behind an `rt` feature, which this crate
-// doesn't have (the PAC's `rt` feature is always enabled), see `[lints.rust]` in `Cargo.toml`
+// doesn't have (the PAC's `rt` feature is enabled in every build for the chip), see `[lints.rust]` in `Cargo.toml`
 #[cfg_attr(any(efm32pg1b, efm32jg1b), path = "chip/efm32pg1b.rs")]
 #[cfg_attr(any(efm32pg12b, efm32jg12b), path = "chip/efm32pg12b.rs")]
 #[cfg_attr(efm32gg11b, path = "chip/efm32gg11b.rs")]

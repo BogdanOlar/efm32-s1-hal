@@ -65,7 +65,6 @@ pub(crate) mod time_driver {
     //! (i.e. ~18h at 32.768 kHz).
 
     use crate::{
-        pac::interrupt,
         peripherals,
         rtcc::{ChannelConfig, ChannelId, ChannelMode, Config, Interrupt, Interrupts, RtTimer},
     };
@@ -305,8 +304,11 @@ pub(crate) mod time_driver {
     }
 
     /// If embassy is using the RTCC as time driver, then it also takes over its interrupt
-    #[interrupt]
-    fn RTCC() {
+    ///
+    /// Not with `#[interrupt]`, which needs the `rt` feature of the PAC: only the builds for the chip have it
+    #[allow(non_snake_case)]
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn RTCC() {
         crate::handle_interrupt(crate::interrupt::RTCC, || EFEMB_TIME_DRIVER.on_interrupt());
     }
 
