@@ -78,6 +78,7 @@ mod trace {
         pub is_new: AtomicU32,
         pub sync: AtomicU32,
         pub usarts: AtomicU32,
+        pub reading: AtomicU32,
         pub tasks: [AtomicU32; profile::MAX_TASKS],
     }
 
@@ -618,6 +619,30 @@ mod tests {
         assert!(stats.sleep < Duration::from_millis(10));
         // One for each timer. After waiting, the CPU can wake up once more before it sleeps
         assert!((26..=31).contains(&stats.deep_sleeps));
+    }
+
+    /// The CPU goes on waiting as long as the script shows that it's still reading, also for longer than 50 ms
+    #[test]
+    #[timeout(5)]
+    async fn trace_wait_while_reading(_p: Peripherals) {
+        static TRACE: profile::TraceBuffer<128> = profile::TraceBuffer::new();
+        profile::start_trace(&TRACE);
+        let read_at = &trace::header().read_at;
+
+        // The "script" is an interrupt every 4 to 11 ms, depending on the clock
+        let mut reading = || {
+            trace::header().reading.fetch_add(1, Relaxed);
+        };
+        set_deep_sleep(true);
+        profile::reset();
+        read_at.store(1, Relaxed);
+        testsuite::race::interrupted_every(200_000, &mut reading, Timer::after_millis(150)).await;
+        assert_eq!(read_at.load(Relaxed), 1);
+
+        // It has stopped reading, and doesn't come back
+        Timer::after_millis(80).await;
+        assert!(read_at.load(Relaxed) > 1);
+        set_deep_sleep(false);
     }
 
     /// The script can find out when the CPU wakes up again

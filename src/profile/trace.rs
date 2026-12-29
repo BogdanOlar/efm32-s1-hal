@@ -73,7 +73,8 @@ impl<const N: usize> defmt::Format for TraceBuffer<N> {
 /// up to about 15 000 events per second.
 ///
 /// The debug probe can only read while the CPU is awake or in EM1. So each time that the script wants to read, the executor of
-/// the thread mode waits for it before the CPU enters EM2 or EM3, for up to about 60 ms. It stops waiting when a task is ready.
+/// the thread mode waits for it before the CPU enters EM2 or EM3: for up to about 50 ms until the script comes, and then for as
+/// long as it reads. It stops waiting when a task is ready.
 /// Without the script, it never waits, except for a few more times after the script was stopped.
 pub fn start_trace<const N: usize>(buffer: &'static TraceBuffer<N>) {
     super::with(|profiler| {
@@ -147,6 +148,8 @@ struct Header {
     sync: AtomicU32,
     /// Number of USARTs. The ones after them in [`emu::blockers`] are the UARTs
     usarts: AtomicU32,
+    /// The script changes this every few milliseconds while it reads, so that the program goes on waiting for it
+    reading: AtomicU32,
     /// Address of each task which ran so far, or `0`
     tasks: [AtomicU32; MAX_TASKS],
 }
@@ -168,6 +171,7 @@ static HEADER: Header = Header {
     is_new: AtomicU32::new(1),
     sync: AtomicU32::new(0),
     usarts: AtomicU32::new(0),
+    reading: AtomicU32::new(0),
     tasks: [const { AtomicU32::new(0) }; MAX_TASKS],
 };
 
@@ -215,13 +219,16 @@ pub(super) fn executor_start() {
 /// Not in a critical section: the interrupts have to run meanwhile. The executors of the interrupts don't wait, since the one
 /// of the thread mode always runs after them.
 pub(super) fn wait_for_script() {
-    /// 50 ms
+    /// 50 ms without a sign of the script
     const TIMEOUT: i32 = (TICK_HZ / 20) as i32;
     /// The script was stopped if it misses this many reads
     const MAX_MISSED: u32 = 5;
     static MISSED: AtomicU32 = AtomicU32::new(0);
-    /// Tick at which it started to wait, or `0`. Tasks can run meanwhile, and would keep the CPU awake forever otherwise
+    /// Tick at which it started to wait, or at which the script was last seen, or `0`. Tasks can run meanwhile, and would
+    /// keep the CPU awake forever otherwise
     static SINCE: AtomicU32 = AtomicU32::new(0);
+    /// The last value of [`Header::reading`]
+    static READING: AtomicU32 = AtomicU32::new(0);
 
     if !is_thread_mode() || !is_deep_sleep_next() {
         return;
@@ -234,10 +241,17 @@ pub(super) fn wait_for_script() {
     if SINCE.load(Relaxed) == 0 {
         SINCE.store(now() as u32 | 1, Relaxed);
     }
-    let since = SINCE.load(Relaxed);
+    let mut since = SINCE.load(Relaxed);
     while is_read_due() {
         if IS_TASK_READY.load(Relaxed) {
             return;
+        }
+        let reading = HEADER.reading.load(Relaxed);
+        if reading != READING.load(Relaxed) {
+            // A long read, or one in which tasks run again and again, takes more time than the timeout
+            READING.store(reading, Relaxed);
+            since = now() as u32 | 1;
+            SINCE.store(since, Relaxed);
         }
         if (now() as u32).wrapping_sub(since) as i32 > TIMEOUT {
             SINCE.store(0, Relaxed);

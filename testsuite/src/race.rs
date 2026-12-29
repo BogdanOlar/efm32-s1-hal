@@ -3,6 +3,8 @@
 use crate::pin::PinId;
 use core::{
     cell::RefCell,
+    future::Future,
+    marker::PhantomData,
     mem::transmute,
     sync::atomic::{AtomicU32, Ordering},
 };
@@ -26,21 +28,48 @@ fn SysTick() {
 
 /// Run `f`, while an interrupt calls `handler` again and again
 fn interrupted(handler: &mut (dyn FnMut() + Send), f: impl FnOnce()) {
-    // SAFETY: the handler is removed before the end of this function
-    let handler = unsafe { transmute::<&mut (dyn FnMut() + Send), Handler>(handler) };
-    critical_section::with(|cs| HANDLER.replace(cs, Some(handler)));
-
-    // SAFETY: nothing else uses this timer
-    let mut syst = unsafe { cortex_m::Peripherals::steal() }.SYST;
-    syst.set_clock_source(SystClkSource::Core);
     // A prime number of cycles, so that the interrupt comes at all the moments of `f`
-    syst.set_reload(997 - 1);
-    syst.clear_current();
-    syst.enable_interrupt();
-    syst.enable_counter();
+    let _stop = Interrupting::start(997, handler);
     f();
-    syst.disable_interrupt();
-    critical_section::with(|cs| HANDLER.take(cs));
+}
+
+/// Wait for `f`, while an interrupt calls `handler` every `cycles` of the core clock, which are up to 2^24
+pub async fn interrupted_every(
+    cycles: u32,
+    handler: &mut (dyn FnMut() + Send),
+    f: impl Future<Output = ()>,
+) {
+    let _stop = Interrupting::start(cycles, handler);
+    f.await;
+}
+
+/// The SysTick exception calls the handler until this is dropped
+struct Interrupting<'a>(PhantomData<&'a mut ()>);
+
+impl<'a> Interrupting<'a> {
+    fn start(cycles: u32, handler: &'a mut (dyn FnMut() + Send)) -> Self {
+        // SAFETY: the handler is removed when this is dropped, which is before the end of its lifetime
+        let handler = unsafe { transmute::<&mut (dyn FnMut() + Send), Handler>(handler) };
+        critical_section::with(|cs| HANDLER.replace(cs, Some(handler)));
+
+        // SAFETY: nothing else uses this timer
+        let mut syst = unsafe { cortex_m::Peripherals::steal() }.SYST;
+        syst.set_clock_source(SystClkSource::Core);
+        syst.set_reload(cycles - 1);
+        syst.clear_current();
+        syst.enable_interrupt();
+        syst.enable_counter();
+        Self(PhantomData)
+    }
+}
+
+impl Drop for Interrupting<'_> {
+    fn drop(&mut self) {
+        // SAFETY: nothing else uses this timer
+        let mut syst = unsafe { cortex_m::Peripherals::steal() }.SYST;
+        syst.disable_interrupt();
+        critical_section::with(|cs| HANDLER.take(cs));
+    }
 }
 
 /// Check that the pin is never low while it's an output, no matter how it was used before. `f` creates a driver, and drops it

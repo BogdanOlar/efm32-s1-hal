@@ -470,7 +470,7 @@ class Trace:
 
     MAGIC = 0x7ACE_0002
     # Offsets of what is written to the header, and of what is only read once
-    READ_AT, IS_NEW, SYNC, USARTS, TASKS = 36, 40, 44, 48, 52
+    READ_AT, IS_NEW, SYNC, USARTS, READING, TASKS = 36, 40, 44, 48, 52, 56
     # Number of tasks which the program can tell apart, and what it writes for the other ones
     MAX_TASKS, OTHER_TASKS = 16, 255
     # What a word of the buffer is, in its upper 4 bits
@@ -484,7 +484,7 @@ class Trace:
     # Time between two reads, if the CPU doesn't sleep longer. The first ones are faster, to find out how fast the clock
     # of the chip is
     PERIOD, FIRST_PERIOD = 500_000, 100_000
-    # Time between two attempts to read while the CPU sleeps. The program waits for up to 50 ms
+    # Time between two attempts to read while the CPU sleeps. The program waits for up to 50 ms until the script comes
     RETRY, SLOW_RETRY = 5_000, 30_000
     # Time in which a task usually finishes its work
     WORK = 15_000
@@ -504,6 +504,8 @@ class Trace:
     WRITTEN = 12
     # A read of a program which doesn't wait for it ends after this time, so that the clocks are compared often enough
     LONGEST = 40_000
+    # While it reads, the script tells the program at least this often that it's still there. The program waits for 50 ms
+    SIGN = 10_000
     # The CPU didn't sleep if it "woke up" after fewer cycles than this: that's the time which the profiler itself takes
     SHORT = 1_000
     # Smallest drop of the current which counts, in mA
@@ -527,6 +529,8 @@ class Trace:
         self.header, self.is_found = None, False
         self.started = host_time()
         self.next_read = self.last_poll = self.last_halt = 0
+        # What the program was told last while the script read, and when
+        self.sign, self.last_sign = 0, 0
         self.restart()
         if program.trace is not None:
             probe.connect()
@@ -682,6 +686,7 @@ class Trace:
             self.probe.write(self.program.trace + self.READ_AT, 1)
             if self.ticks:
                 self.due = min(self.due, (host_time() - self.tick_zero) / self.tick_length - 2)
+        self.show_reading(0)
         # While the CPU sleeps, the tick is 0 on the EFM32GG11B, and the memory is 0 on the EFM32PG1B
         is_awake = self.probe.read(self.counter, 1)[0] != 0
         header = self.probe.read(self.program.trace, 11) if is_awake else [0] * 11
@@ -713,14 +718,17 @@ class Trace:
                 if count >= 64 and host_time() - self.current.last_poll > 3_000:
                     # The probe only keeps the newest samples, which are 25 ms, and a block of words takes up to 15 ms
                     self.current.poll()
+                # A block takes up to 15 ms
+                self.show_reading(self.SIGN if count < 64 else 0)
                 before = host_time()
                 words = self.probe.read(self.events + 4 * start, count) if count else []
                 if count >= 64:
                     self.word_time = (host_time() - before) / count
                 # The next alarm is only right once the CPU has nothing else to do
-                magic, _, _, written, _, _, _, _, alarm = self.probe.read(self.program.trace, 9)
-                if magic != self.MAGIC or 0 in words:
-                    # It fell asleep meanwhile
+                header = self.probe.read(self.program.trace, 9)
+                magic, _, _, written, _, _, _, _, alarm = header
+                # If the CPU falls asleep in between, the words from then on are 0, also the ones of the header
+                if magic != self.MAGIC or header[4] != self.tick_hz or header[7] != self.direction or 0 in words:
                     return False
                 if written - self.read & 0xFFFFFFFF > self.capacity:
                     # Some were overwritten meanwhile
@@ -768,6 +776,13 @@ class Trace:
             return False
         self.schedule(now, alarm, is_behind)
         return True
+
+    def show_reading(self, after):
+        """Tell the program that the script is still reading, if it wasn't told for this time. It stops waiting otherwise"""
+        if host_time() - self.last_sign >= after:
+            self.sign = self.sign + 1 & 0xFFFFFFFF
+            self.probe.write(self.program.trace + self.READING, self.sign)
+            self.last_sign = host_time()
 
     def is_waiting(self):
         """Whether the program waits to be read now, since the CPU would be in EM2 or EM3 otherwise"""
