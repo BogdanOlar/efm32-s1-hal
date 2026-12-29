@@ -831,6 +831,8 @@ pub fn check_faults(i2c: &mut impl I2c<Error = Error>, slave: &Slave) {
         slave.reset(Fault::HoldSda(bit));
         let result = i2c.write(ADDRESS, &[0xFF; SIZE]);
         assert_eq!(result, Err(Error::ArbitrationLoss), "bit {}", bit);
+        // Nothing to do, so it doesn't fail either
+        assert_eq!(i2c.transaction(ADDRESS, &mut []), Ok(()));
         check_works(i2c, slave);
     }
 

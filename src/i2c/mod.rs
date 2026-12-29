@@ -115,11 +115,12 @@ pub(crate) use impl_instances;
 /// clock, and the edges of the lines take some time. `frequency()` of the driver returns the calculated frequency.
 ///
 /// Each mode needs a minimum frequency of the `HFPERCLK` (RM 15.3.7). If it's slower, the driver uses the next slower mode:
-/// for example, [`Speed::FastPlus`] is the same as [`Speed::Fast`] with the default clock of 19 MHz.
+/// for example, [`Speed::FastPlus`] is the same as [`Speed::Fast`] with the default clock of 19 MHz. There is none below
+/// [`Speed::Standard`], which the driver uses with any clock.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Speed {
-    /// Up to 100 kHz (Standard-mode)
+    /// Up to 100 kHz (Standard-mode). The manual asks for an `HFPERCLK` of more than 2 MHz
     #[default]
     Standard,
     /// Up to 400 kHz (Fast-mode), if the `HFPERCLK` is faster than 9 MHz
@@ -216,8 +217,8 @@ impl Config {
     /// some sensors do so for a whole measurement.
     ///
     /// The time is measured by the I2C, in steps of about 1.3 ms at [`Speed::Standard`], and of less than that at the higher
-    /// speeds. The timeout is never shorter than one step. It can take twice as long, since the driver doesn't notice each
-    /// byte.
+    /// speeds. The timeout is never shorter than one step, also if it's zero. It can take twice as long, since the driver
+    /// doesn't notice each byte.
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
@@ -232,7 +233,7 @@ impl defmt::Format for Config {
             "Config {{ speed: {}, pull_ups: {}, timeout: {} ms }}",
             self.speed,
             self.pull_ups,
-            self.timeout.as_secs() * 1_000 + u64::from(self.timeout.subsec_millis())
+            u64::try_from(self.timeout.as_millis()).unwrap_or(u64::MAX)
         )
     }
 }
@@ -404,7 +405,9 @@ impl<'d, T: Instance> LowLevel<'d, T> {
             .saturating_mul(rate)
             .saturating_add(
                 (u64::from(config.timeout.subsec_micros()) * u64::from(rate) / 1_000_000) as u32,
-            );
+            )
+            // Not 0, with which a transfer would be over before the I2C has measured any time
+            .max(1);
 
         let p = self.peri.regs();
         p.clkdiv()
@@ -798,6 +801,11 @@ impl<'t, 'd, 'o, T: Instance, B: Bulk> Transaction<'t, 'd, 'o, T, B> {
     }
 
     fn step(&mut self) -> Result<Step, Error> {
+        // Nothing was started, so the flags are the ones of an earlier transfer
+        if matches!(self.phase, Phase::Done) {
+            return Ok(Step::Done(Ok(())));
+        }
+
         let p = self.bus.peri.regs();
         // Clear these flags before looking at the state which they announce, so that no change gets lost
         p.ifc().write(|w| {

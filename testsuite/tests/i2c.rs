@@ -117,6 +117,21 @@ mod tests {
         i2c::check_faults(&mut i2c, &slave);
     }
 
+    /// The shortest timeout is still long enough for a device which answers, and ends a transfer if it doesn't
+    #[test]
+    #[timeout(5)]
+    fn shortest_timeout(State { p, clocks, pins }: State) {
+        let config = i2c::short_timeout().with_timeout(core::time::Duration::ZERO);
+        let mut i2c = blocking(p, &clocks, &config);
+        let slave = i2c::Slave::new(pins, &clocks);
+        i2c::check_works(&mut i2c, &slave);
+
+        slave.reset(i2c::Fault::HoldScl(10));
+        assert_eq!(i2c.write(i2c::ADDRESS, &[0xFF; 4]), Err(Error::Timeout));
+        slave.reset(i2c::Fault::None);
+        i2c::check_works(&mut i2c, &slave);
+    }
+
     /// The bus isn't faster than the driver tells, and not much slower at the lowest speed, at which the edges take a small
     /// part of the time
     #[test]

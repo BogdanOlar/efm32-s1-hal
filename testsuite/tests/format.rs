@@ -137,6 +137,8 @@ mod tests {
     fn i2c(mut p: Peripherals) {
         let clocks = Cmu::new(p.Cmu).freeze();
         let config = i2c::Config::new(i2c::Speed::Fast);
+        // The longest timeout, for none at all
+        info!("{}", config.with_timeout(core::time::Duration::MAX));
         info!("{}", config);
         info!(
             "{}",
