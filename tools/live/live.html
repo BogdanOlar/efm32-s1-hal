@@ -64,6 +64,7 @@ th:first-child, td:first-child { text-align: left; min-width: 160px; }
 </head>
 <body>
 <header>
+  <button id="record" aria-pressed="true" data-hint="Reads the chip. Press it again to stop: nothing new arrives then, and the program runs without the debug probe">Record</button>
   <button id="live" aria-pressed="true" data-hint="Follows the newest data. Press it again to pause (space key)">Live</button>
   <div class="group" id="spans" role="group" aria-label="Visible time"></div>
   <div class="group" role="group" aria-label="Scale of the current">
@@ -71,7 +72,7 @@ th:first-child, td:first-child { text-align: left; min-width: 160px; }
       id="log" aria-pressed="false" data-hint="Logarithmic scale of the current, which also shows the few µA of a sleeping chip">Log</button>
   </div>
   <button id="without" aria-pressed="false" data-hint="Hides the current which the chip only needs because the debug probe reads it, 1 to 3 mA each time. All the values are without it then">Without probe</button>
-  <button id="clear" data-hint="Removes everything so far from this page, and goes on with the new data">Clear</button>
+  <button id="clear" data-hint="Removes everything so far, and goes on with the new data">Clear</button>
   <button id="open" data-hint="Shows the selected time at ui.perfetto.dev, or all of it if nothing is selected. The data stays in this browser">Open in Perfetto</button>
   <button id="save" data-hint="Saves the selected time as a file for ui.perfetto.dev, or all of it if nothing is selected">Save</button>
   <div id="status" role="status">Connecting</div>
@@ -104,12 +105,17 @@ const PROBE = 3;
 /// End of the known current, and of the known events
 let currentEnd = 0, eventsEnd = 0;
 let lost = 0, notice = "";
-/// Whether the program writes more events than the debug probe can read
-let isFast = false;
+/// Whether the program writes more events than the debug probe can read, and whether the script reads the chip at all
+let isFast = false, isRecording = true;
 
-function reset() {
-  blocks = []; currentEnd = eventsEnd = lost = 0; notice = ""; isFast = false;
-  for (const lane of lanes.values()) { lane.starts = []; lane.ends = []; }
+/// Forget the data. What still runs can go on from the end of the events
+function reset(keepsOpen) {
+  blocks = []; lost = 0; notice = ""; isFast = false;
+  for (const lane of lanes.values()) {
+    const isOpen = keepsOpen && lane.ends.at(-1) === Infinity;
+    lane.starts = isOpen ? [Math.max(lane.starts.at(-1), eventsEnd)] : []; lane.ends = isOpen ? [Infinity] : [];
+  }
+  if (!keepsOpen) currentEnd = eventsEnd = 0;
 }
 
 /// With the lowest and the highest value, and the sum
@@ -156,7 +162,13 @@ function change([id, start, end]) {
 }
 
 function receive(message) {
-  if (message.start) { lanes = new Map(); reset(); message.start.forEach(addLane); }
+  if (message.start) {
+    lanes = new Map(); reset(false); message.start.forEach(addLane);
+    // What started before the oldest message which the script still has
+    for (const [id, start] of message.open ?? []) change([id, start, null]);
+  }
+  if ("record" in message) setRecording(message.record);
+  if (message.clear) { reset(true); selection = null; }
   if (message.lane) addLane(message.lane);
   if (message.current) addBlock(message.current);
   if (message.changes) { message.changes.forEach(change); eventsEnd = message.until; notice = ""; }
@@ -268,7 +280,12 @@ for (const [name, size] of SPANS) {
 }
 setSpan(span);
 $("live").onclick = () => setLive(!isLive);
-$("clear").onclick = () => { reset(); selection = null; };
+function setRecording(value) { isRecording = value; $("record").setAttribute("aria-pressed", value); }
+/// Tell the script what to do. Its answer comes with the data, to all the pages
+const send = (command) => fetch("control", { method: "POST", body: JSON.stringify(command) });
+$("record").onclick = () => send({ record: !isRecording }).catch(() => {});
+// Without the script, there is only this page
+$("clear").onclick = () => send({ clear: true }).catch(() => { reset(true); selection = null; });
 for (const id of ["linear", "log"]) $(id).onclick = () => {
   isLog = id === "log";
   $("log").setAttribute("aria-pressed", isLog); $("linear").setAttribute("aria-pressed", !isLog);
@@ -649,7 +666,8 @@ function update() {
 
   const reason = isFast ? "the program writes more of them than the debug probe can read" : "the buffer of the program is too small";
   const missing = lost ? `, ${lost} events lost: ${reason}` : "";
-  $("status").textContent = !isConnected ? "Disconnected: live.py doesn't run" : notice || (latest() ? `${isLive ? "Live" : "Paused"}${missing}` : "Waiting for data");
+  const state = !isRecording ? "Stopped: the chip isn't read" : !latest() ? "Waiting for data" : isLive ? "Live" : "Paused";
+  $("status").textContent = !isConnected ? "Disconnected: live.py doesn't run" : isRecording && notice || `${state}${missing}`;
 }
 
 // ------------------------------------------------------------------------------------------------------------------------------

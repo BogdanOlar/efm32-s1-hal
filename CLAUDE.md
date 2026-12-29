@@ -175,7 +175,7 @@ be bound. Features which start with `_` are private.
 - `tools/live/live.py` shows the current consumption in the browser, in real time, for any program which runs on a kit. For a
   program with the feature `profile` which calls `profile::start_trace`, it also shows when each task and interrupt runs, when
   the CPU sleeps, and what keeps the chip in EM1. The chip can still enter EM2 and EM3 meanwhile. `examples/src/bin/blinky.rs` is
-  such a program, and `tools/live/README.md` tells how to use it.
+  such a program, and `tools/live/README.md` tells how to use it, also as `cargo live` in another project.
 - The script has to be the one of the HAL which the program is built with: the format of the trace has a version, and the
   script says so if it can't read it.
 

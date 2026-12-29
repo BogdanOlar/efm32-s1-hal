@@ -69,6 +69,27 @@ These environment variables select the kit. They are the same as for the tests:
 Only one program can use a debug probe at a time: stop the script before `cargo run`, `cargo test` or `probe-rs`. To watch two kits
 at once, start the script twice, with another `PROBE_RS_PROBE` and `--port`.
 
+### From another project
+
+The script also works as the runner of cargo, which passes the ELF file as the last argument. With this in the
+`.cargo/config.toml` of a project, `cargo live` builds the program, flashes it, and opens the page:
+
+```toml
+[alias]
+live = [
+  "run", "--features", "profile",
+  "--config", "target.thumbv7em-none-eabihf.runner=['python3', '/path/to/efm32-s1-hal/tools/live/live.py', '--flash']",
+]
+```
+
+- The runner has to be a list here if the usual `runner` of the project is one, and a string if that's a string.
+- Arguments of the script come after `--`: `cargo live -- --port 9000`.
+- An editor only needs a task which runs `cargo live`. The script closes the debug probe properly when the task is stopped, or
+  when its terminal is closed.
+- **Versions:** the script and the HAL of the program have to agree on the format of the events. The script checks that first, and
+  says which format the program has if it can't read it. So take the script from the version of the HAL which the program is built
+  with. For a git dependency, cargo has it under `~/.cargo/git/checkouts/`.
+
 ## Your own program
 
 It needs the `embassy-executor`, and the features `profile` and one of `efemb-timdrv-*` of the HAL. Start the trace right after
@@ -116,6 +137,7 @@ more before the CPU really sleeps.
 | To do this               | Do this                                                                                  |
 |--------------------------|------------------------------------------------------------------------------------------|
 | Pause the view           | Space, or the button "Live". The data still arrives                                      |
+| Stop reading the chip    | "Record": while it's off, nothing new arrives, and the debug probe leaves the chip alone |
 | Start with an empty page | "Clear"                                                                                  |
 | Zoom                     | Scroll, or `+` and `-`. The buttons have fixed lengths                                   |
 | Move in time             | Drag the bar with the times, scroll sideways, or use the arrow keys                      |
@@ -134,7 +156,8 @@ A bar which is too short on the screen only has a start: zoom in for its end. Ho
 for example to search in it. The recording is handed over within the browser, and isn't uploaded. "Save" writes the same to a file.
 Both contain the current as the page shows it, so with "Without probe" the corrected one.
 
-The page keeps the last 30 minutes. After it's loaded again, it still has the last 10.
+The page keeps the last 30 minutes. After it's loaded again, it still has the last 10. "Clear" and "Record" apply to all the pages
+which are open, and to the ones which are opened later.
 
 ## Accuracy
 

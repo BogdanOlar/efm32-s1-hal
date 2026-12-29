@@ -58,28 +58,51 @@ def main():
         subprocess.run(["probe-rs", "download", args.elf], check=True)
         subprocess.run(["probe-rs", "reset"], check=True)
 
-    # The probe has to be closed properly, or it can hang until the kit is unplugged
-    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    for number in STOP_SIGNALS:
+        signal.signal(number, stop)
     probe = Probe()
     try:
         recording = Recording()
         server = start_server(recording, args.port)
         url = f"http://localhost:{server.server_port}/"
-        print(f"{url}\nPress Ctrl-C to stop")
+        # Also to a pipe, such as the one of an editor
+        print(f"{url}\nPress Ctrl-C to stop", flush=True)
         if not args.no_browser:
             webbrowser.open(url)
 
         current = Current(probe, recording)
         trace = Trace(probe, program, current, recording) if program else None
+        is_on = True
         while True:
-            current.poll()
-            if trace:
-                trace.poll()
-            time.sleep(0.004)
+            if is_on != recording.is_on:
+                # The page stopped it, or started it again
+                is_on = recording.is_on
+                if trace:
+                    trace.resume() if is_on else trace.pause()
+            if is_on:
+                current.poll()
+                if trace:
+                    trace.poll()
+            time.sleep(0.004 if is_on else 0.05)
     except KeyboardInterrupt:
-        print()
+        pass
     finally:
         probe.close()
+
+
+# Ctrl-C, the end of the terminal, and `kill`
+STOP_SIGNALS = [getattr(signal, name) for name in ("SIGINT", "SIGTERM", "SIGHUP") if hasattr(signal, name)]
+
+
+def stop(*_):
+    """End the script. The probe has to be closed properly, or it can hang until the kit is unplugged
+
+    The stop button of an editor like VS Code sends Ctrl-C, and closes the terminal right after it. That must not interrupt the
+    closing.
+    """
+    for number in STOP_SIGNALS:
+        signal.signal(number, signal.SIG_IGN)
+    raise KeyboardInterrupt
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------
@@ -556,6 +579,23 @@ class Trace:
         self.was_soon = False
         # Time which the probe takes for a word, in us
         self.word_time = 60
+
+    def pause(self):
+        """Stop reading the chip. The program doesn't wait for the script any more, if it can be told so now"""
+        if self.program.trace is None:
+            return
+        if self.header is not None:
+            self.probe.power(True)
+            if self.probe.read(self.program.trace, 1)[0] == self.MAGIC:
+                self.probe.write(self.program.trace + self.READ_AT, 0)
+            self.probe.power(False)
+        self.cut()
+        self.restart()
+        self.header, self.is_found, self.started = None, False, None
+
+    def resume(self):
+        """Look for the program again"""
+        self.started = host_time()
 
     def desynchronize(self):
         """Some words are missing: the next events can only be understood after the next time stamp"""
@@ -1257,10 +1297,25 @@ class Recording:
         self.messages = collections.deque()
         # Number of the first message which wasn't deleted yet
         self.first = 0
+        # Whether the chip is being read. The page can turn that off
+        self.is_on = True
+        # The bars which have no end yet, by their row: the number of the message with their start, and the start
+        self.open = {}
+        # End of the events so far
+        self.until = 0
 
     def add(self, message):
         with self.changed:
             now = time.monotonic()
+            number = self.first + len(self.messages)
+            for lane, start, end in message.get("changes", ()):
+                if start is None:
+                    self.open.pop(lane, None)
+                elif end is None:
+                    self.open[lane] = number, start
+            if "cut" in message:
+                self.open.clear()
+            self.until = message.get("until", self.until)
             self.messages.append((now, json.dumps(message, separators=(",", ":"))))
             while self.messages[0][0] < now - HISTORY:
                 self.messages.popleft()
@@ -1271,10 +1326,30 @@ class Recording:
         self.lanes.append(lane)
         self.add({"lane": lane})
 
+    def record(self, is_on):
+        """Start or stop reading the chip, for all the pages"""
+        with self.changed:
+            if self.is_on != is_on:
+                self.is_on = is_on
+                self.add({"record": is_on})
+
+    def clear(self):
+        """Forget everything so far, in all the pages, and for the ones which are opened later"""
+        with self.changed:
+            self.first += len(self.messages)
+            self.messages.clear()
+            # These go on from here
+            self.open = {lane: (-1, max(start, self.until)) for lane, (_, start) in self.open.items()}
+            self.add({"clear": True})
+
     def follow(self):
         """All of the messages, in lists, and an empty list if there are no new ones for a while"""
-        yield [json.dumps({"start": self.lanes})]
-        position = 0
+        with self.changed:
+            position = self.first
+            # The start of these was deleted, or is too long ago
+            bars = [[lane, start] for lane, (number, start) in self.open.items() if number < position]
+            start = json.dumps({"start": self.lanes, "record": self.is_on, "open": bars})
+        yield [start]
         while True:
             with self.changed:
                 self.changed.wait_for(lambda: self.first + len(self.messages) > position, timeout=2)
@@ -1310,6 +1385,28 @@ def start_server(recording, port):
                     pass
             else:
                 self.send_error(404)
+
+        def do_POST(self):
+            # Only this page may change something
+            host = self.headers.get("Host", "")
+            if host.split(":")[0] not in ("localhost", "127.0.0.1") or self.headers.get("Origin") != f"http://{host}":
+                self.send_error(403)
+                return
+            if self.path != "/control":
+                self.send_error(404)
+                return
+            try:
+                command = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", "0")), 1000)))
+                is_on, is_clear = command.get("record"), command.get("clear")
+            except (ValueError, AttributeError):
+                self.send_error(400)
+                return
+            if isinstance(is_on, bool):
+                recording.record(is_on)
+            if is_clear is True:
+                recording.clear()
+            self.send_response(204)
+            self.end_headers()
 
         def log_message(self, *_):
             pass
