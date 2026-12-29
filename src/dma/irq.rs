@@ -55,9 +55,42 @@ fn complete(id: ChannelId, result: TransferResult) {
     super::efemb::DMA_WAKERS[id as usize].wake();
 }
 
+/// Report the transfers of `channels` (one bit each) which are done or have failed, and clear their interrupt flags
+fn service(channels: u32) {
+    let p = peripherals::Ldma::REGS;
+
+    // process any channel error
+    if p.if_().read().error() {
+        let id = ChannelId::from_u8_unchecked(p.status().read().cherror());
+        if channels & id.mask() != 0 {
+            p.ifc().write(|w| {
+                w.0 = id.mask();
+                w.set_error(true)
+            });
+            complete(id, Err(Error::Transfer));
+        }
+    }
+
+    // process channel done flags
+    let flags = p.if_().read().0 & channels;
+    for id in (0..CHANNEL_COUNT as u8).map(ChannelId::from_u8_unchecked) {
+        if flags & id.mask() != 0 {
+            p.ifc().write(|w| w.0 = id.mask());
+            complete(id, Ok(()));
+        }
+    }
+}
+
+/// Do the work of the interrupt handler for one channel, for a program which can't wait for the interrupt: inside a critical
+/// section, or in another interrupt handler
+pub(crate) fn poll(_cs: CriticalSection, id: ChannelId) {
+    service(id.mask());
+}
+
 /// LDMA interrupt handler, to be bound to the `LDMA` interrupt with [`crate::bind_interrupts!`]
 ///
-/// It clears the interrupt flags of all the channels, and resolves their transfers.
+/// It clears the interrupt flags of the channels whose interrupt is enabled, and resolves their transfers. The flags of the
+/// other channels are left untouched, so that they can be polled.
 pub struct InterruptHandler {
     _private: (),
 }
@@ -65,24 +98,12 @@ pub struct InterruptHandler {
 impl interrupt::typelevel::Handler<interrupt::typelevel::LDMA> for InterruptHandler {
     unsafe fn on_interrupt() {
         let p = peripherals::Ldma::REGS;
-
-        // process any channel error
-        if p.if_().read().error() {
-            let id = ChannelId::from_u8_unchecked(p.status().read().cherror());
-            p.ifc().write(|w| {
-                w.0 = id.mask();
-                w.set_error(true)
-            });
-            complete(id, Err(Error::Transfer));
-        }
-
-        // process channel done flags
-        let flags = p.if_().read().0;
-        for id in (0..CHANNEL_COUNT as u8).map(ChannelId::from_u8_unchecked) {
-            if flags & id.mask() != 0 {
-                p.ifc().write(|w| w.0 = id.mask());
-                complete(id, Ok(()));
-            }
-        }
+        let all = (1 << CHANNEL_COUNT) - 1;
+        // An error is always reported, since its interrupt can't be turned off for one channel
+        let failed = match p.if_().read().error() {
+            true => ChannelId::from_u8_unchecked(p.status().read().cherror()).mask(),
+            false => 0,
+        };
+        service((p.ien().read().0 & all) | failed);
     }
 }

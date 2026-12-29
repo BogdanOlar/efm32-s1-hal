@@ -160,6 +160,8 @@ pub const HFRCO_WAIT_STATES: Mode = Mode::Ws1;
 
 /// An address without memory: an access from the DMA is a bus error
 pub const UNMAPPED: usize = 0x7000_0000;
+/// Size of the flash which every part of the family has, in bytes
+pub const FLASH_MIN: usize = 1024 * 1024;
 
 /// The registers which enable the clocks of the high frequency peripherals
 pub fn peripheral_clocks() -> [u32; 2] {

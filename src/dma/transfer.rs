@@ -30,10 +30,12 @@ impl<'tl, P: TransferParams<'tl>> ChannelTransfer<'tl, P> {
     /// If the transfer has completed then the transfer is disabled and the transfer result is returned.
     /// Will only return `Some` **ONCE**, when the transfer is complete.
     ///
+    /// It doesn't depend on the interrupt of the LDMA, so it also works inside a critical section and in an interrupt handler.
     pub fn try_resolve(&mut self) -> Option<Result<(), Error>> {
-        if let Some(transfer_result) =
-            critical_section::with(|cs| irq::irq_ch_take(cs, self.ch.id()))
-        {
+        if let Some(transfer_result) = critical_section::with(|cs| {
+            irq::poll(cs, self.ch.id());
+            irq::irq_ch_take(cs, self.ch.id())
+        }) {
             self.ch.stop();
 
             // Stop reporting this channel's results

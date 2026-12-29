@@ -276,6 +276,14 @@ pub(crate) enum TargetAddr {
     IncrementOne(usize),
 }
 
+/// The first and the last descriptor of a list, which its loop doesn't repeat
+const NON_LOOP_TRANSFER_COUNT: usize = 2;
+/// Most descriptors which the lists of [`reduced`] and [`extended`] can stand for: `LOOPCNT` has 8 bits, and the loop runs
+/// once more than its value
+const MAX_TRANSFER_COUNT: usize = u8::MAX as usize + 1 + NON_LOOP_TRANSFER_COUNT;
+/// Most units which [`reduced`] and [`extended`] can transfer
+pub(crate) const MAX_UNITS: usize = MAX_TRANSFER_COUNT * Descriptor::MAX_TRANSFER_UNITS;
+
 /// Construct the `TransferDescriptor` for a given number of DMA units. The returned descriptor is meant to be written
 /// directly to the DMA Channel registers.
 ///
@@ -312,11 +320,6 @@ pub(crate) fn reduced(
     ignore_sreq: bool,
     desc_list: &mut DescList,
 ) -> Result<TransferDescriptor, Error> {
-    const NON_LOOP_TRANSFER_COUNT: usize = 2;
-    const MAX_LOOP_COUNT: usize = u8::MAX as usize;
-    const MAX_TRANSFER_COUNT: usize =
-        MAX_LOOP_COUNT * Descriptor::MAX_TRANSFER_UNITS + NON_LOOP_TRANSFER_COUNT;
-
     let transfer_count = unit_count.div_ceil(Descriptor::MAX_TRANSFER_UNITS);
 
     if transfer_count > MAX_TRANSFER_COUNT {
@@ -427,10 +430,6 @@ pub(crate) fn extended(
     ignore_sreq: bool,
     desc_list: &mut DescList,
 ) -> Result<(), Error> {
-    const NON_LOOP_TRANSFER_COUNT: usize = 2;
-    const MAX_TRANSFER_COUNT: usize =
-        u8::MAX as usize * Descriptor::MAX_TRANSFER_UNITS + NON_LOOP_TRANSFER_COUNT;
-
     let transfer_count = unit_count.div_ceil(Descriptor::MAX_TRANSFER_UNITS);
 
     if transfer_count > MAX_TRANSFER_COUNT {

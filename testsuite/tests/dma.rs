@@ -194,6 +194,36 @@ mod tests {
         });
     }
 
+    /// A transfer also ends where the interrupt handler can't run, and the handler leaves the channels without an interrupt alone
+    #[test]
+    #[timeout(5)]
+    fn without_interrupt(mut dma: Dma) {
+        use efm32_s1_hal::pac::LDMA;
+        const LEN: usize = 64;
+        let buf = static_buf();
+        let (dst0, dst1) = buf.clear()[..2 * LEN].split_at_mut(LEN);
+
+        critical_section::with(|_| {
+            unwrap!(wait(unwrap!(dma
+                .ch0
+                .memory_transfer(&PATTERN[..LEN], dst0))));
+        });
+
+        let mut polled = critical_section::with(|_| {
+            let transfer = unwrap!(dma.ch0.memory_transfer(&PATTERN[..LEN], dst0));
+            LDMA.ien().modify(|w| w.0 &= !1);
+            transfer
+        });
+        // The handler runs for the other channel
+        unwrap!(wait(unwrap!(
+            peri!(dma, DMA_LAST).memory_transfer(&PATTERN[..LEN], dst1)
+        )));
+        assert_eq!(LDMA.if_().read().0 & 1, 1);
+        assert_eq!(polled.try_resolve(), Some(Ok(())));
+        drop(polled);
+        buf.check("both", 0..2 * LEN, |i| PATTERN[i % LEN]);
+    }
+
     /// The peripheral request of a channel can be read back
     #[test]
     #[timeout(5)]

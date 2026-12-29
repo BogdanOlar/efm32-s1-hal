@@ -148,6 +148,53 @@ mod tests {
         buf.check(case, 0..LEN, |i| PATTERN[100 + i]);
     }
 
+    /// A blocking transfer doesn't need the interrupt of the DMA
+    #[test]
+    #[timeout(5)]
+    fn in_critical_section((mut spi, _): Spis) {
+        critical_section::with(|_| check_next(&mut spi, "critical section"));
+        check_next(&mut spi, "after");
+    }
+
+    /// The longest transfer is complete, and a longer one is refused
+    #[test]
+    #[timeout(10)]
+    fn longest((mut spi, _): Spis) {
+        use efm32_s1_hal::usart::spi::dma::MAX_LENGTH;
+        // After the tests themselves
+        const START: usize = 0x1_0000;
+
+        // SAFETY: nothing reads these bytes of the flash, since the transfer is refused
+        let too_long = unsafe { core::slice::from_raw_parts(START as *const u8, MAX_LENGTH + 1) };
+        let result = spi.write(too_long);
+        assert!(
+            matches!(
+                result,
+                Err(Error::Dma(efm32_s1_hal::dma::Error::InvalidTransferSize))
+            ),
+            "got {}",
+            result
+        );
+        check_next(&mut spi, "refused");
+
+        if chip::FLASH_MIN >= START + MAX_LENGTH {
+            // SAFETY: this is the flash, which nothing changes
+            let longest = unsafe { core::slice::from_raw_parts(START as *const u8, MAX_LENGTH) };
+            testsuite::enable_cycle_counter();
+            let one_byte = set_slow_clock(&mut spi, 1);
+            let start = DWT::cycle_count();
+            unwrap!(spi.write(longest));
+            let cycles = DWT::cycle_count().wrapping_sub(start);
+            assert!(
+                cycles / one_byte >= MAX_LENGTH as u32,
+                "{} cycles, {} for a byte",
+                cycles,
+                one_byte
+            );
+            check_next(&mut spi, "longest");
+        }
+    }
+
     /// The bytes of a canceled transfer don't end up in the next one, whenever it's canceled
     #[test]
     #[timeout(10)]

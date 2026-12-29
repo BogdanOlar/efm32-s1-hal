@@ -1,6 +1,9 @@
 //! SPI bus with DMA transfers
 
 pub use crate::dma::Word;
+
+/// Longest transfer, in bytes: 528384. A longer one fails with [`dma::Error::InvalidTransferSize`]
+pub const MAX_LENGTH: usize = dma::list::MAX_UNITS;
 use crate::{
     dma::{
         self,
