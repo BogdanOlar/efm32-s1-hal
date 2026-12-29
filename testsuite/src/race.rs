@@ -33,6 +33,13 @@ fn interrupted(handler: &mut (dyn FnMut() + Send), f: impl FnOnce()) {
     f();
 }
 
+/// Wait a little longer each time, between two rounds of what's checked. A round and the interrupt both take a fixed number
+/// of cycles: without this they can stay in step, and the interrupt then only comes at a few moments of a round
+fn shift(step: &mut u32) {
+    *step = (*step + 1) % 101;
+    asm::delay(*step);
+}
+
 /// Wait for `f`, while an interrupt calls `handler` every `cycles` of the core clock, which are up to 2^24
 pub async fn interrupted_every(
     cycles: u32,
@@ -89,9 +96,11 @@ pub fn check_no_glitches(pin: PinId, mut f: impl FnMut()) {
         }
     };
     interrupted(&mut handler, || {
+        let mut step = 0;
         while count.load(Ordering::Relaxed) < COUNT {
             pin.pull(Level::Low);
             f();
+            shift(&mut step);
         }
     });
     assert_eq!(low.into_inner(), 0, "low, of {}", COUNT);
@@ -118,8 +127,10 @@ pub fn check_no_lost_change(
         count.fetch_add(1, Ordering::Relaxed);
     };
     interrupted(&mut handler, || {
+        let mut step = 0;
         while count.load(Ordering::Relaxed) < COUNT {
             other();
+            shift(&mut step);
         }
     });
 
