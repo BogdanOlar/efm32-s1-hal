@@ -63,7 +63,8 @@ mod tests {
     fn check_hf(name: &str, p: &mut Peripherals, clocks: &Clocks, ppm: u32) {
         const TICKS: u32 = LFXO / 64;
         let config = rtcc::Config::default();
-        let mut rtc = unwrap!(RtTimer::new(p.Rtcc.reborrow(), Irqs, clocks, &config));
+        let lfe = unwrap!(clocks.lfe_clk());
+        let mut rtc = RtTimer::new(p.Rtcc.reborrow(), Irqs, lfe, &config);
         rtc.start();
         let core = (cycles_during(&rtc, TICKS) as u64 * LFXO as u64 / TICKS as u64) as u32;
         assert_near(name, core, clocks.hf_core_clk(), ppm);
@@ -140,7 +141,7 @@ mod tests {
             // The snapshot of a new driver is the same
             let again = Cmu::new(unsafe { p.Cmu.clone_unchecked() }).freeze();
             assert_eq!(again.hf_core_clk(), clocks.hf_core_clk());
-            assert_eq!(again.lfe_clk(), Some(LFXO));
+            assert_eq!(again.lfe_clk().map(|clock| clock.frequency()), Some(LFXO));
         }
 
         let clocks = Cmu::new(unsafe { p.Cmu.clone_unchecked() })
@@ -165,8 +166,11 @@ mod tests {
             .freeze();
         assert_eq!(clocks.hf_core_clk(), HFXO / 2);
         assert_eq!(clocks.hf_per_clk(), HFXO / 10);
-        assert_eq!(clocks.lfb_clk(), Some(HFXO / 8));
-        assert_eq!(clocks.lfe_clk(), Some(LFXO));
+        assert_eq!(
+            clocks.lfb_clk().map(|clock| clock.frequency()),
+            Some(HFXO / 8)
+        );
+        assert_eq!(clocks.lfe_clk().map(|clock| clock.frequency()), Some(LFXO));
     }
 
     /// A low frequency oscillator is only turned off when no clock comes from it any more
@@ -213,11 +217,12 @@ mod tests {
                 .with_lfe_clk(src)
                 .freeze();
             let config = rtcc::Config::default();
-            let mut rtc = unwrap!(RtTimer::new(p.Rtcc.reborrow(), Irqs, &clocks, &config));
+            let lfe = unwrap!(clocks.lfe_clk());
+            let mut rtc = RtTimer::new(p.Rtcc.reborrow(), Irqs, lfe, &config);
             rtc.start();
             let cycles = cycles_during(&rtc, ticks);
             let freq = (ticks as u64 * HFXO as u64 / cycles as u64) as u32;
-            assert_near(name, freq, unwrap!(clocks.lfe_clk()), ppm);
+            assert_near(name, freq, lfe.frequency(), ppm);
         }
     }
 }

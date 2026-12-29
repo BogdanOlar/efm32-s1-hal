@@ -82,9 +82,11 @@ mod tests {
         info!("{}", pwm);
         info!("{}", pwm.channels.ch0.into_output(peri!(p, TIMER_3CH_CC0)));
 
+        let lfe = unwrap!(clocks.lfe_clk());
+        info!("{}", lfe);
         info!(
             "{}",
-            RtTimer::new(p.Rtcc, Irqs, &clocks, &rtcc::Config::default())
+            RtTimer::new(p.Rtcc, Irqs, lfe, &rtcc::Config::default())
         );
     }
 
@@ -95,18 +97,20 @@ mod tests {
         use efm32_s1_hal::timer_le::{self, pwm, LeTimer};
 
         let clocks = Cmu::new(p.Cmu).with_lfa_clk(LfClockSource::LfRco).freeze();
+        let lfa = unwrap!(clocks.lfa_clk());
+        info!("{}", lfa);
         info!(
             "{}",
             LeTimer::new(
                 p.LeTimer0.reborrow(),
                 Irqs,
-                &clocks,
+                lfa,
                 &timer_le::Config::default()
             )
         );
         info!(
             "{}",
-            unwrap!(pwm::Pwm::new_with_frequency(p.LeTimer0, &clocks, 100))
+            unwrap!(pwm::Pwm::new_with_frequency(p.LeTimer0, lfa, 100))
                 .with_out0(peri!(p, LETIMER_OUT0))
         );
     }

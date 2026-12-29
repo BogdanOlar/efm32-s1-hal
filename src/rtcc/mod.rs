@@ -11,7 +11,7 @@ pub mod efemb;
 
 use crate::{
     Registers, chip,
-    cmu::{ClockOffError, Clocks, PeripheralClock},
+    cmu::{LfeClock, PeripheralClock},
     interrupt::{self, typelevel::Interrupt as _},
     pac::{
         msc::vals::Lockkey,
@@ -83,16 +83,15 @@ impl<'d> RtTimer<'d> {
     /// The timer is stopped, until [`RtTimer::start`]. The `RTCC` interrupt must be bound to [`InterruptHandler`] with
     /// [`crate::bind_interrupts!`], and is enabled in the NVIC.
     ///
-    /// The timer is clocked by the `LFECLK`, which must be configured, and must not change afterwards. This only fails if
-    /// it's off: the registers of the timer can't be written then.
+    /// The timer is clocked by the `LFECLK`. Without it, the registers of the timer can't be written, hence the
+    /// [`LfeClock`], from [`crate::cmu::Clocks::lfe_clk`].
     pub fn new(
         peri: Peri<'d, peripherals::Rtcc>,
         _irq: impl interrupt::typelevel::Binding<interrupt::typelevel::RTCC, InterruptHandler> + 'd,
-        clocks: &Clocks,
+        _clock: LfeClock,
         config: &Config,
-    ) -> Result<Self, ClockOffError> {
-        clocks.lfe_clk().ok_or(ClockOffError)?;
-        Ok(Self { peri }.with_config(config))
+    ) -> Self {
+        Self { peri }.with_config(config)
     }
 
     /// Build the RtTimer instance with the given config

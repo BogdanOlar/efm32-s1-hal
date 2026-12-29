@@ -697,29 +697,39 @@ impl Clocks {
         self.hf_bus_clk
     }
 
-    /// Low Frequency A Clock
-    pub fn lfa_clk(&self) -> Option<u32> {
-        self.lfa_clk
+    /// Low Frequency A Clock, or `None` if it's off
+    ///
+    /// Select its source in [`ClockConfig::lfa`], or with [`Cmu::with_lfa_clk`].
+    pub fn lfa_clk(&self) -> Option<LfaClock> {
+        self.lfa_clk.map(|frequency| LfaClock { frequency })
     }
 
-    /// Low Frequency B Clock
-    pub fn lfb_clk(&self) -> Option<u32> {
-        self.lfb_clk
+    /// Low Frequency B Clock, or `None` if it's off
+    ///
+    /// Select its source in [`ClockConfig::lfb`], or with [`Cmu::with_lfb_clk`].
+    pub fn lfb_clk(&self) -> Option<LfbClock> {
+        self.lfb_clk.map(|frequency| LfbClock { frequency })
     }
 
-    /// Low Frequency E Clock
-    pub fn lfe_clk(&self) -> Option<u32> {
-        self.lfe_clk
+    /// Low Frequency E Clock, or `None` if it's off
+    ///
+    /// Select its source in [`ClockConfig::lfe`], or with [`Cmu::with_lfe_clk`].
+    pub fn lfe_clk(&self) -> Option<LfeClock> {
+        self.lfe_clk.map(|frequency| LfeClock { frequency })
     }
 
-    /// Watch Dog Clock
-    pub fn wdog_clk(&self) -> Option<u32> {
-        self.wdog_clk
+    /// Watch Dog Clock, or `None` if it's off
+    ///
+    /// Select its source with [`Cmu::with_wdog_clk`].
+    pub fn wdog_clk(&self) -> Option<WdogClock> {
+        self.wdog_clk.map(|frequency| WdogClock { frequency })
     }
 
-    /// Cryo Timer Clock
-    pub fn cryo_clk(&self) -> Option<u32> {
-        self.cryo_clk
+    /// Cryo Timer Clock, or `None` if it's off
+    ///
+    /// Select its source with [`Cmu::with_cryo_clk`].
+    pub fn cryo_clk(&self) -> Option<CryoClock> {
+        self.cryo_clk.map(|frequency| CryoClock { frequency })
     }
 
     /// Calculate the frequencies from the state of the clock tree, except the watchdog and cryotimer clocks
@@ -968,10 +978,57 @@ pub enum HfClkLePrescaler {
     Div4,
 }
 
-/// The low frequency clock of the peripheral is off: select its source first, in [`crate::Config::clocks`] or with the [`Cmu`]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ClockOffError;
+/// The clocks which are off unless the program selects a source for them
+///
+/// A value only exists while its clock is on, so a driver which can't work without the clock takes it, instead of failing.
+macro_rules! optional_clock {
+    ($(#[$doc:meta])* $name:ident) => {
+        $(#[$doc])*
+        #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub struct $name {
+            frequency: u32,
+        }
+
+        impl $name {
+            /// Frequency of the clock, in Hz
+            pub const fn frequency(self) -> u32 {
+                self.frequency
+            }
+        }
+    };
+}
+
+optional_clock!(
+    /// The low frequency A clock, which is on: the drivers of the low energy timer take it, since they can't work without
+    ///
+    /// From [`Clocks::lfa_clk`]. The clock can't change afterwards.
+    LfaClock
+);
+optional_clock!(
+    /// The low frequency B clock, which is on: the baud rate of the LEUART takes it
+    ///
+    /// From [`Clocks::lfb_clk`]. The clock can't change afterwards.
+    LfbClock
+);
+optional_clock!(
+    /// The low frequency E clock, which is on: the driver of the RTCC takes it, since it can't work without
+    ///
+    /// From [`Clocks::lfe_clk`]. The clock can't change afterwards.
+    LfeClock
+);
+optional_clock!(
+    /// The clock of the watchdog, which is on
+    ///
+    /// From [`Clocks::wdog_clk`]. The clock can't change afterwards.
+    WdogClock
+);
+optional_clock!(
+    /// The clock of the CRYOTIMER, which is on
+    ///
+    /// From [`Clocks::cryo_clk`]. The clock can't change afterwards.
+    CryoClock
+);
 
 /// CMU Error
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]

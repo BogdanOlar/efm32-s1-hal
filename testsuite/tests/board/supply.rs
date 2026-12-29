@@ -48,7 +48,7 @@ mod tests {
         };
         config.channels[0].mode = ChannelMode::Compare;
         let clocks = Cmu::new(p.Cmu).freeze();
-        let mut rtc = unwrap!(RtTimer::new(p.Rtcc, Irqs, &clocks, &config));
+        let mut rtc = RtTimer::new(p.Rtcc, Irqs, unwrap!(clocks.lfe_clk()), &config);
         rtc.start();
         rtc
     }

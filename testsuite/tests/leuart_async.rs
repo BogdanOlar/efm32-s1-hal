@@ -140,8 +140,9 @@ mod tests {
         for with_dma in WITH_DMA {
             let mut uart = new_uart(&clocks, buffer, with_dma);
             // The first one is only reachable with the clock of the crystal, and the second one with a faster clock
-            for rate in [clocks.lfb_clk().unwrap_or(0) / 3, RATE, 115_200] {
-                let Ok(baud) = Baud::new(&clocks, rate.min(115_200)) else {
+            let lfb = unwrap!(clocks.lfb_clk());
+            for rate in [lfb.frequency() / 3, RATE, 115_200] {
+                let Ok(baud) = Baud::new(lfb, rate.min(115_200)) else {
                     continue;
                 };
                 unwrap!(uart.flush().await);

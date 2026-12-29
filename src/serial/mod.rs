@@ -162,7 +162,7 @@ pub enum Parity {
     Odd,
 }
 
-/// The clock can't reach the baud rate, or it's off, see `Baud::new`
+/// The clock can't reach the baud rate, see `Baud::new`
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct BaudError;

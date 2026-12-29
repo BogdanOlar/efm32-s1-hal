@@ -48,7 +48,7 @@ pub fn init() -> Clocks {
 
 /// [`RATE`]
 pub fn baud(clocks: &Clocks) -> Baud {
-    unwrap!(Baud::new(clocks, RATE))
+    unwrap!(Baud::new(unwrap!(clocks.lfb_clk()), RATE))
 }
 
 /// The receiver gets what the same driver sends

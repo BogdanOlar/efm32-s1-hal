@@ -13,7 +13,7 @@ mod tests {
     use cortex_m::peripheral::DWT;
     use defmt::{assert, assert_eq, unwrap};
     use efm32_s1_hal::{
-        cmu::{ClockOffError, Cmu, LfClockSource},
+        cmu::{Cmu, LfClockSource},
         pac::{msc::vals::Lockkey, CMU, RTCC},
         rtcc::{Config, Interrupt, Interrupts, Prescaler, RtTimer},
         Peripherals,
@@ -30,7 +30,8 @@ mod tests {
     #[timeout(5)]
     fn interrupts(p: Peripherals) {
         let clocks = Cmu::new(p.Cmu).with_lfe_clk(LfClockSource::LfRco).freeze();
-        let mut timer = unwrap!(RtTimer::new(p.Rtcc, Irqs, &clocks, &Config::default()));
+        let lfe = unwrap!(clocks.lfe_clk());
+        let mut timer = RtTimer::new(p.Rtcc, Irqs, lfe, &Config::default());
 
         timer.enable_interrupt(Interrupt::Overflow);
         timer.enable_interrupt(Interrupt::Cc2);
@@ -42,19 +43,19 @@ mod tests {
         assert_eq!(timer.enabled_interrupts(), Interrupts::default());
     }
 
-    /// The RTCC can't be used without its clock, and is turned off when its driver is dropped
+    /// The driver of the RTCC can't be created without its clock, and it's turned off when its driver is dropped
     #[test]
     #[timeout(5)]
     fn clock(mut p: Peripherals) {
         // SAFETY: this `Cmu` isn't used any more when the next one is created
         let clocks = Cmu::new(unsafe { p.Cmu.clone_unchecked() }).freeze();
-        let timer = RtTimer::new(p.Rtcc.reborrow(), Irqs, &clocks, &Config::default());
-        assert_eq!(timer.err(), Some(ClockOffError));
+        assert!(clocks.lfe_clk().is_none());
 
         let clocks = Cmu::new(p.Cmu).with_lfe_clk(LfClockSource::LfRco).freeze();
+        let lfe = unwrap!(clocks.lfe_clk());
+        assert_eq!(lfe.frequency(), 32_768);
         for _ in 0..2 {
-            let config = Config::default();
-            let mut timer = unwrap!(RtTimer::new(p.Rtcc.reborrow(), Irqs, &clocks, &config));
+            let mut timer = RtTimer::new(p.Rtcc.reborrow(), Irqs, lfe, &Config::default());
             timer.start();
             assert!(timer.is_running());
             assert!(CMU.lfeclken0().read().rtcc());
@@ -82,7 +83,7 @@ mod tests {
             count: 1234,
             ..Default::default()
         };
-        let timer = unwrap!(RtTimer::new(p.Rtcc, Irqs, &clocks, &config));
+        let timer = RtTimer::new(p.Rtcc, Irqs, unwrap!(clocks.lfe_clk()), &config);
         assert!(RTCC.lock().read().lockkey() == Lockkey::Unlocked);
         assert_eq!(timer.count(), 1234);
     }
@@ -100,7 +101,8 @@ mod tests {
         const MS: u32 = 33;
 
         let clocks = Cmu::new(p.Cmu).with_lfe_clk(LfClockSource::LfRco).freeze();
-        let mut timer = unwrap!(RtTimer::new(p.Rtcc, Irqs, &clocks, &Config::default()));
+        let lfe = unwrap!(clocks.lfe_clk());
+        let mut timer = RtTimer::new(p.Rtcc, Irqs, lfe, &Config::default());
         timer.start();
 
         // 100 ms, cancelled after 10
@@ -139,7 +141,8 @@ mod tests {
                 prescaler,
                 ..Default::default()
             };
-            let mut timer = unwrap!(RtTimer::new(p.Rtcc.reborrow(), Irqs, &clocks, &config));
+            let lfe = unwrap!(clocks.lfe_clk());
+            let mut timer = RtTimer::new(p.Rtcc.reborrow(), Irqs, lfe, &config);
             timer.start();
             let start = DWT::cycle_count();
             while DWT::cycle_count().wrapping_sub(start) < clocks.hf_core_clk() / 1_000 * MS {}

@@ -477,11 +477,10 @@ mod tests {
         let is_high0 = is_high(&peri!(p, LETIMER_OUT0));
         let is_high1 = is_high(&peri!(p, LETIMER_OUT1));
         let is_high: [&dyn Fn() -> bool; 2] = [&is_high0, &is_high1];
-        let mut pwm = unwrap!(timer_le::pwm::Pwm::new_with_frequency(
-            p.LeTimer0, &clocks, 500
-        ))
-        .with_out0(peri!(p, LETIMER_OUT0).reborrow())
-        .with_out1(peri!(p, LETIMER_OUT1).reborrow());
+        let lfa = unwrap!(clocks.lfa_clk());
+        let mut pwm = unwrap!(timer_le::pwm::Pwm::new_with_frequency(p.LeTimer0, lfa, 500))
+            .with_out0(peri!(p, LETIMER_OUT0).reborrow())
+            .with_out1(peri!(p, LETIMER_OUT1).reborrow());
         check_pwm("LETIMER", &mut pwm, is_high, clocks.hf_core_clk() / 500);
 
         unwrap!(pwm.set_duty_cycle_percent(25).ok());
@@ -516,28 +515,15 @@ mod tests {
     fn letimer_pwm_frequency_limits(mut p: Peripherals) {
         use efm32_s1_hal::{cmu::LfClockSource, timer_le};
 
-        // The clock is off
-        let cmu = unsafe { p.Cmu.clone_unchecked() };
-        let pwm = timer_le::pwm::Pwm::new_with_frequency(
-            p.LeTimer0.reborrow(),
-            &Cmu::new(cmu).freeze(),
-            100,
-        );
-        assert_eq!(pwm.err(), Some(FrequencyError));
-        let cmu = unsafe { p.Cmu.clone_unchecked() };
-        let pwm =
-            timer_le::pwm::Pwm::new(p.LeTimer0.reborrow(), &Cmu::new(cmu).freeze(), Ticks::MAX);
-        assert_eq!(pwm.err(), Some(FrequencyError));
-
         let clocks = Cmu::new(p.Cmu).with_lfa_clk(LfClockSource::LfRco).freeze();
+        let lfa = unwrap!(clocks.lfa_clk());
         for frequency in [0, 16_385, 32_768, u32::MAX] {
-            let pwm =
-                timer_le::pwm::Pwm::new_with_frequency(p.LeTimer0.reborrow(), &clocks, frequency);
+            let pwm = timer_le::pwm::Pwm::new_with_frequency(p.LeTimer0.reborrow(), lfa, frequency);
             assert_eq!(pwm.err(), Some(FrequencyError), "{} Hz", frequency);
         }
 
         let mut pwm = unwrap!(timer_le::pwm::Pwm::new_with_frequency(
-            p.LeTimer0, &clocks, 16_384
+            p.LeTimer0, lfa, 16_384
         ));
         assert_eq!(pwm.set_frequency(0), Err(FrequencyError));
         assert_eq!(pwm.frequency(), 16_384);
@@ -643,13 +629,13 @@ mod tests {
         assert!(timer.interrupt().await.is_set(Interrupt::Overflow));
     }
 
-    /// LETIMER0 can't be used without its clock, and is turned off when its driver is dropped
+    /// The drivers of LETIMER0 can't be created without its clock, and it's turned off when its driver is dropped
     #[cfg(not(feature = "efemb"))]
     #[test]
     #[timeout(5)]
     fn letimer_clock(mut p: Peripherals) {
         use efm32_s1_hal::{
-            cmu::{ClockOffError, LfClockSource},
+            cmu::LfClockSource,
             pac::CMU,
             timer_le::{self, LeTimer},
         };
@@ -657,12 +643,13 @@ mod tests {
         let config = timer_le::Config::default();
         // SAFETY: this `Cmu` isn't used any more when the next one is created
         let clocks = Cmu::new(unsafe { p.Cmu.clone_unchecked() }).freeze();
-        let timer = LeTimer::new(p.LeTimer0.reborrow(), Irqs, &clocks, &config);
-        assert_eq!(timer.err(), Some(ClockOffError));
+        assert!(clocks.lfa_clk().is_none());
 
         let clocks = Cmu::new(p.Cmu).with_lfa_clk(LfClockSource::LfRco).freeze();
+        let lfa = unwrap!(clocks.lfa_clk());
+        assert_eq!(lfa.frequency(), 32_768);
         for _ in 0..2 {
-            let mut timer = unwrap!(LeTimer::new(p.LeTimer0.reborrow(), Irqs, &clocks, &config));
+            let mut timer = LeTimer::new(p.LeTimer0.reborrow(), Irqs, lfa, &config);
             timer.start();
             assert!(CMU.lfaclken0().read().letimer(0));
             drop(timer);
@@ -682,7 +669,7 @@ mod tests {
 
         let clocks = Cmu::new(p.Cmu).with_lfa_clk(LfClockSource::LfRco).freeze();
         let config = timer_le::Config::default();
-        let mut timer = unwrap!(LeTimer::new(p.LeTimer0, Irqs, &clocks, &config));
+        let mut timer = LeTimer::new(p.LeTimer0, Irqs, unwrap!(clocks.lfa_clk()), &config);
 
         timer.enable_interrupt(Interrupt::Comp0);
         timer.enable_interrupt(Interrupt::Rep1);
@@ -722,7 +709,8 @@ mod tests {
                 rep1: 8,
                 ..Default::default()
             };
-            let mut timer = unwrap!(LeTimer::new(p.LeTimer0.reborrow(), Irqs, &clocks, &config));
+            let lfa = unwrap!(clocks.lfa_clk());
+            let mut timer = LeTimer::new(p.LeTimer0.reborrow(), Irqs, lfa, &config);
             timer.start();
             let start = DWT::cycle_count();
             let measured = [1, 5, 9, 20].map(|periods| {

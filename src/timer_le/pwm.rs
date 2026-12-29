@@ -1,8 +1,10 @@
 //! PWM on the outputs of a low energy timer
 //!
 //! ```rust,ignore
+//! // `None` if the clock is off
+//! let clock = clocks.lfa_clk()?;
 //! let period = Ticks::new(256)?;
-//! let mut pwm = Pwm::new(p.LeTimer0, &clocks, period)?
+//! let mut pwm = Pwm::new(p.LeTimer0, clock, period)
 //!     .with_out0(p.PF4)
 //!     .with_out1(p.PF5);
 //! pwm.set_duty_cycle_percent(25)?;
@@ -14,7 +16,7 @@
 use super::{Instance, LeTimer, OutPin};
 pub use crate::timer::{FrequencyError, pwm::Ticks};
 use crate::{
-    cmu::Clocks,
+    cmu::LfaClock,
     gpio::{Drive, Flex},
     interrupt::typelevel::Interrupt as _,
     pac::letimer::vals::{OutLoc, Ufoa},
@@ -44,12 +46,9 @@ pub struct Pwm<'d, T: Instance> {
 impl<'d, T: Instance> Pwm<'d, T> {
     /// New PWM driver, with a period in ticks of the `LFACLK`, and a duty cycle of 0
     ///
-    /// See [`Pwm::set_period`]. The timer is clocked by the `LFACLK`, which must be configured, and must not change
-    /// afterwards. This only fails if it's off.
-    pub fn new(peri: Peri<'d, T>, clocks: &Clocks, period: Ticks) -> Result<Self, FrequencyError> {
-        // The registers of the timer can only be accessed with its clock
-        let clock = clocks.lfa_clk().ok_or(FrequencyError)?;
-
+    /// See [`Pwm::set_period`]. The timer is clocked by the `LFACLK`. Without it, the registers of the timer can't be
+    /// written, hence the [`LfaClock`], from [`crate::cmu::Clocks::lfa_clk`].
+    pub fn new(peri: Peri<'d, T>, clock: LfaClock, period: Ticks) -> Self {
         // The driver doesn't use the interrupt, which may not be bound
         T::Interrupt::disable();
         let mut timer = LeTimer { peri };
@@ -64,25 +63,25 @@ impl<'d, T: Instance> Pwm<'d, T> {
             timer,
             out0: None,
             out1: None,
-            clock,
+            clock: clock.frequency(),
             period,
             duty: 0,
         };
         pwm.update();
         pwm.timer.start();
-        Ok(pwm)
+        pwm
     }
 
-    /// New PWM driver, with a frequency in Hz, up to half of [`Clocks::lfa_clk`], and a duty cycle of 0
+    /// New PWM driver, with a frequency in Hz, up to half of the one of the `clock`, and a duty cycle of 0
     ///
     /// See [`Pwm::set_frequency`] for the limits, and [`Pwm::new`] for the clock.
     pub fn new_with_frequency(
         peri: Peri<'d, T>,
-        clocks: &Clocks,
+        clock: LfaClock,
         frequency: u32,
     ) -> Result<Self, FrequencyError> {
-        let clock = clocks.lfa_clk().ok_or(FrequencyError)?;
-        Self::new(peri, clocks, frequency_to_ticks(clock, frequency)?)
+        let period = frequency_to_ticks(clock.frequency(), frequency)?;
+        Ok(Self::new(peri, clock, period))
     }
 
     /// Output the PWM on `pin`, as output 0 of the timer

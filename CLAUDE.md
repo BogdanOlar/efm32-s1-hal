@@ -155,6 +155,7 @@ be bound. Features which start with `_` are private.
 - **Clocks:** set them in `Config::clocks`, or later with the `Cmu` builder. `Cmu::new(p.Cmu).freeze()` returns `Clocks`,
   with the current frequencies. The low frequency clocks are off by default: configure `lfa` before using the drivers
   of `timer_le`, `lfb` before using the LEUART, and `lfe` before using `RtTimer`. The embassy time driver configures its own.
+  These drivers take their clock, which only exists if it's on: `clocks.lfa_clk()`, `lfb_clk()` and `lfe_clk()` return an `Option`.
 - **Sleep modes:** the CPU sleeps in EM1 while it waits. With `Config::deep_sleep`, it's EM2 instead (3 to 11 µA on the kits)
   whenever nothing needs the high frequency clocks, or EM3 if the LFXO and the LFRCO are off too. The drivers take care of that:
   a running `Timer` or `Pwm`, a transfer (SPI, I2C, DMA), and a UART receiver keep the chip in EM1. Hold an `emu::WakeGuard` for
@@ -185,9 +186,9 @@ be bound. Features which start with `_` are private.
 | `timer`                       | `Timer::new(p.Timer0, Irqs, &config)`                                                    |                          |
 | `timer::delay`                | `Delay::new(p.Timer0, &clocks)`                                                          | `DelayNs`                |
 | `timer::pwm`                  | `Pwm::new(p.Timer0, &clocks, prescaler, ticks)`, then `channels.chN.into_output(pin)`    | `SetDutyCycle`           |
-| `timer_le`                    | `LeTimer::new(p.LeTimer0, Irqs, &clocks, &config)?`                                      |                          |
-| `timer_le::pwm`               | `Pwm::new(p.LeTimer0, &clocks, ticks)?`, then `.with_out0(pin)` and/or `.with_out1(pin)` | `SetDutyCycle`           |
-| `rtcc`                        | `RtTimer::new(p.Rtcc, Irqs, &clocks, &config)?`                                          |                          |
+| `timer_le`                    | `LeTimer::new(p.LeTimer0, Irqs, clocks.lfa_clk()?, &config)`                             |                          |
+| `timer_le::pwm`               | `Pwm::new(p.LeTimer0, clocks.lfa_clk()?, ticks)`, then `.with_out0`, `.with_out1`        | `SetDutyCycle`           |
+| `rtcc`                        | `RtTimer::new(p.Rtcc, Irqs, clocks.lfe_clk()?, &config)`                                 |                          |
 | `acmp`                        | `Acmp::new(p.Acmp0, Irqs, &config)`                                                      |                          |
 | `dma`                         | `Dma::init(p.Ldma, Irqs)`, then `ch0`..`ch7` (EFM32GG11B: `ch23`, EFM32GG12B: `ch11`)    |                          |
 | `usart::spi`                  | `SpiBlocking::new(Parts::new(p.Usart0, clk, tx, rx), &config)`                           | `SpiBus`                 |
@@ -208,7 +209,8 @@ be bound. Features which start with `_` are private.
 
 The UART drivers implement `Read` and `Write` of `embedded-io` 0.7, and of `embedded-io-async` 0.7 with an Embassy feature. They also
 work with the UARTs of the Giant Geckos. The baud rate is a value which the clock can reach: `Baud::new(&clocks, 115_200)`. The LEUART
-has the same API, but works up to 9600 baud, also in deep sleep, and has its own `leuart::Baud` and `leuart::Config`.
+has the same API, but works up to 9600 baud, also in deep sleep, and has its own `leuart::Config` and `leuart::Baud`, which takes its
+clock: `Baud::new(clocks.lfb_clk()?, 9600)`.
 
 There are no drivers yet for ADC, IDAC, PCNT, WDOG, CRYOTIMER and CRYPTO, nor for the peripherals which the EFM32PG1B doesn't have,
 such as WTIMER, USB, ETH or QSPI. Their singletons exist, but do nothing. The EM4 sleep mode isn't supported yet either.
@@ -243,8 +245,7 @@ such as WTIMER, USB, ETH or QSPI. Their singletons exist, but do nothing. The EM
 - `Timer`, `Pwm` and `Delay` each take a whole timer, so PWM and delays need two timers.
 - `Timer` in the quadrature mode: its interrupt handler disables the overflow and underflow interrupts when they are raised, since
   they can't be cleared while the encoder rests (errata TIMER_E202). Clear and enable them again after the counter has moved.
-- `LeTimer::new` and `RtTimer::new` only fail if their clock is off, like the PWM of the low energy timer. All the timers are
-  stopped when their driver is dropped.
+- All the timers are stopped when their driver is dropped.
 - The PWM drivers also take a frequency in Hz (`new_with_frequency`, `set_frequency`), up to half the clock of the timer. It's
   rounded to a whole number of timer ticks, which makes a difference near the upper end.
 - Deep sleep on the EFM32PG1B and EFM32JG1B: `defmt` logs get lost, since the debug probe can't read the RAM in EM2. Use
@@ -348,6 +349,7 @@ which needs it.
   which the user creates: `pwm::Ticks`. Don't panic.
 - Users never need the PAC for what the HAL covers: the public API takes and returns types of the HAL. A module also exports the
   types which its functions need from its parent module or from another crate: `timer::pwm::Prescaler`, `usart::spi::Mode`.
+- A driver which can't work without a clock that may be off takes a proof of it, instead of failing: `cmu::LfaClock`.
 - Users write the module name, so a type name doesn't repeat it: `timer::Config`, not `TimerConfig`. There is no prelude.
   The drivers themselves are the exception: `timer::Timer`, `gpio::exti::ExtiInput`.
 - A driver stores its `Peri<'d, T>`, and is generic over the `Instance` trait of its module if there can be more than one

@@ -92,7 +92,7 @@ mod tests {
         config.channels[0].mode = ChannelMode::Compare;
         // SAFETY: the clocks stay as they are
         let clocks = Cmu::new(unsafe { p.Cmu.clone_unchecked() }).freeze();
-        let mut rtc = unwrap!(RtTimer::new(rtcc, Irqs, &clocks, &config));
+        let mut rtc = RtTimer::new(rtcc, Irqs, unwrap!(clocks.lfe_clk()), &config);
         // It would match right after the start otherwise, during the first sleep
         rtc.set_compare(ChannelId::Ch0, u32::MAX);
         rtc.start();
@@ -486,7 +486,8 @@ mod tests {
             let clocks = Cmu::new(unsafe { state.p.Cmu.clone_unchecked() })
                 .with_lfb_clk(source)
                 .freeze();
-            let baud = unwrap!(Baud::new(&clocks, unwrap!(clocks.lfb_clk()) / 3));
+            let lfb = unwrap!(clocks.lfb_clk());
+            let baud = unwrap!(Baud::new(lfb, lfb.frequency() / 3));
             // SAFETY: `state` doesn't use the LEUART and its pins
             let p = unsafe { Peripherals::steal() };
             let uart = LeUartBlocking::new(

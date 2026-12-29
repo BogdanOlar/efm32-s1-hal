@@ -59,8 +59,14 @@ mod tests {
             .freeze();
         assert_eq!(clocks.hf_core_clk(), HFRCO / 2);
         assert_eq!(clocks.hf_per_clk(), HFRCO / 10);
-        assert_eq!(clocks.lfb_clk(), Some(HFRCO / 8));
-        assert_eq!(clocks.lfe_clk(), Some(32_768));
+        assert_eq!(
+            clocks.lfb_clk().map(|clock| clock.frequency()),
+            Some(HFRCO / 8)
+        );
+        assert_eq!(
+            clocks.lfe_clk().map(|clock| clock.frequency()),
+            Some(32_768)
+        );
     }
 
     /// Selecting the debug clock doesn't change the other clocks
@@ -92,10 +98,19 @@ mod tests {
             .with_cryo_clk(LfClockSource::UlfRco)
             .with_hf_clk(HfClockSource::HfRco, HfClockPrescaler::Div2)
             .freeze();
-        assert_eq!(clocks.lfb_clk(), Some(HFRCO / 8));
-        assert_eq!(clocks.lfe_clk(), Some(1_000));
-        assert_eq!(clocks.wdog_clk(), Some(32_768));
-        assert_eq!(clocks.cryo_clk(), Some(1_000));
+        assert_eq!(
+            clocks.lfb_clk().map(|clock| clock.frequency()),
+            Some(HFRCO / 8)
+        );
+        assert_eq!(clocks.lfe_clk().map(|clock| clock.frequency()), Some(1_000));
+        assert_eq!(
+            clocks.wdog_clk().map(|clock| clock.frequency()),
+            Some(32_768)
+        );
+        assert_eq!(
+            clocks.cryo_clk().map(|clock| clock.frequency()),
+            Some(1_000)
+        );
         // These two are selected in registers of their peripherals, which ignore writes without a clock
         assert!(WDOG0.ctrl().read().clksel() == Clksel::Lfrco);
         assert!(CRYOTIMER.ctrl().read().oscsel() == Oscsel::Ulfrco);

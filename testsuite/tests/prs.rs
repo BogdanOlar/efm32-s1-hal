@@ -104,12 +104,8 @@ mod tests {
         let mut channels = Prs::new(p.Prs).split();
         peri!(channels, PRS_LAST).set_source(ChSource::Gpio(exti.id()));
 
-        let mut timer = unwrap!(RtTimer::new(
-            p.Rtcc,
-            Irqs,
-            &clocks,
-            &rtcc::Config::default()
-        ));
+        let lfe = unwrap!(clocks.lfe_clk());
+        let mut timer = RtTimer::new(p.Rtcc, Irqs, lfe, &rtcc::Config::default());
         timer.start();
         // At least 32 ticks
         let wait = || (0..10).for_each(|_| settle());

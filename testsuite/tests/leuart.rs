@@ -170,7 +170,7 @@ mod tests {
         let bit = core_clock / baud.rate();
         let expected = COUNT * bits * bit;
         // Each byte is synchronized to the low frequency clock, and also the end of the last one
-        let cycle = core_clock / unwrap!(clocks.lfb_clk());
+        let cycle = core_clock / unwrap!(clocks.lfb_clk()).frequency();
         let latest = expected + 2 * bit + 10 * cycle + 1_000;
         assert!(
             (expected - cycle..latest).contains(&cycles),
@@ -186,10 +186,11 @@ mod tests {
     #[test]
     #[timeout(10)]
     fn baud_rates(clocks: Clocks) {
+        let lfb = unwrap!(clocks.lfb_clk());
         let bauds = || {
             [1_200, 2_400, 4_800, 9_600, 19_200, 115_200]
                 .into_iter()
-                .filter_map(|rate| Some((rate, Baud::new(&clocks, rate).ok()?)))
+                .filter_map(|rate| Some((rate, Baud::new(lfb, rate).ok()?)))
         };
         assert!(bauds().count() >= 3);
 
@@ -228,16 +229,17 @@ mod tests {
             LfBClockSource::HfClkLe(HfClkLePrescaler::Div4),
         ] {
             let clocks = Cmu::new(steal().Cmu).with_lfb_clk(source).freeze();
-            let clock = unwrap!(clocks.lfb_clk());
+            let lfb = unwrap!(clocks.lfb_clk());
+            let clock = lfb.frequency();
             info!("{} Hz", clock);
-            assert_eq!(Baud::new(&clocks, 0), Err(BaudError));
-            assert_eq!(Baud::new(&clocks, clock * 35 / 100), Err(BaudError));
-            assert_eq!(Baud::new(&clocks, clock), Err(BaudError));
-            assert_eq!(Baud::new(&clocks, u32::MAX), Err(BaudError));
-            let highest = unwrap!(Baud::new(&clocks, clock / 3));
+            assert_eq!(Baud::new(lfb, 0), Err(BaudError));
+            assert_eq!(Baud::new(lfb, clock * 35 / 100), Err(BaudError));
+            assert_eq!(Baud::new(lfb, clock), Err(BaudError));
+            assert_eq!(Baud::new(lfb, u32::MAX), Err(BaudError));
+            let highest = unwrap!(Baud::new(lfb, clock / 3));
             assert!(highest.rate().abs_diff(clock / 3) <= 1);
-            assert_eq!(Baud::new(&clocks, clock / 514), Err(BaudError));
-            let lowest = unwrap!(Baud::new(&clocks, clock.div_ceil(512)));
+            assert_eq!(Baud::new(lfb, clock / 514), Err(BaudError));
+            let lowest = unwrap!(Baud::new(lfb, clock.div_ceil(512)));
 
             let p = steal();
             let mut uart = LeUartBlocking::new(
@@ -257,7 +259,7 @@ mod tests {
 
         CMU.lfbclksel().write(|w| w.set_lfb(Lfb::Disabled));
         let clocks = Cmu::new(steal().Cmu).freeze();
-        assert_eq!(Baud::new(&clocks, 9_600), Err(BaudError));
+        assert_eq!(clocks.lfb_clk(), None);
     }
 
     /// Every format of the bytes, compared with a USART, which only sees one stop bit

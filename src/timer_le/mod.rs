@@ -9,7 +9,7 @@ pub mod pwm;
 
 use crate::{
     Registers,
-    cmu::{ClockOffError, Clocks, PeripheralClock},
+    cmu::{LfaClock, PeripheralClock},
     gpio::Pin,
     interrupt::{self, typelevel::Interrupt as _},
     pac::letimer::{regs::Ifs, vals},
@@ -93,16 +93,15 @@ impl<'d, T: Instance> LeTimer<'d, T> {
     /// The timer is stopped, until [`LeTimer::start`]. Its interrupt must be bound to [`InterruptHandler`] with
     /// [`crate::bind_interrupts!`], and is enabled in the NVIC.
     ///
-    /// The timer is clocked by the `LFACLK`, which must be configured, and must not change afterwards. This only fails if
-    /// it's off: the registers of the timer can't be written then.
+    /// The timer is clocked by the `LFACLK`. Without it, the registers of the timer can't be written, hence the
+    /// [`LfaClock`], from [`crate::cmu::Clocks::lfa_clk`].
     pub fn new(
         peri: Peri<'d, T>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
-        clocks: &Clocks,
+        _clock: LfaClock,
         config: &Config,
-    ) -> Result<Self, ClockOffError> {
-        clocks.lfa_clk().ok_or(ClockOffError)?;
-        Ok(Self { peri }.with_config(config))
+    ) -> Self {
+        Self { peri }.with_config(config)
     }
 
     /// Build the LeTimer instance with the given config

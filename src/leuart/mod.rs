@@ -29,7 +29,7 @@
 //! });
 //! let clocks = Cmu::new(p.Cmu).freeze();
 //!
-//! let baud = Baud::new(&clocks, 9600)?;
+//! let baud = Baud::new(clocks.lfb_clk()?, 9600)?;
 //! let mut rx_buffer = [0; 64];
 //! // TX comes first, then RX
 //! let mut uart = LeUart::new(p.LeUart0, Irqs, p.PD10, p.PD11, &mut rx_buffer, baud, &Config::default());
@@ -98,7 +98,7 @@ pub use efemb::{InterruptHandler, LeUart, LeUartRx, LeUartTx};
 
 use crate::{
     Registers,
-    cmu::{self, Clocks, PeripheralClock},
+    cmu::{self, LfbClock, PeripheralClock},
     emu::WakeGuard,
     gpio::{Drive, Flex, Pin, Pull},
     interrupt,
@@ -194,10 +194,10 @@ pub trait RxPin<T: Instance>: Pin {
 /// Baud rate of a LEUART, which its clock can reach
 ///
 /// ```rust,ignore
-/// let baud = Baud::new(&clocks, 9600)?;
+/// let baud = Baud::new(clocks.lfb_clk()?, 9600)?;
 /// ```
 ///
-/// It's only right for the [`Clocks`] with which it was created.
+/// It's only right for the [`Clocks`](crate::cmu::Clocks) with which it was created.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Baud {
@@ -216,8 +216,8 @@ impl Baud {
 
     /// Baud rate in bits per second
     ///
-    /// Fails if the LEUART's clock, [`Clocks::lfb_clk`], is off, or if its frequency doesn't allow the rate: the highest one is a
-    /// third of it, and the lowest one about 1/513. With 32768 Hz, this is from 64 to 10922.
+    /// Takes the LEUART's clock, from [`Clocks::lfb_clk`](crate::cmu::Clocks::lfb_clk). Fails if its frequency doesn't allow the
+    /// rate: the highest one is a third of it, and the lowest one about 1/513. With 32768 Hz, this is from 64 to 10922.
     ///
     /// The rate gets rounded to what the clock divider can do, see [`Baud::rate`]. The difference is at most 0.5 %, and 0.2 % for
     /// 9600 baud with 32768 Hz.
@@ -225,8 +225,8 @@ impl Baud {
     /// The source of the clock should be the LFXO. A receiver at 9600 baud only tolerates about 2 % in total, since a bit has so few
     /// clock cycles, and the LFRCO can be off by several percent. It's good enough for some lower rates if the other device is
     /// accurate.
-    pub fn new(clocks: &Clocks, rate: u32) -> Result<Self, BaudError> {
-        let clock = clocks.lfb_clk().ok_or(BaudError)?;
+    pub fn new(clock: LfbClock, rate: u32) -> Result<Self, BaudError> {
+        let clock = clock.frequency();
         if rate == 0 {
             return Err(BaudError);
         }
