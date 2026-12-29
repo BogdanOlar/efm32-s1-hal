@@ -353,6 +353,55 @@ mod tests {
         }
     }
 
+    /// The settings of a port can be read back, and the ones of its alternate modes are separate
+    #[test]
+    #[timeout(5)]
+    fn port_settings(p: Peripherals) {
+        use efm32_s1_hal::gpio::port::{DataInCtrl, DriveSlewRate, DriveStrength, Gpio};
+
+        let mut ports = Gpio::new(p.Gpio);
+        let port = &mut ports.port_a;
+        // The reset values
+        assert!(matches!(port.drive_strength(), DriveStrength::Strong));
+        assert!(matches!(port.drive_strength_alt(), DriveStrength::Strong));
+        assert_eq!(port.slew_rate(), DriveSlewRate::SlewRate5);
+        assert_eq!(port.slew_rate_alt(), DriveSlewRate::SlewRate5);
+        assert!(!port.din_dis() && !port.din_dis_alt());
+
+        port.set_drive_strength(DriveStrength::Weak);
+        assert!(matches!(port.drive_strength(), DriveStrength::Weak));
+        assert!(matches!(port.drive_strength_alt(), DriveStrength::Strong));
+        port.set_drive_strength_alt(DriveStrength::Weak);
+        port.set_drive_strength(DriveStrength::Strong);
+        assert!(matches!(port.drive_strength(), DriveStrength::Strong));
+        assert!(matches!(port.drive_strength_alt(), DriveStrength::Weak));
+
+        for (slew_rate, alt) in [
+            (DriveSlewRate::SlewRate0, DriveSlewRate::SlewRate7),
+            (DriveSlewRate::SlewRate7, DriveSlewRate::SlewRate2),
+        ] {
+            port.set_slew_rate(slew_rate);
+            port.set_slew_rate_alt(alt);
+            assert_eq!(port.slew_rate(), slew_rate);
+            assert_eq!(port.slew_rate_alt(), alt);
+        }
+
+        port.set_din_dis_alt(DataInCtrl::Disabled);
+        assert!(!port.din_dis() && port.din_dis_alt());
+        port.set_din_dis(DataInCtrl::Disabled);
+        port.set_din_dis_alt(DataInCtrl::Enabled);
+        assert!(port.din_dis() && !port.din_dis_alt());
+        port.set_din_dis(DataInCtrl::Enabled);
+        assert!(!port.din_dis());
+
+        // The inputs of the debug pins stay on while the debugger which runs the tests uses them
+        #[cfg(feature = "use_debug_pins_as_gpio")]
+        {
+            assert!(ports.port_f.set_din_dis(DataInCtrl::Disabled).is_err());
+            assert!(!ports.port_f.din_dis());
+        }
+    }
+
     /// `reclaim` turns the inputs of port F on again, which the debugger needs. Without that, this test locks the debugger out
     /// until the next reset by the pin
     #[cfg(feature = "use_debug_pins_as_gpio")]

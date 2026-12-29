@@ -860,4 +860,42 @@ mod tests {
         assert_eq!(polls(), 2);
         unwrap!(tx.flush().await);
     }
+
+    /// Transfers with a divided peripheral clock, and after a change of the configuration
+    #[test]
+    #[timeout(10)]
+    async fn divided_clock(_: Clocks) {
+        use efm32_s1_hal::{cmu::HfPerClockPrescaler, usart::uart::Parity};
+        const LEN: usize = 200;
+
+        let buffer = buffer!(32);
+        for divider in [2, 3, 8] {
+            let prescaler = unwrap!(HfPerClockPrescaler::try_from_divider(divider).ok());
+            let clocks = Cmu::new(steal().Cmu).with_hf_per_clk(prescaler).freeze();
+            for with_dma in WITH_DMA {
+                let mut uart = new_uart(&clocks, buffer, with_dma);
+                for config in [loopback().with_parity(Parity::Even), loopback()] {
+                    unwrap!(uart.flush().await);
+                    uart.set_config(&config);
+                    let (tx, rx) = uart.split_ref();
+                    join(
+                        async {
+                            unwrap!(tx.write_all(&PATTERN[..LEN]).await);
+                            unwrap!(tx.flush().await);
+                        },
+                        async {
+                            let mut count = 0;
+                            while count < LEN {
+                                let mut bytes = [0; 10];
+                                let new = unwrap!(rx.read(&mut bytes).await);
+                                check_pattern(count..count + new, &bytes[..new]);
+                                count += new;
+                            }
+                        },
+                    )
+                    .await;
+                }
+            }
+        }
+    }
 }
