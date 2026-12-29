@@ -428,6 +428,19 @@ RUSTC_BOOTSTRAP=1 RUSTDOCFLAGS="--cfg docsrs" cargo doc --no-deps \
 cargo publish --dry-run --features efm32pg1b200f256gm48
 ```
 
+The version change is the last commit before the release. Publish that commit, then push its tag:
+
+```sh
+cargo publish --features efm32pg1b200f256gm48
+git tag -a v<version> -m "efm32-s1-hal <version>" -m "See CHANGELOG.md for the changes."
+git push origin v<version>
+```
+
+The tag starts `.github/workflows/release.yml`, which makes the release on GitHub, with the section of the version in
+`CHANGELOG.md` as its text. It fails if the tag isn't the version in `Cargo.toml`. To see the text before, run
+`.github/release_notes.py v<version>`. For a tag which has no release, start the workflow by hand: "Run workflow" on the
+Actions page of the repository, with the tag.
+
 ### Layout
 
 - `build.rs`: takes the part number apart, and sets a `cfg` for the family (`efm32pg1b`), the device line (`line = "2"`, the
@@ -450,6 +463,7 @@ cargo publish --dry-run --features efm32pg1b200f256gm48
   - `tests/`: chip tests, one file per driver. `tests/board/`: board tests
   - `src/chip/`, `src/board/`: what differs between the chips and between the boards. The rest of `src/`: shared checks
 - `tools/`: scripts for the computer. `live/` has its own `README.md`
+- `.github/`: the workflow which makes the releases on GitHub, and its script for the text
 - `*.svd`: register descriptions for debuggers. The datasheets, reference manuals (RM) and errata of the vendor aren't in the
   repository: `README.md` has the links to them
 
