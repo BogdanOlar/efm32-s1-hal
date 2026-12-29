@@ -268,7 +268,7 @@ impl<'d, T: Instance> SpiLowLevel<'d, T> {
     /// The driver programs it directly into the `USARTn_CLKDIV.DIV` field (the register value is `N << 5`, since the
     /// field starts at bit 3).
     ///
-    /// See [Reference Manual - 16.5.6](../../../../../doc/efm32pg1-rm.pdf#page=506).
+    /// See [Reference Manual - 16.5.6](https://www.silabs.com/documents/public/reference-manuals/EFM32PG1-ReferenceManual.pdf#page=506).
     pub fn set_divider(&mut self, divider: Divider) {
         let usart_p = self.peri.regs();
 
@@ -298,7 +298,7 @@ impl<'d, T: Instance> SpiLowLevel<'d, T> {
 
     /// Set the SPI bit order via the `USARTn_CTRL.MSBF` field.
     ///
-    /// See [Reference Manual - 16.5.1](../../../../../doc/efm32pg1-rm.pdf#page=494).
+    /// See [Reference Manual - 16.5.1](https://www.silabs.com/documents/public/reference-manuals/EFM32PG1-ReferenceManual.pdf#page=494).
     pub fn set_bit_order(&mut self, bit_order: BitOrder) {
         let usart_p = self.peri.regs();
         usart_p.ctrl().modify(|w| match bit_order {
@@ -311,7 +311,7 @@ impl<'d, T: Instance> SpiLowLevel<'d, T> {
     ///
     /// When enabled, the master sample point is delayed to the next setup edge, which can improve
     /// timing margin and allow higher speeds with some slaves. See
-    /// [Reference Manual - 16.5.1](../../../../../doc/efm32pg1-rm.pdf#page=494).
+    /// [Reference Manual - 16.5.1](https://www.silabs.com/documents/public/reference-manuals/EFM32PG1-ReferenceManual.pdf#page=494).
     pub fn set_sms_delay(&mut self, enabled: bool) {
         let usart_p = self.peri.regs();
         usart_p.ctrl().modify(|w| match enabled {
@@ -403,7 +403,7 @@ impl<'d, T: Instance> Parts<'d, T> {
 
 /// SPI bit order, selected via the `USARTn_CTRL.MSBF` field.
 ///
-/// See [Reference Manual - 16.5.1](../../../../../doc/efm32pg1-rm.pdf#page=494).
+/// See [Reference Manual - 16.5.1](https://www.silabs.com/documents/public/reference-manuals/EFM32PG1-ReferenceManual.pdf#page=494).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum BitOrder {
@@ -566,7 +566,7 @@ impl Config {
     ///
     /// When set, the master sample point is delayed to the next setup edge, which can improve
     /// timing margin and allow communication at higher speeds with some slaves. See
-    /// [Reference Manual - 16.5.1](../../../../../doc/efm32pg1-rm.pdf#page=494).
+    /// [Reference Manual - 16.5.1](https://www.silabs.com/documents/public/reference-manuals/EFM32PG1-ReferenceManual.pdf#page=494).
     pub fn with_sms_delay(mut self, enabled: bool) -> Self {
         self.sms_delay = enabled;
         self

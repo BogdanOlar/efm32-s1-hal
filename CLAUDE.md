@@ -329,7 +329,7 @@ have, such as WTIMER, LESENSE, USB, ETH or QSPI. Their singletons exist, but do 
   `deep_sleep: !cortex_m::peripheral::DCB::is_debugger_attached()` to see them.
 - Deep sleep on the EFM32PG1B and EFM32JG1B: the HAL only has the workaround of the errata EMU_E210 for up to 65 °C.
 - DC-DC converter: only for boards with its coil (4.7 µH) and its capacitor (1 or 4.7 µF), and not for revision B of the EFM32PG1B
-  and EFM32JG1B (errata DCDC_E201). `doc/an0948-power-configurations-and-dcdc.pdf` describes the circuit. The parts of the device
+  and EFM32JG1B (errata DCDC_E201). The application note AN0948 of the vendor describes the circuit. The parts of the device
   lines 1, 3 and 4 don't have a converter, and then these settings are missing from `Supply`.
 - `Supply::External` on a board which has the converter's circuit leaves the chip without a supply. This includes both kits.
 - Deep sleep with a crystal (HFXO): each wake-up takes about 0.5 ms longer, and needs more current. The HFRCO is better for
@@ -431,7 +431,8 @@ which needs it.
   - `tests/`: chip tests, one file per driver. `tests/board/`: board tests
   - `src/chip/`, `src/board/`: what differs between the chips and between the boards. The rest of `src/`: shared checks
 - `tools/`: scripts for the computer. `live/` has its own `README.md`
-- `doc/`: datasheet, reference manual (RM) and errata, and application notes (AN). `*.svd`: register descriptions for debuggers
+- `*.svd`: register descriptions for debuggers. The datasheets, reference manuals (RM) and errata of the vendor aren't in the
+  repository: `README.md` has the links to them
 
 ### Conventions
 

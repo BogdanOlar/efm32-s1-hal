@@ -329,7 +329,7 @@ const _: () = {
 /// bus access (for HF peripherals), unlike the Bit-banding operation described in section 4.2.2 Bit-banding which
 /// consumes two bus accesses per operation. All AHB masters can utilize this feature.
 ///
-/// See [Documentation](../../doc/efm32pg1-rm.pdf#page919)
+/// See the [reference manual](https://www.silabs.com/documents/public/reference-manuals/EFM32PG1-ReferenceManual.pdf#page=38) of the EFM32PG1, section 4.2.3.
 trait SingleCycleRMW {
     const BIT_CLEAR_BASE_ADDR: usize = 0x44000000;
     const BIT_SET_BASE_ADDR: usize = 0x46000000;
