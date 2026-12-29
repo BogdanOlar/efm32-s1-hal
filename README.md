@@ -7,8 +7,8 @@ It implements the traits of [embedded-hal v1.0.0](https://github.com/rust-embedd
 `embedded-hal-async`, with an Embassy time driver. It can also choose the sleep mode of the chip, as deep as the active drivers
 allow, and use its DC-DC converter: a waiting program then needs 3 to 8 µA on the kits.
 
-This crate is under development, and not published on crates.io yet. [CLAUDE.md](CLAUDE.md) shows how to use it, with
-examples.
+This crate is under development: its API still changes from one version to the next, see the [changelog](CHANGELOG.md).
+[CLAUDE.md](CLAUDE.md) shows how to use it, with examples, and [docs.rs](https://docs.rs/efm32-s1-hal) has the API.
 
 ## Supported chips
 

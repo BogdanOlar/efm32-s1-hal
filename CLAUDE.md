@@ -5,8 +5,8 @@ implements the `embedded-hal` 1.0 traits, and optionally `embedded-hal-async` wi
 
 This file is for people and agents who use the crate or work on it. The API docs (`cargo doc`) have the details.
 
-**Status:** under development, not published on crates.io, and the API still changes. These families are implemented. The
-other ones of Series 1 aren't supported yet, and other series are out of scope.
+**Status:** under development: the API still changes from one version to the next, see `CHANGELOG.md`. These families are
+implemented. The other ones of Series 1 aren't supported yet, and other series are out of scope.
 
 | Family                       | Core       | Flash        | RAM    | Tests                         |
 |------------------------------|------------|--------------|--------|-------------------------------|
@@ -28,12 +28,11 @@ which are always up to date, as further examples.
 
 ### Setup
 
-Use a git dependency. The register access crate, [`efm32-s1-pac`](https://github.com/BogdanOlar/efm32-s1-pac), comes with
-it:
+The register access crate, [`efm32-s1-pac`](https://github.com/BogdanOlar/efm32-s1-pac), comes with the HAL:
 
 ```toml
 [dependencies]
-efm32-s1-hal = { git = "https://github.com/BogdanOlar/efm32-s1-hal", features = ["efm32pg1b200f256gm48", "memory-x", "defmt"] }
+efm32-s1-hal = { version = "0.1", features = ["efm32pg1b200f256gm48", "memory-x", "defmt"] }
 cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
 cortex-m-rt = "0.7"
 defmt = "1.2"
@@ -197,10 +196,10 @@ features do:
 
 ```toml
 [dependencies]
-efm32-s1-hal = { git = "https://github.com/BogdanOlar/efm32-s1-hal", features = ["efm32pg1b200f256gm48", "defmt"] }
+efm32-s1-hal = { version = "0.1", features = ["efm32pg1b200f256gm48", "defmt"] }
 
 [target.'cfg(target_os = "none")'.dependencies]
-efm32-s1-hal = { git = "https://github.com/BogdanOlar/efm32-s1-hal", features = ["memory-x", "efemb-timdrv-rtcc-hz-32_768"] }
+efm32-s1-hal = { version = "0.1", features = ["memory-x", "efemb-timdrv-rtcc-hz-32_768"] }
 
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]
 embassy-time = { version = "0.5", features = ["mock-driver"] }
@@ -411,6 +410,23 @@ to any cargo command:
 
 A change to the PAC has to be released before the HAL can use it. Change the version in `Cargo.toml` together with the code
 which needs it.
+
+### Releases
+
+A release is a version on crates.io, with a tag `v<version>` and a release on GitHub. A breaking change of the API needs a new
+minor version, as long as the major one is 0.
+
+- `CHANGELOG.md` says what changed for the users, with the breaking changes marked.
+- `include` in `Cargo.toml` lists what the package has. `cargo package --list` shows the result.
+- Before it, run all the checks above, the on-device tests on both kits, and these:
+
+```sh
+# The documentation, as docs.rs builds it. `RUSTC_BOOTSTRAP` lets the stable compiler do that
+RUSTC_BOOTSTRAP=1 RUSTDOCFLAGS="--cfg docsrs" cargo doc --no-deps \
+  --features efm32gg11b820f2048gl192,defmt,crc-lib-compat,efemb-timdrv-letim0-hz-32_768,profile,use_debug_pins_as_gpio
+# Builds the package like crates.io gets it, and uploads nothing
+cargo publish --dry-run --features efm32pg1b200f256gm48
+```
 
 ### Layout
 

@@ -89,7 +89,8 @@ live = [
   when its terminal is closed.
 - **Versions:** the script and the HAL of the program have to agree on the format of the events. The script checks that first, and
   says which format the program has if it can't read it. So take the script from the version of the HAL which the program is built
-  with. For a git dependency, cargo has it under `~/.cargo/git/checkouts/`.
+  with. The package on crates.io has it too: cargo keeps it under `~/.cargo/registry/src/`, and for a git dependency under
+  `~/.cargo/git/checkouts/`. `cargo metadata` tells the folder of the HAL in both cases.
 
 ## Your own program
 

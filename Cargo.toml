@@ -7,10 +7,22 @@ description = "Hardware abstraction layer (HAL) for the Silicon Labs EFM32 Gecko
 keywords = ["embedded-hal", "efm32", "hal", "silabs"]
 categories = ["embedded", "hardware-support", "no-std"]
 readme = "README.md"
-license = "MIT/Apache-2.0"
+license = "MIT OR Apache-2.0"
 repository = "https://github.com/BogdanOlar/efm32-s1-hal"
 # The ones in `examples/` are a package of their own
 autoexamples = false
+# What the package for crates.io has. The live view is part of it, since its script has to be the one of this version
+include = [
+    "/src/**",
+    "/build.rs",
+    "/tests/host.rs",
+    "/tools/live/**",
+    "/tools/sample.py",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/CLAUDE.md",
+    "/LICENSE-*",
+]
 
 [package.metadata.docs.rs]
 # The part with the most peripherals and pins. `all-features` isn't possible, since some of them exclude each other

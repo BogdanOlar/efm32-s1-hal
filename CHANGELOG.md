@@ -1,0 +1,17 @@
+# Changelog
+
+## v0.1.0 - 2026-12-29
+
+* The first release. Until now the crate could only be used as a git dependency.
+* Chips: every part of the EFM32PG1B, EFM32JG1B, EFM32PG12B, EFM32JG12B, EFM32GG11B and EFM32GG12B families, each with its
+  own feature. Only the EFM32PG1B and the EFM32GG11B were tested on hardware.
+* Drivers: GPIO and external interrupts, TIMER (also as PWM and as a delay), LETIMER, RTCC, ACMP, LDMA, USART as SPI and as
+  UART, LEUART, I2C, PRS, GPCRC, CSEN and CMU. Most of them are blocking and, with an Embassy time driver, `async`. The SPI, the
+  UARTs and the I2C can also use the DMA.
+* Sleep modes: the chip sleeps in EM1, EM2 or EM3 while a program waits, as deep as its drivers allow, and can use its DC-DC
+  converter.
+* A profiler for Embassy programs, and a live view of the current and the tasks of a program in the browser (`tools/live`).
+* The crate also builds for the computer and for a browser, so that an application can test and simulate its logic there.
+* Not yet: ADC, IDAC, PCNT, WDOG, CRYOTIMER, CRYPTO, WTIMER, LESENSE, USB, ETH, QSPI, and the sleep mode EM4.
+
+`CLAUDE.md` shows how to use the crate, with examples.
