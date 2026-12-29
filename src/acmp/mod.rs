@@ -153,7 +153,8 @@ impl<'d, T: Instance> Acmp<'d, T> {
 
     /// Set Acmp enabled/disabled
     ///
-    /// Enabling it waits until it has warmed up, which takes up to 5 µs.
+    /// Enabling it waits until it has warmed up, which takes up to 5 µs. It can't while its inputs are in conflict: this
+    /// then returns right away, see [`Acmp::is_active`].
     ///
     /// The output is low while the comparator is off. Turning it on or off with a higher voltage at the positive input
     /// isn't reported as an edge: read [`Acmp::output`] for the level afterwards.
@@ -167,15 +168,38 @@ impl<'d, T: Instance> Acmp<'d, T> {
         let edge = p.ien().read().edge();
         p.ien().modify(|w| w.set_edge(false));
         p.ctrl().modify(|w| w.set_en(enabled));
-        // Without this, it wouldn't detect any edges in EM2 and EM3 if the chip enters them during the warm-up (RM 21.3.2)
-        while p.status().read().acmpact() != enabled {}
+        // Without this, it wouldn't detect any edges in EM2 and EM3 if the chip enters them during the warm-up (RM 21.3.2).
+        // With a conflict of the analog buses the warm-up never ends, which the manual doesn't tell. The flag of the
+        // conflict is set within 2 µs, before the warm-up could end.
+        loop {
+            let status = p.status().read();
+            if status.acmpact() == enabled || (enabled && status.aportconflict()) {
+                break;
+            }
+        }
         self.clear_interrupts(Interrupts::new(Interrupt::Edge));
         p.ien().modify(|w| w.set_edge(edge));
     }
 
+    /// Whether the comparator is enabled and compares its inputs
+    ///
+    /// It doesn't while its inputs are in conflict (RM 21.3.10), although it's enabled. The output is low then, and
+    /// [`Interrupt::Conflict`] is raised. These are conflicts:
+    ///
+    /// - Both inputs select an X bus, or both a Y bus (`Aport1XCh0` and `Aport3XCh2`). The default [`InputSelection`] is
+    ///   one: select another [`InputSelect`] for at least one of them.
+    /// - Another analog peripheral uses the bus of an input, such as the other comparator. Then neither of the two
+    ///   works.
+    ///
+    /// The comparator is active again a few microseconds after the conflict is gone. It only detects edges in EM2 and
+    /// EM3 if it was active before the chip enters them.
+    pub fn is_active(&self) -> bool {
+        self.peri.regs().status().read().acmpact()
+    }
+
     /// Output of the comparator: whether the voltage at the positive input is the higher one
     ///
-    /// It's low while the comparator is off.
+    /// It's low while the comparator is off, or not [active](Acmp::is_active).
     pub fn output(&self) -> bool {
         self.peri.regs().status().read().acmpout()
     }
@@ -595,6 +619,9 @@ impl From<DivV> for u8 {
 }
 
 /// Acmp Input Selection
+///
+/// The default is the one of the hardware, with both inputs on the same channel. The comparator can't work with that,
+/// see [`Acmp::is_active`]: select at least one of the two inputs.
 #[derive(Debug, Default, Clone, Copy)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct InputSelection {

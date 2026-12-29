@@ -316,6 +316,9 @@ have, such as WTIMER, LESENSE, USB, ETH or QSPI. Their singletons exist, but do 
 - All the timers are stopped when their driver is dropped.
 - The PWM drivers also take a frequency in Hz (`new_with_frequency`, `set_frequency`), up to half the clock of the timer. It's
   rounded to a whole number of timer ticks, which makes a difference near the upper end.
+- ACMP: a comparator whose inputs are in conflict isn't active (`Acmp::is_active`), and its output stays low. The default inputs
+  are in conflict with each other, since both are on the same channel. So are two X buses or two Y buses, and a bus which
+  another analog peripheral uses, such as the other comparator: then neither of the two works.
 - CSEN: a value only means something next to an earlier one of the same pad. It rises with the capacitance, and stays at 65535 if
   that's too much for the `Gain`: several pads together (`read_bonded`, `wait`) need a lower one than a single pad.
 - CSEN: only the pins of the analog buses `APORT1` and `APORT3` can be inputs. A measurement fails with `Error::Conflict` while another

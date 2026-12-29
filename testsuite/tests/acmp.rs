@@ -163,6 +163,72 @@ mod tests {
         }
     }
 
+    /// A comparator whose inputs are in conflict isn't active, and the driver doesn't wait for it forever
+    #[test]
+    #[timeout(5)]
+    fn conflicts(mut p: Peripherals) {
+        use efm32_s1_hal::acmp::Interrupt;
+
+        // The default has both inputs on the same channel
+        let default = acmp::Config {
+            enabled: true,
+            ..Default::default()
+        };
+        let mut acmp = Acmp::new(p.Acmp0.reborrow(), Irqs, &default);
+        assert!(!acmp.is_active());
+        assert!(!acmp.output());
+        assert!(acmp.get_interrupt(Interrupt::Conflict));
+        for enabled in [false, true] {
+            acmp.set_enabled(enabled);
+            assert!(!acmp.is_active());
+        }
+
+        // It works as soon as the conflict is gone
+        acmp.set_input_neg(InputSelect::VbDiv);
+        settle();
+        assert!(acmp.is_active());
+        acmp.set_input_neg(InputSelect::Aport0XCh0);
+        settle();
+        assert!(!acmp.is_active());
+        drop(acmp);
+
+        // Two X buses are a conflict, an X and a Y bus aren't. Nothing drives the pins, so the output can be anything
+        for (negative, active) in [
+            (InputSelect::Aport3XCh2, false),
+            (InputSelect::Aport1YCh1, true),
+        ] {
+            let config = acmp::Config {
+                input_sel: InputSelection {
+                    pos_sel: InputSelect::Aport1XCh0,
+                    neg_sel: negative,
+                    ..Default::default()
+                },
+                enabled: true,
+                ..Default::default()
+            };
+            let acmp = Acmp::new(p.Acmp0.reborrow(), Irqs, &config);
+            assert_eq!(acmp.is_active(), active);
+        }
+
+        // Two comparators on the same bus take it away from each other
+        let on_bus = acmp::Config {
+            input_sel: InputSelection {
+                pos_sel: InputSelect::Aport1XCh0,
+                neg_sel: InputSelect::VbDiv,
+                ..Default::default()
+            },
+            enabled: true,
+            ..Default::default()
+        };
+        let first = Acmp::new(p.Acmp0.reborrow(), Irqs, &on_bus);
+        assert!(first.is_active());
+        let second = Acmp::new(p.Acmp1.reborrow(), Irqs, &on_bus);
+        assert!(!first.is_active() && !second.is_active());
+        drop(second);
+        settle();
+        assert!(first.is_active());
+    }
+
     /// An edge which nobody has waited for is forgotten when the flags are cleared, and by the next driver
     #[cfg(feature = "efemb")]
     #[test]
