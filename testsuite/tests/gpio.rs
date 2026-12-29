@@ -352,4 +352,41 @@ mod tests {
             }
         }
     }
+
+    /// `reclaim` turns the inputs of port F on again, which the debugger needs. Without that, this test locks the debugger out
+    /// until the next reset by the pin
+    #[cfg(feature = "use_debug_pins_as_gpio")]
+    #[test]
+    fn reclaim_debug_pins(p: Peripherals) {
+        use efm32_s1_hal::{gpio::debug, peripherals};
+
+        // The debugger which runs the tests keeps its pins
+        let Err(debug_pins) = debug::release(p.DebugPins) else {
+            defmt::panic!("released with a debugger attached");
+        };
+        assert!(debug::debug_pins_enabled());
+
+        let port = GPIO.port(5);
+        // SAFETY: `debug_pins` stands for these pins, and isn't used again
+        let pins = unsafe {
+            debug::Pins {
+                PF0: peripherals::PF0::steal(),
+                PF1: peripherals::PF1::steal(),
+                PF2: peripherals::PF2::steal(),
+                #[cfg(feature = "efm32pg1b")]
+                PF3: peripherals::PF3::steal(),
+                #[cfg(feature = "efm32gg11b")]
+                PF5: peripherals::PF5::steal(),
+            }
+        };
+        let _ = debug_pins;
+        // As short as possible: the debugger gets no answer meanwhile
+        let din_dis = critical_section::with(|_| {
+            port.ctrl().modify(|w| w.set_din_dis(true));
+            let _ = debug::reclaim(pins);
+            port.ctrl().read().din_dis()
+        });
+        assert!(!din_dis);
+        assert!(debug::debug_pins_enabled());
+    }
 }

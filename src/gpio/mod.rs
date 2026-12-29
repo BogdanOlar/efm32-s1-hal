@@ -388,7 +388,8 @@ impl<'d> Flex<'d> {
 
     /// Get whether the pin input level is high
     ///
-    /// Always `false` if the pin is not in an input mode, or if data in is disabled for the pin's port.
+    /// The input is on in every mode except the disconnected ones, also while the pin is an output. Always `false` if the
+    /// input is off, or if data in is disabled for the pin's port.
     #[inline]
     pub fn is_high(&self) -> bool {
         self.pin.din()

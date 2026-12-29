@@ -121,12 +121,14 @@ pub fn release(
 /// Give the debug pins back to the debug function
 ///
 /// This undoes [`release`]: the pins are returned to their reset configuration (disabled, `DOUT` cleared,
-/// over-voltage tolerance enabled), then their debug connections are re-enabled in `GPIO_ROUTEPEN`. A debugger can
-/// then attach again (without a reset).
+/// over-voltage tolerance enabled), then their debug connections are re-enabled in `GPIO_ROUTEPEN`. The inputs of
+/// port F are turned on again, if [`Port::set_din_dis`](crate::gpio::port::Port::set_din_dis) has disabled them.
+/// A debugger can then attach again (without a reset).
 pub fn reclaim(pins: Pins) -> Peri<'static, peripherals::DebugPins> {
     let port = crate::pac::GPIO.port(PortId::F as usize);
 
-    drop(pins);
+    // They stood for the pins, and have no destructor
+    let _ = pins;
 
     critical_section::with(|_| {
         // Reset configuration of the pins, so that they don't fight the debugger
@@ -139,6 +141,9 @@ pub fn reclaim(pins: Pins) -> Peri<'static, peripherals::DebugPins> {
             port.dout().sc_clear(1 << n);
             port.ovtdis().sc_clear(1 << n);
         }
+
+        // The debugger can't reach the chip without the inputs of its pins
+        port.ctrl().modify(|w| w.set_din_dis(false));
 
         // Reset values of the debug connections (`SWVPEN` is disabled after reset)
         crate::pac::GPIO.routepen().modify(|w| {
