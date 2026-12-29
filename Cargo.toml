@@ -57,6 +57,12 @@ embassy-executor = { version = "0.10", default-features = false, features = ["tr
 # Used for testing the HAL CRC functions
 crc = { version = "3.4", optional = true }
 
+# For the tests which run on the computer (`cargo test --target <host>`). No device target enables these
+[target.'cfg(not(target_os = "none"))'.dev-dependencies]
+critical-section = { version = "1.2", features = ["std"] }
+# The reference for the table of algorithms
+crc = { version = "3.4" }
+
 [features]
 default = []
 #! ### Part number

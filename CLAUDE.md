@@ -179,6 +179,64 @@ be bound. Features which start with `_` are private.
 - The script has to be the one of the HAL which the program is built with: the format of the trace has a version, and the
   script says so if it can't read it.
 
+### Testing an application on the computer
+
+The crate also builds for the computer. The types which only hold or calculate values work there: the settings (`Config`,
+`cmu::ClockConfig`, `uart::Config`, `spi::Divider`, `pwm::Ticks`), the errors of the drivers, `gpio::Level`. So the logic of an
+application can use them, and be tested with `cargo test --target <host>`. `tests/host.rs` shows what works.
+
+`init()` and the drivers need the chip. The logic gets them through a trait, and a test passes a fake instead:
+
+- The traits of `embedded-hal`, `embedded-hal-async` and `embedded-io` where a driver has one. `embedded-hal-mock` has fakes for them.
+- A trait of the application for the rest, at the level of what the logic needs: `trait Pads { async fn scan(&mut self) -> [u16; 2]; }`
+  for touch pads, not one for the comparator and the timers which measure them.
+- Embassy tasks can't be generic. Keep them short: a task creates its drivers and calls a generic function with the logic.
+
+The time driver of the HAL only belongs to the chip, since it sets the tick rate of `embassy-time`, as its `mock-driver` and `std`
+features do:
+
+```toml
+[dependencies]
+efm32-s1-hal = { git = "https://github.com/BogdanOlar/efm32-s1-hal", features = ["efm32pg1b200f256gm48", "defmt"] }
+
+[target.'cfg(target_os = "none")'.dependencies]
+efm32-s1-hal = { git = "https://github.com/BogdanOlar/efm32-s1-hal", features = ["memory-x", "efemb-timdrv-rtcc-hz-32_768"] }
+
+[target.'cfg(not(target_os = "none"))'.dev-dependencies]
+embassy-time = { version = "0.5", features = ["mock-driver"] }
+critical-section = { version = "1.2", features = ["std"] }
+```
+
+The async drivers are then missing on the computer, so the code which names them needs `#[cfg(target_os = "none")]`.
+
+With `defmt`, tests which reach a log or an assertion of `defmt` also need a logger, or linking fails with
+`undefined symbol: _defmt_acquire`. One which drops the logs:
+
+```rust
+#[cfg(test)]
+mod no_logs {
+    #[defmt::global_logger]
+    struct Logger;
+
+    unsafe impl defmt::Logger for Logger {
+        fn acquire() {}
+        unsafe fn flush() {}
+        unsafe fn release() {}
+        unsafe fn write(_bytes: &[u8]) {}
+    }
+
+    defmt::timestamp!("");
+
+    #[defmt::panic_handler]
+    fn panic() -> ! {
+        panic!("a `defmt` assertion failed")
+    }
+}
+```
+
+`uart::Baud::new`, `spi::Divider::from_frequency` and the other values which depend on the clocks can't be created on the
+computer, since only the chip has `Clocks`.
+
 ### Drivers
 
 | Module                        | Created with                                                                             | `embedded-hal` traits    |
@@ -301,6 +359,10 @@ cargo test-gg11                                            # same options, on th
 cargo test -p testsuite --features efm32pg1b               # only the chip tests, on any board with this chip
 cargo test -p testsuite --features efm32pg1b,efemb         # same, with the async tests
 cargo test-pg1 --features profile                          # the async tests with the profiler, and its own tests
+
+# Tests on the computer: these need no board
+cargo test --target $(rustc --print host-tuple) --features efm32pg1b200f256gm48
+cargo test --target $(rustc --print host-tuple) --features efm32gg11b820f2048gl192,efemb-timdrv-letim0-hz-32_768,crc-lib-compat
 ```
 
 `cargo test-pg1` is an alias for `cargo test -p testsuite --features slstk3401a`. These environment variables replace the
@@ -309,12 +371,17 @@ the speed of the debug probe in kHz (default: 10000). Set `PROBE_RS_PROBE` to se
 one. To run only the chip tests on an EFM32GG11B board, set at least `PROBE_RS_CHIP`, for example to `EFM32GG11B820F2048GL192`,
 and use the feature `efm32gg11b`. For another part of these families, change the part number in `testsuite/Cargo.toml`.
 
-A plain `cargo test` in the root doesn't work, since the HAL crate has no host tests. Without a board, add `--no-run` to
-check that the tests build. Run the full tests with and without `efemb`: some tests only exist without it. After a change
-to a test, also run the chip tests alone, since they use other clocks.
+A plain `cargo test` in the root doesn't work, since it builds for the chip: the tests of the HAL crate itself run on the
+computer, and need its target. Run them with a part which has the capacitive sense module and with an Embassy feature too, as
+in the second line, since some of them only exist then. In VS Code, the "Run" buttons of rust-analyzer above the tests do the
+right thing for both kinds: `.vscode/settings.json` has them call `tools/cargo_run.sh`, which selects the target.
 
-Before finishing a change, also run clippy for the feature sets which it can affect, each with a part of every family: only the
-part number, `defmt`, `log`, each time driver, `profile`, and `use_debug_pins_as_gpio`. After a change to `build.rs` or to the
+Without a board, add `--no-run` to check that the on-device tests build. Run the full tests with and without `efemb`: some
+tests only exist without it. After a change to a test, also run the chip tests alone, since they use other clocks.
+
+Before finishing a change, also run the tests on the computer, and clippy for the feature sets which it can affect, each with a
+part of every family: only the part number, `defmt`, `log`, each time driver, `profile`, and `use_debug_pins_as_gpio`. After a
+change to `build.rs` or to the
 peripherals and pins in `src/chip/`, build all of the parts:
 
 ```sh
@@ -352,6 +419,8 @@ which needs it.
 - `src/profile/`: profiler. `trace.rs`: the events for `tools/live/live.py`. If their format changes, count up its version in
   the symbol `EFM32_S1_HAL_TRACE_V<n>`, and change the script and `testsuite/tests/profile.rs` too
 - `examples/`: programs for the kits, a separate workspace member. A feature selects the kit
+- `tests/host.rs`: what an application can use of the HAL in its tests on the computer. The other tests for the computer are in
+  the modules of `src/`
 - `testsuite/`: on-device tests (`embedded-test`), a separate workspace member
   - `tests/`: chip tests, one file per driver. `tests/board/`: board tests
   - `src/chip/`, `src/board/`: what differs between the chips and between the boards. The rest of `src/`: shared checks
@@ -400,6 +469,11 @@ which needs it.
 
 ### Tests
 
+- **Tests on the computer** are for what only calculates: dividers, timings, the values of registers, the order of bytes and
+  errors. They are ordinary unit tests at the end of their module (`#[cfg(test)] mod tests`), and check the numbers which the
+  documentation names. Nothing in them may touch a register: `cmu::Clocks::for_test` stands in for the clocks, and a fake of a
+  register trait for the hardware, as the one of `PortRegisters` in `src/serial/mod.rs`. Move a calculation out of the function
+  which writes it to the registers if that's what it takes to test it. Everything else needs the chip.
 - **Chip tests** only need the chip, so they run on any board, and must pass both with the crystal of a board and with
   the internal oscillator. They name the peripherals and pins with `peri!(p, SPI0_CLK)`, so that they can run on other
   chips. **Board tests** need the hardware of a development kit, such as a crystal or a sensor. Write a chip test if you

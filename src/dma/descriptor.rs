@@ -780,3 +780,90 @@ impl From<TransferCount> for u16 {
         value.count
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The LDMA reads a descriptor as four words
+    #[test]
+    fn layout() {
+        assert_eq!(size_of::<Descriptor>(), 16);
+        assert_eq!(align_of::<Descriptor>(), 4);
+    }
+
+    #[test]
+    fn transfer_count_limits() {
+        assert_eq!(TransferCount::try_from(0), Err(Error::InvalidTransferSize));
+        assert_eq!(TransferCount::try_from(1).map(u16::from), Ok(1));
+        assert_eq!(TransferCount::try_from(2048), Ok(TransferCount::MAX));
+        assert_eq!(
+            TransferCount::try_from(2049),
+            Err(Error::InvalidTransferSize)
+        );
+    }
+
+    /// The fields as RM 7.4 has them, for the structure types of RM 7.3.7
+    #[test]
+    fn transfer_fields() {
+        let count = TransferCount::try_from(100).unwrap();
+        let descriptor = TransferDescriptor::new(
+            Addr::Absolute(0x2000_0100),
+            Addr::Absolute(0x4001_0034),
+            count,
+            UnitSize::Halfword,
+        )
+        .with_dst_inc(AddrInc::None)
+        .with_done_ifs(true)
+        .into_inner();
+        // `XFERCNT` is one less than the number of units
+        assert_eq!(
+            descriptor.raw,
+            [
+                99 << 4 | 1 << 20 | 1 << 26 | 3 << 28,
+                0x2000_0100,
+                0x4001_0034,
+                0
+            ]
+        );
+
+        let relative = TransferDescriptor::new(
+            Addr::Relative(0),
+            Addr::Relative(0),
+            TransferCount::MAX,
+            UnitSize::Byte,
+        )
+        .with_ignore_single_requests(true)
+        .into_inner();
+        assert_eq!(
+            relative.raw,
+            [2047 << 4 | 1 << 23 | 1 << 30 | 1 << 31, 0, 0, 0]
+        );
+
+        let immediate = ImmediateDescriptor::new(7, 0x400E_2060).into_inner();
+        assert_eq!(immediate.raw, [2, 7, 0x400E_2060, 0]);
+    }
+
+    /// `LINKADDR` is in words, and relative to this descriptor with `LINKMODE` (bit 0). `LINK` is bit 1
+    #[test]
+    fn links() {
+        let descriptor = TransferDescriptor::new(
+            Addr::Relative(0),
+            Addr::Relative(0),
+            TransferCount::MAX,
+            UnitSize::Byte,
+        );
+        let link = |addr, is_linked| descriptor.with_link(addr, is_linked).into_inner().raw[3];
+
+        // The next descriptor, and the one before the previous one
+        assert_eq!(link(Addr::Relative(1), true), 16 | 0b11);
+        assert_eq!(link(Addr::Relative(-2), true), -32_i32 as u32 | 0b11);
+        assert_eq!(link(Addr::Absolute(0x2000_0040), true), 0x2000_0040 | 0b10);
+        assert_eq!(link(Addr::Absolute(0), false), 0);
+
+        let sync = SyncDescriptor::new().with_link(Addr::Relative(1), true);
+        assert_eq!(sync.into_inner().raw[3], 16 | 0b11);
+        let immediate = ImmediateDescriptor::new(0, 0).with_link(Addr::Relative(1), true);
+        assert_eq!(immediate.into_inner().raw[3], 16 | 0b11);
+    }
+}

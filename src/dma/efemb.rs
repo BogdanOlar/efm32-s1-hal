@@ -30,7 +30,7 @@ impl Channel<'_> {
     ///
     /// # Examples
     ///
-    /// ```rust,no_run
+    /// ```rust,ignore
     ///     ch.memory_transfer_async(src, dst).await?;
     ///     // `ch`, `src` and `dst` can now be used again
     /// ```

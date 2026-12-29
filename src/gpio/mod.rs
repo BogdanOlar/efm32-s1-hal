@@ -16,7 +16,7 @@
 //! | [`Flex`]            | Any mode, changed at runtime (also open-source and analog)                  |
 //! | [`exti::ExtiInput`] | Input bound to an external interrupt                                        |
 //!
-//! ```rust,no_run
+//! ```rust,ignore
 //! let p = efm32_s1_hal::init(Default::default());
 //!
 //! let mut led = Output::new(p.PF4, Level::Low, Drive::Primary);
@@ -36,7 +36,7 @@
 //! two sets of these settings: the primary one, and an alternate one. Outputs choose which set they use with
 //! [`Drive`]. The port settings are configured with [`Gpio`]:
 //!
-//! ```rust,no_run
+//! ```rust,ignore
 //! let mut gpio = Gpio::new(p.Gpio);
 //! gpio.port_f.set_drive_strength(DriveStrength::Strong);
 //! gpio.port_f.set_drive_strength_alt(DriveStrength::Weak);

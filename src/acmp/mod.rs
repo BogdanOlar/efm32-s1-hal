@@ -1121,3 +1121,39 @@ pub enum InputSelect {
     /// VSS
     Vss = 0xFF,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn value_limits() {
+        assert_eq!(
+            BiasProg::try_from_u8(0).map(|bias| bias.as_inner()),
+            Some(0)
+        );
+        assert_eq!(
+            BiasProg::try_from_u8(63).map(|bias| bias.as_inner()),
+            Some(BiasProg::MAX.as_inner())
+        );
+        assert!(BiasProg::try_from_u8(64).is_none());
+
+        assert_eq!(DivV::try_from_u8(0).map(|div| div.as_inner()), Some(0));
+        assert_eq!(
+            DivV::try_from_u8(63).map(|div| div.as_inner()),
+            Some(DivV::MAX.as_inner())
+        );
+        assert!(DivV::try_from_u8(64).is_none());
+    }
+
+    #[test]
+    fn interrupt_flags() {
+        const FLAGS: Interrupts = Interrupts::new(Interrupt::Warmup).with_flag(Interrupt::Conflict);
+
+        assert!(FLAGS.is_set(Interrupt::Warmup));
+        assert!(FLAGS.is_set(Interrupt::Conflict));
+        assert!(!FLAGS.is_set(Interrupt::Edge));
+        assert_eq!(FLAGS.with_flag(Interrupt::Edge), Interrupts::ALL);
+        assert_ne!(FLAGS, Interrupts::new(Interrupt::Warmup));
+    }
+}

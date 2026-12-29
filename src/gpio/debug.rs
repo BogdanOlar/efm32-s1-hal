@@ -36,6 +36,7 @@
 //!
 //! // The `DebugPins` singleton can be used to release the pins again
 //! let pins = debug::release(debug_pins)?;
+//! # Ok::<(), efm32_s1_hal::Peri<'static, efm32_s1_hal::peripherals::DebugPins>>(())
 //! ```
 //!
 //! Pins **moved** into a driver (e.g. `Output::new(pins.PF2, ...)`) aren't given back by the driver, so the debug pins

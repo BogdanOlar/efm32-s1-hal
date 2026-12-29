@@ -515,3 +515,65 @@ pub(crate) fn extended(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn transfer() -> TransferDescriptor {
+        TransferDescriptor::new(
+            Addr::Relative(0),
+            Addr::Relative(0),
+            TransferCount::MAX,
+            UnitSize::Byte,
+        )
+    }
+
+    /// Each descriptor links to the next one, and the last one to nothing
+    #[test]
+    fn linked_list() {
+        let mut storage = [Descriptor::default(); 3];
+        let address = storage.as_ptr().addr();
+
+        let mut list = DescList::new(&mut storage);
+        assert!(list.is_empty());
+        list.push_linked(ImmediateDescriptor::new(1, 0x400E_2060))
+            .unwrap();
+        list.push_linked(SyncDescriptor::new()).unwrap();
+        list.push_linked(transfer()).unwrap();
+        assert_eq!(list.len(), 3);
+
+        // What a channel loads the list with: an absolute link to the first descriptor
+        let link = list.try_into_link_descriptor(FinMode::None).unwrap();
+        assert_eq!(
+            link.into_inner().raw,
+            [0, 0, 0, (address as u32 & !0b11) | 0b10]
+        );
+
+        const TO_NEXT: u32 = 16 | 0b11;
+        assert_eq!(
+            storage.map(|descriptor| descriptor.raw[3]),
+            [TO_NEXT, TO_NEXT, 0]
+        );
+        assert_eq!(storage[2].raw, transfer().into_inner().raw);
+    }
+
+    #[test]
+    fn without_links() {
+        let mut storage = [Descriptor::default(); 2];
+        let mut list = DescList::new(&mut storage);
+        list.push(transfer()).unwrap();
+        list.push(transfer()).unwrap();
+        assert_eq!(list.push(transfer()), Err(Error::DescriptorListOverflow));
+        assert_eq!(storage.map(|descriptor| descriptor.raw[3]), [0, 0]);
+    }
+
+    #[test]
+    fn empty_list() {
+        let list = DescList::new(&mut []);
+        assert_eq!(
+            list.try_into_link_descriptor(FinMode::None).map(|_| ()),
+            Err(Error::InvalidDescriptorList)
+        );
+    }
+}

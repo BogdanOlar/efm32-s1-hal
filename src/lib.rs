@@ -14,7 +14,8 @@
 //! ## Feature flags
 #![doc = document_features::document_features!()]
 //!
-#![no_std]
+// The tests run on the computer, see `CLAUDE.md`
+#![cfg_attr(not(test), no_std)]
 #![warn(missing_docs)]
 #![warn(clippy::missing_safety_doc)]
 #![cfg_attr(docsrs, feature(doc_cfg))]

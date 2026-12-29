@@ -1,6 +1,7 @@
 //! Logging and assertion macros dispatching to `defmt`, `log` or `core`, depending on the enabled feature.
 //!
-//! Copied from `embassy-hal-internal` (`src/fmt.rs`), the same module used by the other embassy HALs.
+//! Copied from `embassy-hal-internal` (`src/fmt.rs`), the same module used by the other embassy HALs. Changed: in the tests,
+//! which run on the computer, the assertions are always the ones of `core`, and the logs are dropped.
 #![macro_use]
 #![allow(unused)]
 
@@ -13,9 +14,9 @@ compile_error!("You may not enable both `defmt` and `log` features.");
 macro_rules! assert {
     ($($x:tt)*) => {
         {
-            #[cfg(not(feature = "defmt"))]
+            #[cfg(any(not(feature = "defmt"), test))]
             ::core::assert!($($x)*);
-            #[cfg(feature = "defmt")]
+            #[cfg(all(feature = "defmt", not(test)))]
             ::defmt::assert!($($x)*);
         }
     };
@@ -25,9 +26,9 @@ macro_rules! assert {
 macro_rules! assert_eq {
     ($($x:tt)*) => {
         {
-            #[cfg(not(feature = "defmt"))]
+            #[cfg(any(not(feature = "defmt"), test))]
             ::core::assert_eq!($($x)*);
-            #[cfg(feature = "defmt")]
+            #[cfg(all(feature = "defmt", not(test)))]
             ::defmt::assert_eq!($($x)*);
         }
     };
@@ -37,9 +38,9 @@ macro_rules! assert_eq {
 macro_rules! assert_ne {
     ($($x:tt)*) => {
         {
-            #[cfg(not(feature = "defmt"))]
+            #[cfg(any(not(feature = "defmt"), test))]
             ::core::assert_ne!($($x)*);
-            #[cfg(feature = "defmt")]
+            #[cfg(all(feature = "defmt", not(test)))]
             ::defmt::assert_ne!($($x)*);
         }
     };
@@ -49,9 +50,9 @@ macro_rules! assert_ne {
 macro_rules! debug_assert {
     ($($x:tt)*) => {
         {
-            #[cfg(not(feature = "defmt"))]
+            #[cfg(any(not(feature = "defmt"), test))]
             ::core::debug_assert!($($x)*);
-            #[cfg(feature = "defmt")]
+            #[cfg(all(feature = "defmt", not(test)))]
             ::defmt::debug_assert!($($x)*);
         }
     };
@@ -61,9 +62,9 @@ macro_rules! debug_assert {
 macro_rules! debug_assert_eq {
     ($($x:tt)*) => {
         {
-            #[cfg(not(feature = "defmt"))]
+            #[cfg(any(not(feature = "defmt"), test))]
             ::core::debug_assert_eq!($($x)*);
-            #[cfg(feature = "defmt")]
+            #[cfg(all(feature = "defmt", not(test)))]
             ::defmt::debug_assert_eq!($($x)*);
         }
     };
@@ -73,9 +74,9 @@ macro_rules! debug_assert_eq {
 macro_rules! debug_assert_ne {
     ($($x:tt)*) => {
         {
-            #[cfg(not(feature = "defmt"))]
+            #[cfg(any(not(feature = "defmt"), test))]
             ::core::debug_assert_ne!($($x)*);
-            #[cfg(feature = "defmt")]
+            #[cfg(all(feature = "defmt", not(test)))]
             ::defmt::debug_assert_ne!($($x)*);
         }
     };
@@ -85,9 +86,9 @@ macro_rules! debug_assert_ne {
 macro_rules! todo {
     ($($x:tt)*) => {
         {
-            #[cfg(not(feature = "defmt"))]
+            #[cfg(any(not(feature = "defmt"), test))]
             ::core::todo!($($x)*);
-            #[cfg(feature = "defmt")]
+            #[cfg(all(feature = "defmt", not(test)))]
             ::defmt::todo!($($x)*);
         }
     };
@@ -97,9 +98,9 @@ macro_rules! todo {
 macro_rules! unreachable {
     ($($x:tt)*) => {
         {
-            #[cfg(not(feature = "defmt"))]
+            #[cfg(any(not(feature = "defmt"), test))]
             ::core::unreachable!($($x)*);
-            #[cfg(feature = "defmt")]
+            #[cfg(all(feature = "defmt", not(test)))]
             ::defmt::unreachable!($($x)*);
         }
     };
@@ -109,9 +110,9 @@ macro_rules! unreachable {
 macro_rules! panic {
     ($($x:tt)*) => {
         {
-            #[cfg(not(feature = "defmt"))]
+            #[cfg(any(not(feature = "defmt"), test))]
             ::core::panic!($($x)*);
-            #[cfg(feature = "defmt")]
+            #[cfg(all(feature = "defmt", not(test)))]
             ::defmt::panic!($($x)*);
         }
     };
@@ -283,3 +284,26 @@ impl<T: core::fmt::Debug + defmt::Format> Format for T {}
 pub(crate) trait Format: core::fmt::Debug {}
 #[cfg(not(feature = "defmt"))]
 impl<T: core::fmt::Debug> Format for T {}
+
+/// A program which logs with `defmt` needs these, so a test which reaches a log wouldn't link without them. The tests run on
+/// the computer, where nothing reads the logs
+#[cfg(all(test, feature = "defmt"))]
+mod test_logger {
+    #[defmt::global_logger]
+    struct Logger;
+
+    // SAFETY: nothing is written, so there is nothing to protect
+    unsafe impl defmt::Logger for Logger {
+        fn acquire() {}
+        unsafe fn flush() {}
+        unsafe fn release() {}
+        unsafe fn write(_bytes: &[u8]) {}
+    }
+
+    defmt::timestamp!("");
+
+    #[defmt::panic_handler]
+    fn panic() -> ! {
+        core::panic!("`defmt` panic")
+    }
+}

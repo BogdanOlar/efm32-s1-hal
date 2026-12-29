@@ -313,3 +313,67 @@ impl LowLevel<'_> {
         result
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cmu::Clocks;
+
+    fn period(clock: u32, period: Duration) -> Period {
+        let clocks = Clocks::for_test(19_000_000, Some(clock));
+        Period::new(clocks.lfb_clk().unwrap(), period)
+    }
+
+    /// Number of clock cycles which the registers stand for
+    fn cycles(period: Period) -> u64 {
+        (u64::from(period.top) + 1) * (Period::DIVIDER_MIN << (period.divider + period.prescaler))
+    }
+
+    /// The limits which the documentation names for 32768 Hz
+    #[test]
+    fn period_limits() {
+        let shortest = period(32_768, Duration::ZERO);
+        assert_eq!(cycles(shortest), 16);
+        assert_eq!(shortest.period(), Duration::from_micros(488));
+
+        let longest = period(32_768, Duration::MAX);
+        assert_eq!(
+            (longest.divider, longest.prescaler, longest.top),
+            (3, 7, 255)
+        );
+        assert_eq!(longest.period(), Duration::from_secs(128));
+        assert_eq!(period(32_768, Duration::from_secs(128)), longest);
+        assert_eq!(period(32_768, Duration::from_secs(1000)), longest);
+    }
+
+    #[test]
+    fn period_rounding() {
+        // 3276.8 clock cycles: the closest number is 205 * 16
+        let tenth = period(32_768, Duration::from_millis(100));
+        assert_eq!((tenth.divider, tenth.prescaler, tenth.top), (0, 0, 204));
+        assert_eq!(tenth.period(), Duration::from_micros(100_098));
+
+        // With the ULFRCO: 63 * 16 clock cycles
+        let second = period(1_000, Duration::from_secs(1));
+        assert_eq!(cycles(second), 1008);
+        assert_eq!(second.period(), Duration::from_millis(1008));
+
+        let mut micros = 500;
+        while micros < 128_000_000 {
+            let period = period(32_768, Duration::from_micros(micros));
+            assert!(period.divider <= 3 && period.prescaler <= 7);
+            // The prescaler only starts when the divider is at its end, and both are as small as possible
+            let shift = period.divider + period.prescaler;
+            assert!(period.prescaler == 0 || period.divider == 3);
+            assert!(shift == 0 || period.top >= 127, "{micros}");
+
+            let real = (cycles(period) * 1_000_000 + 16_384) / 32_768;
+            assert_eq!(period.period(), Duration::from_micros(real));
+            // Half a step of the timer, and the clock cycle which is cut off before that
+            let step = (Period::DIVIDER_MIN << shift) * 1_000_000 / 32_768;
+            assert!(real.abs_diff(micros) <= step / 2 + 32, "{micros}: {real}");
+
+            micros += micros / 13 + 1;
+        }
+    }
+}

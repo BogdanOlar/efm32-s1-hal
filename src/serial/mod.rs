@@ -229,6 +229,7 @@ fn send<T: Port>(peri: &Peri<'_, T>, bytes: &[u8]) -> usize {
 }
 
 /// What the receiver has got next
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Next {
     Byte(u8),
     Error(Error),
@@ -465,3 +466,238 @@ macro_rules! impl_both_halves {
     };
 }
 pub(crate) use impl_both_halves;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{cell::RefCell, collections::VecDeque};
+
+    /// What a receiver holds: `CAPACITY` frames in its buffer, and one more in its shift register
+    #[derive(Default)]
+    struct Receiver {
+        frames: VecDeque<(u8, bool)>,
+        has_overrun: bool,
+    }
+
+    /// The registers of a receiver with a buffer for `CAPACITY` bytes, as far as [`Reception`] needs them
+    #[derive(Clone, Copy)]
+    struct Fake<'a, const CAPACITY: usize>(&'a RefCell<Receiver>);
+
+    impl<const CAPACITY: usize> Fake<'_, CAPACITY> {
+        /// A frame arrives. If there is no space, it replaces the one in the shift register (RM 16.3.2.8 and 17.3.5.1)
+        fn receive(self, byte: u8, has_framing_error: bool) {
+            let mut receiver = self.0.borrow_mut();
+            if receiver.frames.len() > CAPACITY {
+                receiver.frames.pop_back();
+                receiver.has_overrun = true;
+            }
+            receiver.frames.push_back((byte, has_framing_error));
+        }
+
+        fn receive_all(self, bytes: impl IntoIterator<Item = u8>) {
+            bytes.into_iter().for_each(|byte| self.receive(byte, false));
+        }
+    }
+
+    impl<const CAPACITY: usize> PortRegisters for Fake<'_, CAPACITY> {
+        const CAPACITY: usize = CAPACITY;
+        const TX_READY: u32 = 1 << 0;
+        const TX_COMPLETE: u32 = 1 << 1;
+        const RX_READY: u32 = 1 << 2;
+        const RX_FULL: u32 = 1 << 3;
+        const RX_OVERRUN: u32 = 1 << 4;
+        const RX_ERRORS: u32 = 1 << 5;
+
+        fn flags(self) -> u32 {
+            match self.0.borrow().has_overrun {
+                true => Self::RX_OVERRUN,
+                false => 0,
+            }
+        }
+
+        fn clear_flags(self, flags: u32) {
+            if flags & Self::RX_OVERRUN != 0 {
+                self.0.borrow_mut().has_overrun = false;
+            }
+        }
+
+        fn is_rx_ready(self) -> bool {
+            !self.0.borrow().frames.is_empty()
+        }
+
+        fn read(self) -> Frame {
+            let (byte, has_framing_error) = self.0.borrow_mut().frames.pop_front().unwrap();
+            Frame {
+                byte,
+                has_parity_error: false,
+                has_framing_error,
+            }
+        }
+
+        fn has_error(self) -> bool {
+            self.0.borrow().frames.front().is_some_and(|frame| frame.1)
+        }
+
+        fn enabled(self) -> u32 {
+            unimplemented!()
+        }
+
+        fn enable(self, _events: u32) {
+            unimplemented!()
+        }
+
+        fn disable(self, _events: u32) {
+            unimplemented!()
+        }
+
+        fn is_tx_ready(self) -> bool {
+            unimplemented!()
+        }
+
+        fn is_tx_complete(self) -> bool {
+            unimplemented!()
+        }
+
+        fn write(self, _byte: u8) {
+            unimplemented!()
+        }
+
+        fn is_rx_full(self) -> bool {
+            unimplemented!()
+        }
+
+        fn clear_rx(self) {
+            unimplemented!()
+        }
+
+        fn tx_address(self) -> usize {
+            unimplemented!()
+        }
+
+        fn rx_address(self) -> usize {
+            unimplemented!()
+        }
+    }
+
+    /// Everything which the receiver has got, in the order in which a driver returns it
+    fn take_all<R: PortRegisters>(reception: &mut Reception, regs: R) -> Vec<Next> {
+        core::iter::from_fn(|| Some(reception.next(regs, true)))
+            .take_while(|next| *next != Next::Nothing)
+            .collect()
+    }
+
+    /// The error of a lost byte comes at the place of that byte, although the flag is raised while earlier bytes are
+    /// still in the buffer
+    #[test]
+    fn overrun_of_a_usart() {
+        let receiver = RefCell::default();
+        let regs = Fake::<2>(&receiver);
+        let mut reception = Reception::new();
+
+        // 4 replaces 3
+        regs.receive_all(1..=4);
+        assert!(reception.is_ready(regs));
+        assert_eq!(
+            take_all(&mut reception, regs),
+            [
+                Next::Byte(1),
+                Next::Byte(2),
+                Next::Error(Error::Overrun),
+                Next::Byte(4)
+            ]
+        );
+        assert!(!reception.is_ready(regs));
+        assert_eq!(reception, Reception::new());
+    }
+
+    /// Another byte gets lost before the driver has reached the place of the first one
+    #[test]
+    fn two_overruns_of_a_usart() {
+        let receiver = RefCell::default();
+        let regs = Fake::<2>(&receiver);
+        let mut reception = Reception::new();
+
+        regs.receive_all(1..=4);
+        assert_eq!(reception.next(regs, true), Next::Byte(1));
+        // 6 replaces 5
+        regs.receive_all(5..=6);
+        assert_eq!(
+            take_all(&mut reception, regs),
+            [
+                Next::Byte(2),
+                Next::Error(Error::Overrun),
+                Next::Byte(4),
+                Next::Error(Error::Overrun),
+                Next::Byte(6)
+            ]
+        );
+    }
+
+    /// The buffer of the LEUART has one byte, so the lost one always came after the one which was just taken
+    #[test]
+    fn overrun_of_a_leuart() {
+        let receiver = RefCell::default();
+        let regs = Fake::<1>(&receiver);
+        let mut reception = Reception::new();
+
+        // 3 replaces 2
+        regs.receive_all(1..=3);
+        assert_eq!(reception.next(regs, true), Next::Byte(1));
+        // The error is ready, although the receiver may have nothing
+        assert!(reception.is_ready(regs));
+        assert_eq!(
+            take_all(&mut reception, regs),
+            [Next::Error(Error::Overrun), Next::Byte(3)]
+        );
+    }
+
+    /// Without space for an error, the bytes before it can still be taken
+    #[test]
+    fn errors_wait_for_space() {
+        let receiver = RefCell::default();
+        let regs = Fake::<2>(&receiver);
+        let mut reception = Reception::new();
+
+        regs.receive(1, false);
+        regs.receive(2, true);
+        assert_eq!(reception.next(regs, false), Next::Byte(1));
+        assert_eq!(reception.next(regs, false), Next::Blocked);
+        assert_eq!(reception.next(regs, true), Next::Error(Error::Framing));
+
+        // A lost byte is such an error too
+        regs.receive_all(3..=6);
+        assert_eq!(reception.next(regs, false), Next::Byte(3));
+        assert_eq!(reception.next(regs, false), Next::Byte(4));
+        assert_eq!(reception.next(regs, false), Next::Blocked);
+        assert_eq!(reception.next(regs, true), Next::Error(Error::Overrun));
+        assert_eq!(reception.next(regs, false), Next::Byte(6));
+        assert_eq!(reception.next(regs, false), Next::Nothing);
+    }
+
+    /// A break is a frame of zeros without a stop bit
+    #[test]
+    fn framing_errors() {
+        let receiver = RefCell::default();
+        let regs = Fake::<2>(&receiver);
+        let mut reception = Reception::new();
+
+        regs.receive(0, true);
+        regs.receive(0x55, true);
+        regs.receive(0, false);
+        assert_eq!(
+            take_all(&mut reception, regs),
+            [
+                Next::Error(Error::Break),
+                Next::Error(Error::Framing),
+                Next::Byte(0)
+            ]
+        );
+    }
+
+    #[test]
+    fn rounded_division() {
+        assert_eq!(div_round(10, 4), 3);
+        assert_eq!(div_round(9, 4), 2);
+        assert_eq!(div_round(0, 3), 0);
+    }
+}

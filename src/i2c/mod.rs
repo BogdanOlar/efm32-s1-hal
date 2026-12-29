@@ -991,3 +991,79 @@ pub trait SdaPin<T: Instance>: Pin {
     /// `I2Cn_ROUTELOC0` value which selects this pin
     fn loc(&self) -> u8;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The frequencies with the clocks of the kits, and with the one after a reset
+    #[test]
+    fn timing_of_the_kits() {
+        for (speed, clock, frequency) in [
+            (Speed::Standard, 19_000_000, 98_958),
+            (Speed::Fast, 19_000_000, 358_490),
+            (Speed::Standard, 40_000_000, 100_000),
+            (Speed::Fast, 40_000_000, 373_831),
+            (Speed::FastPlus, 40_000_000, 909_090),
+            (Speed::Standard, 50_000_000, 99_206),
+            (Speed::Fast, 50_000_000, 400_000),
+            (Speed::FastPlus, 50_000_000, 943_396),
+        ] {
+            assert_eq!(Timing::new(speed, clock).frequency(clock), frequency);
+        }
+    }
+
+    /// A clock which is too slow for a mode gets the next slower one
+    #[test]
+    fn timing_falls_back() {
+        for clock in [19_000_000, 20_000_000] {
+            let fast = Timing::new(Speed::Fast, clock);
+            let fast_plus = Timing::new(Speed::FastPlus, clock);
+            assert_eq!(fast_plus.prescaler, fast.prescaler);
+            assert_eq!(fast_plus.period, fast.period);
+        }
+        for clock in [2_000_000, 9_000_000] {
+            let standard = Timing::new(Speed::Standard, clock);
+            for speed in [Speed::Fast, Speed::FastPlus] {
+                let timing = Timing::new(speed, clock);
+                assert_eq!(timing.prescaler, standard.prescaler);
+                assert_eq!(timing.period, standard.period);
+            }
+        }
+    }
+
+    /// The bus is never faster than the mode allows, and not much slower
+    #[test]
+    fn timing_limits() {
+        for (speed, max, slowest_clock) in [
+            (Speed::Standard, 100_000, 2_000_000),
+            (Speed::Fast, 400_000, 9_000_001),
+            (Speed::FastPlus, 1_000_000, 20_000_001),
+        ] {
+            let mut clock = slowest_clock;
+            while clock <= 72_000_000 {
+                let timing = Timing::new(speed, clock);
+                assert!((1..=512).contains(&timing.prescaler));
+                let frequency = timing.frequency(clock);
+                assert!(frequency <= max, "{clock} Hz: {frequency}");
+                // One step of the prescaler is the largest at the lowest clock
+                assert!(frequency >= max * 6 / 10, "{clock} Hz: {frequency}");
+                clock += clock / 97 + 1;
+            }
+        }
+
+        // A clock which is slower than any mode asks for still gets a timing
+        let timing = Timing::new(Speed::Standard, 100_000);
+        assert_eq!(timing.prescaler, 1);
+        assert_eq!(timing.frequency(100_000), 6250);
+    }
+
+    #[test]
+    fn timeouts() {
+        assert_eq!(subtract_timeouts(2000, false, false), 2000);
+        assert_eq!(subtract_timeouts(2000, true, false), 976);
+        assert_eq!(subtract_timeouts(2000, false, true), 1840);
+        assert_eq!(subtract_timeouts(2000, true, true), 816);
+        assert_eq!(subtract_timeouts(1000, true, true), 0);
+    }
+}

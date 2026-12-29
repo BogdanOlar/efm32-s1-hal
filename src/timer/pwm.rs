@@ -101,22 +101,7 @@ impl<'d, T: Instance> Counter<'d, T> {
     /// The outputs keep their duty cycles, but [`SetDutyCycle::max_duty_cycle`] changes. One period can have another
     /// length than the old and the new one.
     pub fn set_frequency(&mut self, frequency: u32) -> Result<(), FrequencyError> {
-        // The shortest period is 2 ticks. Don't round shorter ones up to it
-        if frequency > self.clock / 2 {
-            return Err(FrequencyError);
-        }
-
-        // The smallest prescaler has the best resolution
-        let (prescaler, period) = Prescaler::ALL
-            .into_iter()
-            .find_map(|prescaler| {
-                let ticks = div_round(
-                    self.clock,
-                    u64::from(frequency) * u64::from(prescaler.divider()),
-                )?;
-                Some((prescaler, Ticks::new(ticks as u32).ok()?))
-            })
-            .ok_or(FrequencyError)?;
+        let (prescaler, period) = frequency_to_period(self.clock, frequency)?;
         self.set_period(prescaler, period);
         Ok(())
     }
@@ -150,6 +135,23 @@ impl<'d, T: Instance> Counter<'d, T> {
             p.ctrl().modify(|w| w.set_presc(prescaler.to_pac()));
         });
     }
+}
+
+/// Prescaler and period of the timer for a frequency in Hz, with the `clock` of the timer before its prescaler
+fn frequency_to_period(clock: u32, frequency: u32) -> Result<(Prescaler, Ticks), FrequencyError> {
+    // The shortest period is 2 ticks. Don't round shorter ones up to it
+    if frequency > clock / 2 {
+        return Err(FrequencyError);
+    }
+
+    // The smallest prescaler has the best resolution
+    Prescaler::ALL
+        .into_iter()
+        .find_map(|prescaler| {
+            let ticks = div_round(clock, u64::from(frequency) * u64::from(prescaler.divider()))?;
+            Some((prescaler, Ticks::new(ticks as u32).ok()?))
+        })
+        .ok_or(FrequencyError)
 }
 
 /// PWM period, in ticks of the timer: from 2 to 65535
@@ -298,5 +300,80 @@ impl<'d, T: Instance> Drop for Output<'d, T> {
                 HfUser::Timer(T::INDEX).stop();
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ticks_limits() {
+        assert_eq!(Ticks::new(2), Ok(Ticks::MIN));
+        assert_eq!(Ticks::new(65_535), Ok(Ticks::MAX));
+        for ticks in [0, 1, 65_536, u32::MAX] {
+            assert_eq!(Ticks::new(ticks), Err(FrequencyError));
+        }
+
+        // Checked at compile time, as the documentation says
+        const PERIOD: Ticks = match Ticks::new(256) {
+            Ok(ticks) => ticks,
+            Err(_) => panic!(),
+        };
+        assert_eq!(PERIOD.get(), 256);
+    }
+
+    /// The limits which the documentation of `Counter::set_frequency` names
+    #[test]
+    fn frequency_limits() {
+        for clock in [19_000_000, 40_000_000, 50_000_000] {
+            assert_eq!(
+                frequency_to_period(clock, clock / 2),
+                Ok((Prescaler::Div1, Ticks::MIN))
+            );
+            assert_eq!(
+                frequency_to_period(clock, clock / 2 + 1),
+                Err(FrequencyError)
+            );
+            assert_eq!(frequency_to_period(clock, 0), Err(FrequencyError));
+            // 1 Hz is the lowest frequency which can be asked for, and a prescaler reaches it
+            let (prescaler, ticks) = frequency_to_period(clock, 1).unwrap();
+            assert_eq!(
+                div_round(clock, prescaler.divider().into()),
+                Some(ticks.get().into())
+            );
+        }
+
+        // The lowest frequency is the clock / (1024 * 65535), which is 1 Hz with 67 MHz
+        assert!(frequency_to_period(67_107_840, 1).is_ok());
+        assert_eq!(frequency_to_period(67_200_000, 1), Err(FrequencyError));
+    }
+
+    #[test]
+    fn frequency_accuracy() {
+        for clock in [19_000_000, 40_000_000, 50_000_000] {
+            let mut frequency = 1;
+            while frequency <= clock / 2 {
+                let (prescaler, ticks) = frequency_to_period(clock, frequency).unwrap();
+                let period = u64::from(prescaler.divider()) * u64::from(ticks.get());
+                // The smallest prescaler with which the period fits
+                if prescaler != Prescaler::Div1 {
+                    assert!(period > 65_535 * u64::from(prescaler.divider()) / 2);
+                }
+
+                // In 1/1000 of a percent
+                let actual = u64::from(clock) * 1000 / period;
+                let error =
+                    actual.abs_diff(u64::from(frequency) * 1000) * 100 / u64::from(frequency);
+                let limit = if frequency <= clock / 50 {
+                    1_000
+                } else {
+                    25_000
+                };
+                assert!(error <= limit, "{frequency} Hz at {clock} Hz: {error}");
+
+                frequency += frequency / 19 + 1;
+            }
+        }
     }
 }

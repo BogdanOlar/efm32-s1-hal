@@ -219,7 +219,7 @@ impl Baud {
     /// Takes the LEUART's clock, from [`Clocks::lfb_clk`](crate::cmu::Clocks::lfb_clk). Fails if its frequency doesn't allow the
     /// rate: the highest one is a third of it, and the lowest one about 1/513. With 32768 Hz, this is from 64 to 10922.
     ///
-    /// The rate gets rounded to what the clock divider can do, see [`Baud::rate`]. The difference is at most 0.5 %, and 0.2 % for
+    /// The rate gets rounded to what the clock divider can do, see [`Baud::rate`]. The difference is at most 0.52 %, and 0.2 % for
     /// 9600 baud with 32768 Hz.
     ///
     /// The source of the clock should be the LFXO. A receiver at 9600 baud only tolerates about 2 % in total, since a bit has so few
@@ -815,3 +815,57 @@ impl<'d, T: Instance> LeUartRxBlocking<'d, T> {
 }
 
 impl_blocking!(Instance: LeUartBlocking, LeUartTxBlocking, LeUartRxBlocking);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cmu::Clocks;
+
+    fn baud(clock: u32, rate: u32) -> Result<Baud, BaudError> {
+        let clocks = Clocks::for_test(19_000_000, Some(clock));
+        Baud::new(clocks.lfb_clk().unwrap(), rate)
+    }
+
+    /// The numbers which the documentation names for 32768 Hz
+    #[test]
+    fn baud_with_the_crystal() {
+        // 32768 Hz / (109 / 32)
+        let at_9600 = baud(32_768, 9600).unwrap();
+        assert_eq!(at_9600.divider, 109);
+        assert_eq!(at_9600.rate(), 9620);
+
+        assert_eq!(baud(32_768, 0), Err(BaudError));
+        assert_eq!(baud(32_768, 63), Err(BaudError));
+        assert_eq!(baud(32_768, 64).unwrap().rate(), 64);
+        // A third of the clock, which is 10922.67 baud
+        let fastest = baud(32_768, 10_922).unwrap();
+        assert_eq!(fastest.divider, Baud::DIVIDER_MIN);
+        assert_eq!(fastest.rate(), 10_923);
+        // A rate which is rounded to that one is accepted too
+        assert_eq!(baud(32_768, 10_970), Ok(fastest));
+        assert_eq!(baud(32_768, 11_000), Err(BaudError));
+    }
+
+    #[test]
+    fn baud_accuracy() {
+        let mut worst = 0;
+        for rate in 64..=10_922 {
+            let baud = baud(32_768, rate).unwrap();
+            assert!((Baud::DIVIDER_MIN..=Baud::DIVIDER_MAX).contains(&baud.divider));
+            // In 1/1000 of a percent
+            let error = u64::from(baud.rate().abs_diff(rate)) * 100_000 / u64::from(rate);
+            worst = worst.max(error);
+        }
+        // Half a step of the divider at its smallest value, 1/96
+        assert!(worst <= 520, "{worst}");
+    }
+
+    /// With the high frequency clock, as the tests on a board without a crystal use it
+    #[test]
+    fn baud_with_a_fast_clock() {
+        // 19 MHz / 2
+        assert_eq!(baud(9_500_000, 9600), Err(BaudError));
+        // 9.5 MHz / (2639 / 32)
+        assert_eq!(baud(9_500_000, 115_200).unwrap().rate(), 115_195);
+    }
+}

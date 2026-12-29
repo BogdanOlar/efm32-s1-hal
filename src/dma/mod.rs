@@ -148,7 +148,7 @@ impl<'d> Channel<'d> {
 
     /// Lend the channel: the returned one borrows this one, which can be used again afterwards
     ///
-    /// ```rust,no_run
+    /// ```rust,ignore
     ///     let mut spi = Spi::new(parts, &config, dma.ch0.reborrow(), dma.ch1.reborrow());
     ///     // ..
     ///     drop(spi);
@@ -430,7 +430,7 @@ impl Channel<'_> {
     ///
     /// Scoped:
     ///
-    /// ```rust,no_run
+    /// ```rust,ignore
     ///     let transfer_result = {
     ///         let mut transfer = ch.memory_transfer(src, dst)?;
     ///         loop {
@@ -443,7 +443,7 @@ impl Channel<'_> {
     /// ```
     /// Or with manual drop:
     ///
-    /// ```rust,no_run
+    /// ```rust,ignore
     ///     let mut transfer = ch.memory_transfer(src, dst)?;
     ///     let transfer_result = loop {
     ///         if let Some(res) = transfer.try_resolve() {

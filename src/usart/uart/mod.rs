@@ -779,3 +779,65 @@ impl<'d, T: Instance> UartRxBlocking<'d, T> {
 }
 
 impl_blocking!(Instance: UartBlocking, UartTxBlocking, UartRxBlocking);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Difference between the rate and the one which was asked for, in 1/1000 of a percent
+    fn error(baud: Baud, rate: u32) -> u64 {
+        u64::from(baud.rate().abs_diff(rate)) * 100_000 / u64::from(rate)
+    }
+
+    #[test]
+    fn baud_at_19_mhz() {
+        let clocks = Clocks::for_test(19_000_000, None);
+
+        let baud = Baud::new(&clocks, 115_200).unwrap();
+        assert_eq!(baud.oversampling, 16);
+        // 19 MHz / (16 * 330 / 32)
+        assert_eq!(baud.divider, 330);
+        assert_eq!(baud.rate(), 115_152);
+
+        // The limits which the documentation names
+        assert_eq!(Baud::new(&clocks, 0), Err(BaudError));
+        assert_eq!(Baud::new(&clocks, 36), Err(BaudError));
+        assert_eq!(Baud::new(&clocks, 37).unwrap().rate(), 37);
+        assert_eq!(Baud::new(&clocks, 4_750_000).unwrap().rate(), 4_750_000);
+        assert_eq!(Baud::new(&clocks, 4_750_001), Err(BaudError));
+    }
+
+    /// The fewer samples a bit has, the higher the rate can be
+    #[test]
+    fn baud_oversampling() {
+        let clocks = Clocks::for_test(40_000_000, None);
+        for (rate, oversampling) in [
+            (2_500_000, 16),
+            (2_500_001, 8),
+            (5_000_000, 8),
+            (5_000_001, 6),
+            (6_666_666, 6),
+            (6_666_667, 4),
+            (10_000_000, 4),
+        ] {
+            assert_eq!(Baud::new(&clocks, rate).unwrap().oversampling, oversampling);
+        }
+    }
+
+    #[test]
+    fn baud_accuracy() {
+        for clock in [1_000_000, 19_000_000, 40_000_000, 50_000_000, 72_000_000] {
+            let clocks = Clocks::for_test(clock, None);
+            let mut rate = 300;
+            while rate <= clock / 4 {
+                let baud = Baud::new(&clocks, rate).unwrap();
+                assert!((Baud::DIVIDER_MIN..=Baud::DIVIDER_MAX).contains(&baud.divider));
+                assert!(error(baud, rate) < 1_600, "{rate} baud at {clock} Hz");
+                if clock / rate > 256 {
+                    assert!(error(baud, rate) < 100, "{rate} baud at {clock} Hz");
+                }
+                rate += rate / 23 + 1;
+            }
+        }
+    }
+}

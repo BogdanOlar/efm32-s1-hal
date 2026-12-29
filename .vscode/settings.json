@@ -16,6 +16,8 @@
         "slstk3401a",
         "efemb",
     ],
+    // The "Run" buttons above the tests: the ones of the HAL crate itself run on the computer, the others on the chip
+    "rust-analyzer.runnables.command": "${workspaceFolder}/tools/cargo_run.sh",
     "[rust]": {
         "editor.defaultFormatter": "rust-lang.rust-analyzer",
         "editor.formatOnSave": true

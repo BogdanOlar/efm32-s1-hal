@@ -207,3 +207,44 @@ impl<'d, T: Instance> Drop for Pwm<'d, T> {
         self.timer.stop();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The limits which the documentation of `Pwm::set_frequency` names
+    #[test]
+    fn frequency_limits() {
+        // LFXO and LFRCO, ULFRCO
+        for clock in [32_768, 1_000] {
+            assert_eq!(frequency_to_ticks(clock, clock / 2), Ok(Ticks::MIN));
+            assert_eq!(
+                frequency_to_ticks(clock, clock / 2 + 1),
+                Err(FrequencyError)
+            );
+            assert_eq!(frequency_to_ticks(clock, 0), Err(FrequencyError));
+            assert_eq!(
+                frequency_to_ticks(clock, 1).map(|ticks| u32::from(ticks.get())),
+                Ok(clock)
+            );
+        }
+        // A period of more than 65535 ticks
+        assert_eq!(frequency_to_ticks(100_000, 1), Err(FrequencyError));
+    }
+
+    #[test]
+    fn frequency_accuracy() {
+        for frequency in 1..=16_384 {
+            let ticks = frequency_to_ticks(32_768, frequency).unwrap();
+            // In 1/1000 of a percent
+            let actual = 32_768_000 / u64::from(ticks.get());
+            let error = actual.abs_diff(u64::from(frequency) * 1000) * 100 / u64::from(frequency);
+            let limit = if frequency <= 32_768 / 50 {
+                1_000
+            } else {
+                25_000
+            };
+            assert!(error <= limit, "{frequency} Hz: {error}");
+        }
+    }
+}

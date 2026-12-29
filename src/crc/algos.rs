@@ -518,3 +518,82 @@ pub const CRC_32_JAMCRC: Algorithm<u32> = Algorithm::<u32>::new(0xffffffff, 0x0,
 ///
 /// [1]: https://reveng.sourceforge.io/crc-catalogue/all.htm#crc.cat.crc-32-mpeg-2
 pub const CRC_32_MPEG_2: Algorithm<u32> = Algorithm::<u32>::new(0xffffffff, 0x0, false, false);
+
+#[cfg(test)]
+mod tests {
+    use crate::crc::Algorithm;
+
+    /// Compare algorithms of this module with the ones of the `crc` crate which have the same name
+    macro_rules! same_as_crc_crate {
+        ($width:literal: $($name:ident),+ $(,)?) => {
+            $(
+                let (ours, theirs): (Algorithm<_>, crc::Algorithm<_>) = (super::$name, crc::$name);
+                assert_eq!(theirs.width, $width, stringify!($name));
+                assert_eq!(
+                    (ours.poly, ours.init, ours.xorout, ours.refin, ours.refout),
+                    (theirs.poly, theirs.init, theirs.xorout, theirs.refin, theirs.refout),
+                    stringify!($name)
+                );
+            )+
+        };
+    }
+
+    #[test]
+    #[rustfmt::skip]
+    fn algorithms_of_16_bits() {
+        same_as_crc_crate!(
+            16:
+            CRC_16_ARC, CRC_16_CDMA2000, CRC_16_CMS, CRC_16_DDS_110, CRC_16_DECT_R, CRC_16_DECT_X, CRC_16_DNP,
+            CRC_16_EN_13757, CRC_16_GENIBUS, CRC_16_GSM, CRC_16_IBM_3740, CRC_16_IBM_SDLC, CRC_16_ISO_IEC_14443_3_A,
+            CRC_16_KERMIT, CRC_16_LJ1200, CRC_16_M17, CRC_16_MAXIM_DOW, CRC_16_MCRF4XX, CRC_16_MODBUS, CRC_16_NRSC_5,
+            CRC_16_OPENSAFETY_A, CRC_16_OPENSAFETY_B, CRC_16_PROFIBUS, CRC_16_RIELLO, CRC_16_SPI_FUJITSU,
+            CRC_16_T10_DIF, CRC_16_TELEDISK, CRC_16_TMS37157, CRC_16_UMTS, CRC_16_USB, CRC_16_XMODEM,
+        );
+    }
+
+    /// The GPCRC only has the polynomial of these
+    #[test]
+    fn algorithms_of_32_bits() {
+        same_as_crc_crate!(
+            32:
+            CRC_32_BZIP2, CRC_32_CKSUM, CRC_32_ISO_HDLC, CRC_32_JAMCRC, CRC_32_MPEG_2,
+        );
+    }
+
+    #[cfg(feature = "crc-lib-compat")]
+    #[test]
+    fn conversion() {
+        use super::lib_compat::WidthError;
+
+        let converted = Algorithm::<u16>::try_from(crc::CRC_16_MODBUS).unwrap();
+        let ours = super::CRC_16_MODBUS;
+        assert_eq!(
+            (
+                converted.poly,
+                converted.init,
+                converted.xorout,
+                converted.refin,
+                converted.refout
+            ),
+            (ours.poly, ours.init, ours.xorout, ours.refin, ours.refout)
+        );
+        // 15 bits in a `u16`
+        assert_eq!(
+            Algorithm::<u16>::try_from(crc::CRC_15_CAN).map(|_| ()),
+            Err(WidthError)
+        );
+    }
+
+    /// The two tests above have all the algorithms of this module
+    #[test]
+    fn number_of_algorithms() {
+        let count = |start| {
+            include_str!("algos.rs")
+                .lines()
+                .filter(|line| line.starts_with(start))
+                .count()
+        };
+        assert_eq!(count("pub const CRC_16_"), 31);
+        assert_eq!(count("pub const CRC_32_"), 5);
+    }
+}

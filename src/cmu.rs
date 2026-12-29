@@ -1100,3 +1100,77 @@ pub trait ClkOut1Pin: Pin {
     /// Location value
     fn loc(&self) -> u8;
 }
+
+#[cfg(test)]
+impl Clocks {
+    /// The clocks of a tree without prescalers, for the tests of what is calculated from them. The low frequency clocks all
+    /// have the frequency `lf`, or are off
+    pub(crate) fn for_test(hf: u32, lf: Option<u32>) -> Self {
+        Self {
+            hf_per_clk: hf,
+            hf_core_clk: hf,
+            hf_exp_clk: hf,
+            hf_bus_clk: hf,
+            lfa_clk: lf,
+            lfb_clk: lf,
+            lfe_clk: lf,
+            wdog_clk: lf,
+            cryo_clk: lf,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hf_per_prescaler_limits() {
+        assert_eq!(
+            HfPerClockPrescaler::try_from_divider(1),
+            Ok(HfPerClockPrescaler::MIN)
+        );
+        assert_eq!(
+            HfPerClockPrescaler::try_from_divider(512),
+            Ok(HfPerClockPrescaler::MAX)
+        );
+        assert_eq!(HfPerClockPrescaler::MIN.divider(), 1);
+        assert_eq!(HfPerClockPrescaler::MAX.divider(), 512);
+        for divider in [0, 513, u16::MAX] {
+            assert_eq!(
+                HfPerClockPrescaler::try_from_divider(divider),
+                Err(Error::InvalidHfPerDivider(divider))
+            );
+        }
+    }
+
+    #[test]
+    fn clock_config() {
+        // In a constant, as the settings of an application
+        const CONFIG: ClockConfig = ClockConfig {
+            lfa: Some(LfClockSource::LfXO(32_768)),
+            ..ClockConfig::hfxo(40_000_000)
+        };
+
+        assert_eq!(ClockConfig::default(), ClockConfig::hfrco());
+        assert_eq!(CONFIG.hf, HfClockSource::HfXO(40_000_000));
+        assert_eq!(CONFIG.hf_per_prescaler.divider(), 1);
+        assert_eq!(CONFIG.lfa.map(|source| source.frequency()), Some(32_768));
+        assert_eq!(LfClockSource::LfRco.frequency(), 32_768);
+        assert_eq!(LfClockSource::UlfRco.frequency(), 1_000);
+    }
+
+    /// A clock only has a proof while it's on
+    #[test]
+    fn optional_clocks() {
+        let clocks = Clocks::for_test(19_000_000, None);
+        assert_eq!(clocks.lfa_clk(), None);
+        assert_eq!(clocks.lfb_clk(), None);
+        assert_eq!(clocks.lfe_clk(), None);
+
+        let clocks = Clocks::for_test(19_000_000, Some(32_768));
+        assert_eq!(clocks.lfa_clk().map(LfaClock::frequency), Some(32_768));
+        assert_eq!(clocks.lfb_clk().map(LfbClock::frequency), Some(32_768));
+        assert_eq!(clocks.lfe_clk().map(LfeClock::frequency), Some(32_768));
+    }
+}

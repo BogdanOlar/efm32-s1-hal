@@ -189,3 +189,25 @@ impl Algorithm<u32> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The GPCRC shifts the other way round than the catalogue writes its values
+    #[test]
+    fn register_values() {
+        assert_eq!(<u16 as SealedWord>::poly(0x8005), Some(0xA001));
+        assert_eq!(<u16 as SealedWord>::init(0xFFFF), 0x0000_FFFF);
+        assert_eq!(<u16 as SealedWord>::init(0x0001), 0x0000_8000);
+        // Only the lower half of the data register counts
+        assert_eq!(<u16 as SealedWord>::result(0x1234_BB3D, 0xFFFF), 0x44C2);
+
+        assert_eq!(<u32 as SealedWord>::poly(0x04C1_1DB7), None);
+        assert_eq!(<u32 as SealedWord>::init(0x0000_0001), 0x8000_0000);
+        assert_eq!(
+            <u32 as SealedWord>::result(0x1234_5678, 0xFFFF_FFFF),
+            0xEDCB_A987
+        );
+    }
+}

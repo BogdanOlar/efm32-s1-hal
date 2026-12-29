@@ -707,3 +707,60 @@ pub trait CsPin<T: Instance>: Pin {
     /// `USARTn_ROUTELOC0` value which selects this pin
     fn loc(&self) -> u8;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn divider_limits() {
+        assert_eq!(Divider::new(0), Ok(Divider::MIN));
+        assert_eq!(Divider::new(0x7FFF), Ok(Divider::MAX));
+        assert_eq!(Divider::new(0x8000), Err(FrequencyError));
+
+        // Checked at compile time, as the documentation says
+        const DIVIDER: Divider = match Divider::new(9) {
+            Ok(divider) => divider,
+            Err(_) => panic!(),
+        };
+        let clocks = Clocks::for_test(40_000_000, None);
+        assert_eq!(DIVIDER.frequency(&clocks), 2_000_000);
+    }
+
+    #[test]
+    fn divider_from_frequency() {
+        for clock in [19_000_000, 19_000_001, 40_000_000, 50_000_000] {
+            let clocks = Clocks::for_test(clock, None);
+
+            // More than half of the clock gives half of it
+            for frequency in [clock.div_ceil(2), clock, u32::MAX] {
+                assert_eq!(
+                    Divider::from_frequency(&clocks, frequency),
+                    Ok(Divider::MIN)
+                );
+            }
+            assert_eq!(Divider::MIN.frequency(&clocks), clock / 2);
+            assert_eq!(Divider::MAX.frequency(&clocks), clock / 65536);
+
+            assert_eq!(Divider::from_frequency(&clocks, 0), Err(FrequencyError));
+            // Too low for the largest divider
+            assert_eq!(
+                Divider::from_frequency(&clocks, clock / 65536 - 1),
+                Err(FrequencyError)
+            );
+
+            // The highest frequency which isn't above the one which was asked for
+            let mut frequency = clock / 65536 + 1;
+            while frequency <= clock / 2 {
+                let divider = Divider::from_frequency(&clocks, frequency).unwrap();
+                // Without rounding the frequency down, as `Divider::frequency` does it
+                let cycles = |divider: u16| 2 * (u64::from(divider) + 1) * u64::from(frequency);
+                assert!(u64::from(clock) <= cycles(divider.get()));
+                if let Some(smaller) = divider.get().checked_sub(1) {
+                    assert!(u64::from(clock) > cycles(smaller));
+                }
+                frequency += frequency / 17 + 1;
+            }
+        }
+    }
+}

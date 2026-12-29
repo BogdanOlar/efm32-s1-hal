@@ -753,3 +753,79 @@ macro_rules! impl_async {
     };
 }
 pub(crate) use impl_async;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a driver would read next
+    fn first_bytes(received: &Received) -> Option<Result<Vec<u8>, Error>> {
+        received.first_bytes().map(|bytes| {
+            // SAFETY: the buffer still exists, and nothing writes to it meanwhile
+            bytes.map(|bytes| unsafe { bytes.as_ref() }.to_vec())
+        })
+    }
+
+    #[test]
+    fn bytes_wrap_around() {
+        let mut buffer = [0; 4];
+        let mut received = Received::new(&mut buffer);
+        assert_eq!(first_bytes(&received), None);
+
+        (1..=3).for_each(|byte| received.push(byte));
+        assert_eq!(first_bytes(&received), Some(Ok(vec![1, 2, 3])));
+        received.remove(2);
+        assert_eq!(first_bytes(&received), Some(Ok(vec![3])));
+
+        (4..=6).for_each(|byte| received.push(byte));
+        assert!(received.is_full());
+        // Only the ones up to the end of the buffer are contiguous
+        assert_eq!(first_bytes(&received), Some(Ok(vec![3, 4])));
+        received.remove(2);
+        assert!(!received.is_full());
+        assert_eq!(first_bytes(&received), Some(Ok(vec![5, 6])));
+
+        // More than there is
+        received.remove(10);
+        assert_eq!(first_bytes(&received), None);
+        received.push(7);
+        assert_eq!(first_bytes(&received), Some(Ok(vec![7])));
+    }
+
+    #[test]
+    fn error_keeps_its_place() {
+        let mut buffer = [0; 4];
+        let mut received = Received::new(&mut buffer);
+
+        (1..=2).for_each(|byte| received.push(byte));
+        assert!(received.can_take_error());
+        received.push_error(Error::Parity);
+        // One error stands for the ones which follow it directly
+        assert!(received.can_take_error());
+        received.push_error(Error::Framing);
+        received.push(3);
+        assert!(!received.can_take_error());
+
+        // Only the bytes before the error can be read and removed
+        assert_eq!(first_bytes(&received), Some(Ok(vec![1, 2])));
+        received.remove(1);
+        assert_eq!(first_bytes(&received), Some(Ok(vec![2])));
+        received.remove(10);
+        assert_eq!(first_bytes(&received), Some(Err(Error::Parity)));
+        received.remove(10);
+        assert_eq!(first_bytes(&received), Some(Err(Error::Parity)));
+
+        // As `Rx::received` takes it
+        received.error = None;
+        assert!(received.can_take_error());
+        assert_eq!(first_bytes(&received), Some(Ok(vec![3])));
+    }
+
+    /// A driver without a buffer never has anything
+    #[test]
+    fn no_buffer() {
+        let received = Received::new(&mut []);
+        assert!(received.is_full());
+        assert_eq!(first_bytes(&received), None);
+    }
+}

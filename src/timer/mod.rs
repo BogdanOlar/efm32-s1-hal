@@ -832,3 +832,39 @@ pub trait ChannelPin<T: Instance, const CN: u8>: Pin {
     /// `TIMERn_ROUTELOC0` value which selects this pin
     fn loc(&self) -> u8;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounded_division() {
+        assert_eq!(div_round(10, 4), Some(3));
+        assert_eq!(div_round(9, 4), Some(2));
+        assert_eq!(div_round(u32::MAX, 1), Some(u32::MAX.into()));
+        assert_eq!(div_round(0, u64::MAX), Some(0));
+        assert_eq!(div_round(10, 0), None);
+    }
+
+    /// A new period keeps the duty cycle
+    #[test]
+    fn duty_for_another_period() {
+        assert_eq!(scale_duty(50, 100, 200), 100);
+        assert_eq!(scale_duty(50, 100, 3), 2);
+        assert_eq!(scale_duty(1, 3, 2), 1);
+        assert_eq!(scale_duty(0, 100, 65_535), 0);
+        // 100 % stays 100 %, also if the duty was above the period
+        assert_eq!(scale_duty(100, 100, 65_535), 65_535);
+        assert_eq!(scale_duty(65_535, 100, 2), 2);
+        assert_eq!(scale_duty(65_535, 65_535, 65_535), 65_535);
+        // No period yet
+        assert_eq!(scale_duty(5, 0, 100), 0);
+    }
+
+    #[test]
+    fn prescalers() {
+        assert_eq!(Prescaler::Div1.divider(), 1);
+        assert_eq!(Prescaler::Div1024.divider(), 1024);
+        assert!(Prescaler::ALL.is_sorted_by_key(|prescaler| prescaler.divider()));
+    }
+}
