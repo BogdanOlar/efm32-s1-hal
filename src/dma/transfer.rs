@@ -1,9 +1,12 @@
 //! DMA Channel transfer
 //!
 
-use crate::dma::{Channel, ChannelId, Error, irq};
+use crate::dma::{Channel, ChannelId, Error, Word, irq};
 
 /// DMA channel transfer
+///
+/// Borrows the channel and the buffers while the transfer is active. Dropping it stops the DMA, so don't pass it to
+/// [`core::mem::forget`] unless the buffers are `'static`: the DMA would go on using them.
 #[derive(Debug)]
 pub struct ChannelTransfer<'tl, P: TransferParams<'tl>> {
     /// DMA channel
@@ -60,14 +63,14 @@ impl<'tl, P: TransferParams<'tl>> Drop for ChannelTransfer<'tl, P> {
 /// Parameters used to create a DMA Transfer (both sync and async)
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct MemoryTransferParams<'a, Word: Copy + 'static> {
+pub struct MemoryTransferParams<'a, W: Word> {
     /// Source buffer
-    pub src: &'a [Word],
+    pub src: &'a [W],
     /// Destination buffer
-    pub dst: &'a mut [Word],
+    pub dst: &'a mut [W],
 }
 
-impl<'a, Word: Copy + 'static> TransferParams<'a> for MemoryTransferParams<'a, Word> {}
+impl<'a, W: Word> TransferParams<'a> for MemoryTransferParams<'a, W> {}
 
 /// DMA channel transfer with no transfer params
 #[derive(Debug)]

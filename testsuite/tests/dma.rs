@@ -15,7 +15,7 @@ mod tests {
         self,
         descriptor::Descriptor,
         transfer::{ChannelTransfer, TransferParams},
-        ChReqSel, Dma,
+        ChReqSel, Dma, Word,
     };
     use testsuite::{
         buf::{Buf, Pattern},
@@ -77,14 +77,10 @@ mod tests {
         d: u8,
     }
 
-    /// Types which can be made of any bytes
-    trait Word: Copy + 'static {}
-    impl Word for u8 {}
-    impl Word for u16 {}
-    impl Word for u32 {}
-    impl Word for Small {}
-    impl Word for Medium {}
-    impl Word for Padded {}
+    // SAFETY: they can be made of any bytes
+    unsafe impl Word for Small {}
+    unsafe impl Word for Medium {}
+    unsafe impl Word for Padded {}
 
     fn as_words<W: Word>(bytes: &[u8]) -> &[W] {
         // SAFETY: any bytes make a valid `W`
@@ -146,6 +142,9 @@ mod tests {
         check::<u8>(&mut dma.ch0, buf);
         check::<u16>(&mut dma.ch0, buf);
         check::<u32>(&mut dma.ch0, buf);
+        check::<i64>(&mut dma.ch0, buf);
+        check::<[u8; 3]>(&mut dma.ch0, buf);
+        check::<[u16; 3]>(&mut dma.ch0, buf);
     }
 
     #[test]

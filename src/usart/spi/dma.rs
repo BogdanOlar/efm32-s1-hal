@@ -1,5 +1,6 @@
 //! SPI bus with DMA transfers
 
+pub use crate::dma::Word;
 use crate::{
     dma::{
         self,
@@ -72,11 +73,11 @@ impl<'d, T: Instance> Spi<'d, T> {
     ///
     /// Dropping the returned [`Transfer`] before it's done cancels the transfer. This waits until the byte which is being
     /// sent is complete, so the chip select can be released right after it.
-    pub fn transfer_nb<'stl, Word: Copy + 'static>(
+    pub fn transfer_nb<'stl, W: Word>(
         &'stl mut self,
-        read: &'stl mut [Word],
-        write: &'stl [Word],
-    ) -> Result<Transfer<'stl, T, TxParam<'stl, Word>, RxParam<'stl, Word>>, Error> {
+        read: &'stl mut [W],
+        write: &'stl [W],
+    ) -> Result<Transfer<'stl, T, TxParam<'stl, W>, RxParam<'stl, W>>, Error> {
         // FIXME: unit is limited to Byte until we convince the Spi to accept other `UnitSize`s
         let unit = UnitSize::Byte;
         let write_addr = write.as_ptr().addr();
@@ -118,10 +119,10 @@ impl<'d, T: Instance> Spi<'d, T> {
     ///
     /// Dropping the returned [`Transfer`] before it's done cancels the transfer, like in [`Self::transfer_nb`]. `words`
     /// then holds a mix of received words and words which were to be written.
-    pub fn transfer_in_place_nb<'stl, Word: Copy + 'static>(
+    pub fn transfer_in_place_nb<'stl, W: Word>(
         &'stl mut self,
-        words: &'stl mut [Word],
-    ) -> Result<Transfer<'stl, T, NoParams, RxParam<'stl, Word>>, Error> {
+        words: &'stl mut [W],
+    ) -> Result<Transfer<'stl, T, NoParams, RxParam<'stl, W>>, Error> {
         // FIXME: unit is limited to Byte until we convince the Spi to accept other `UnitSize`s
         let unit = UnitSize::Byte;
         let addr = words.as_mut_ptr().addr();
@@ -165,10 +166,10 @@ impl<'d, T: Instance> Spi<'d, T> {
     ///
     /// Dropping the future cancels the transfer, like in [`Self::transfer_nb`].
     #[cfg(feature = "_efemb")]
-    pub async fn transfer_async<Word: Copy + 'static>(
+    pub async fn transfer_async<W: Word>(
         &mut self,
-        read: &mut [Word],
-        write: &[Word],
+        read: &mut [W],
+        write: &[W],
     ) -> Result<(), Error> {
         self.transfer_nb(read, write)?.wait().await
     }
@@ -180,10 +181,7 @@ impl<'d, T: Instance> Spi<'d, T> {
     ///
     /// Dropping the future cancels the transfer, like in [`Self::transfer_in_place_nb`].
     #[cfg(feature = "_efemb")]
-    pub async fn transfer_in_place_async<Word: Copy + 'static>(
-        &mut self,
-        words: &mut [Word],
-    ) -> Result<(), Error> {
+    pub async fn transfer_in_place_async<W: Word>(&mut self, words: &mut [W]) -> Result<(), Error> {
         self.transfer_in_place_nb(words)?.wait().await
     }
 
@@ -376,7 +374,8 @@ impl<'d, T: Instance> embedded_hal_async::spi::SpiBus for Spi<'d, T> {
 
 /// Spi transfer token
 ///
-/// Ensures that the Spi driver and the transfer buffers cannot be used while the transfer is still active.
+/// Borrows the Spi driver and the transfer buffers while the transfer is active. Dropping it stops the DMA, so don't pass it
+/// to [`core::mem::forget`] unless the buffers are `'static`: the DMA would go on using them.
 ///
 /// The bus is idle at the end of the transfer, whether it's complete, has failed or was canceled.
 #[derive(Debug)]
@@ -480,13 +479,13 @@ impl<'stl, T: Instance, TXP: TransferParams<'stl>, RXP: TransferParams<'stl>> Dr
 }
 
 /// Spi RX transfer param (the RX buffer)
-pub struct RxParam<'stl, Word: Copy + 'static> {
-    pub(crate) _read: &'stl mut [Word],
+pub struct RxParam<'stl, W: Word> {
+    pub(crate) _read: &'stl mut [W],
 }
-impl<'stl, Word: Copy + 'static> TransferParams<'stl> for RxParam<'stl, Word> {}
+impl<'stl, W: Word> TransferParams<'stl> for RxParam<'stl, W> {}
 
 /// Spi TX transfer param (the TX buffer)
-pub struct TxParam<'stl, Word: Copy + 'static> {
-    pub(crate) _write: &'stl [Word],
+pub struct TxParam<'stl, W: Word> {
+    pub(crate) _write: &'stl [W],
 }
-impl<'stl, Word: Copy + 'static> TransferParams<'stl> for TxParam<'stl, Word> {}
+impl<'stl, W: Word> TransferParams<'stl> for TxParam<'stl, W> {}

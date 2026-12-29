@@ -180,18 +180,23 @@ impl Channel {
         self.peri.regs().chen().read().0 & self.id.mask() != 0
     }
 
-    /// Enable/Disable DMA channel
+    /// Enable the DMA channel: it continues with the descriptor which it holds
     ///
     /// The chip sleeps in EM1 from the moment when a channel is enabled until it's disabled, see [`crate::emu`].
-    pub fn set_enabled(&self, is_enabled: bool) {
-        let user = HfUser::Dma(self.id as u8);
-        if is_enabled {
-            user.start();
-            self.peri.regs().chen().sc_set(self.id.mask());
-        } else {
-            self.peri.regs().chen().sc_clear(self.id.mask());
-            user.stop();
-        }
+    ///
+    /// # Safety
+    ///
+    /// The descriptor in the channel, and the ones it's linked to, must still be valid. After a transfer was cancelled or
+    /// has ended, its buffers are no longer borrowed, but the channel still has their addresses.
+    pub unsafe fn enable(&self) {
+        HfUser::Dma(self.id as u8).start();
+        self.peri.regs().chen().sc_set(self.id.mask());
+    }
+
+    /// Disable the DMA channel, which pauses its transfer
+    pub fn disable(&self) {
+        self.peri.regs().chen().sc_clear(self.id.mask());
+        HfUser::Dma(self.id as u8).stop();
     }
 
     /// Get channel busy
@@ -416,11 +421,11 @@ impl Channel {
     ///     drop(transfer);
     ///     // `ch`, `src` and `dst` can now be used again
     /// ```
-    pub fn memory_transfer<'tl, Word: Copy + 'static>(
+    pub fn memory_transfer<'tl, W: Word>(
         &'tl mut self,
-        src: &'tl [Word],
-        dst: &'tl mut [Word],
-    ) -> Result<ChannelTransfer<'tl, MemoryTransferParams<'tl, Word>>, Error> {
+        src: &'tl [W],
+        dst: &'tl mut [W],
+    ) -> Result<ChannelTransfer<'tl, MemoryTransferParams<'tl, W>>, Error> {
         self.cancel();
 
         match Self::m2m_descriptors(src, dst)? {
@@ -449,9 +454,9 @@ impl Channel {
     /// # Errors
     ///
     /// Returns [`Error::BufferSizeMismatch`] if `src` and `dst` have different lengths.
-    fn m2m_descriptors<Word: Copy + 'static>(
-        src: &[Word],
-        dst: &mut [Word],
+    fn m2m_descriptors<W: Word>(
+        src: &[W],
+        dst: &mut [W],
     ) -> Result<Option<TransferDescriptor>, Error> {
         if src.len() != dst.len() {
             return Err(Error::BufferSizeMismatch);
@@ -462,25 +467,22 @@ impl Channel {
             return Ok(None);
         }
 
-        // Decide which unit/type the transfer may use
-        let unit = if src.as_ptr().addr().is_multiple_of(size_of::<u32>())
-            && dst.as_ptr().addr().is_multiple_of(size_of::<u32>())
-            && src.len().is_multiple_of(size_of::<u32>())
-            && dst.len().is_multiple_of(size_of::<u32>())
-        {
+        // The largest unit which the addresses and the size allow
+        let fits = |size: usize| {
+            src.as_ptr().addr().is_multiple_of(size)
+                && dst.as_ptr().addr().is_multiple_of(size)
+                && byte_count.is_multiple_of(size)
+        };
+        let unit = if fits(size_of::<u32>()) {
             UnitSize::Word
-        } else if src.as_ptr().addr().is_multiple_of(size_of::<u16>())
-            && dst.as_ptr().addr().is_multiple_of(size_of::<u16>())
-            && src.len().is_multiple_of(size_of::<u16>())
-            && dst.len().is_multiple_of(size_of::<u16>())
-        {
+        } else if fits(size_of::<u16>()) {
             UnitSize::Halfword
         } else {
             UnitSize::Byte
         };
 
         let dst_bytes: &mut [u8] =
-            unsafe { core::slice::from_raw_parts_mut(dst.as_ptr() as *mut u8, byte_count) };
+            unsafe { core::slice::from_raw_parts_mut(dst.as_mut_ptr() as *mut u8, byte_count) };
 
         assert_eq!(byte_count, core::mem::size_of_val(dst_bytes));
         assert_ne!(dst_bytes.len(), 0);
@@ -546,7 +548,7 @@ impl Channel {
     unsafe fn start(&mut self, desc: &TransferDescriptor, with_sw_trigger: bool) {
         unsafe { self.set_descriptor(*desc) };
         self.set_ien(true);
-        self.set_enabled(true);
+        unsafe { self.enable() };
         if with_sw_trigger {
             self.peri.regs().swreq().write(|w| w.0 = self.id.mask());
         }
@@ -571,7 +573,7 @@ impl Channel {
     pub(crate) fn stop(&mut self) {
         self.set_ien(false);
         self.clear_interrupt_flags();
-        self.set_enabled(false);
+        self.disable();
         // The transfer of a unit which has already begun still ends
         while self.busy() {}
         self.set_done(false);
@@ -617,6 +619,30 @@ macro_rules! define_requests {
     };
 }
 crate::chip::dma_requests!(define_requests);
+
+/// A type which the DMA can write to: the elements of the buffers of a transfer
+///
+/// Implemented for the integers and their arrays.
+///
+/// # Safety
+///
+/// Every bit pattern must be a valid value of the type. This excludes `bool`, `char`, most enums, references, and the
+/// structs which contain one of them. Padding is allowed.
+pub unsafe trait Word: Copy + 'static {}
+
+/// Implement [`Word`]
+macro_rules! impl_word {
+    ($($type:ty),+) => {
+        $(
+            // SAFETY: every bit pattern is a valid integer
+            unsafe impl Word for $type {}
+        )+
+    };
+}
+impl_word!(u8, i8, u16, i16, u32, i32, u64, i64);
+
+// SAFETY: every bit pattern is valid for each of the elements, and an array has nothing else
+unsafe impl<W: Word, const N: usize> Word for [W; N] {}
 
 /// DMA Error
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

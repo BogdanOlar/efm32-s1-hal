@@ -2,7 +2,7 @@
 //!
 
 use crate::dma::{
-    CHANNEL_COUNT, Channel, Error,
+    CHANNEL_COUNT, Channel, Error, Word,
     descriptor::TransferDescriptor,
     irq,
     transfer::{ChannelTransfer, MemoryTransferParams, TransferParams},
@@ -34,10 +34,10 @@ impl Channel {
     ///     ch.memory_transfer_async(src, dst).await?;
     ///     // `ch`, `src` and `dst` can now be used again
     /// ```
-    pub async fn memory_transfer_async<'tl, Word: Copy + 'static>(
+    pub async fn memory_transfer_async<'tl, W: Word>(
         &'tl mut self,
-        src: &'tl [Word],
-        dst: &'tl mut [Word],
+        src: &'tl [W],
+        dst: &'tl mut [W],
     ) -> Result<(), Error> {
         self.cancel();
 
