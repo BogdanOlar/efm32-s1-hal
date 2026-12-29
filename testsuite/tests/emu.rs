@@ -380,7 +380,7 @@ mod tests {
             peri!(p, SPI0_RX),
         );
         // A byte takes 640 cycles, so all of them take 1 ms or longer
-        let config = spi::config().with_divider(39);
+        let config = spi::config().with_divider(spi::divider(39));
         let mut spi = Spi::new(parts, &config, dma.ch1, dma.ch0);
         assert!(state.sleep());
 

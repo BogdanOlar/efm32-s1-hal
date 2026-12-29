@@ -9,6 +9,7 @@ use crate::pac::usart::{
     vals::{Clkloc, Cshold, Cssetup, Databits, Parity, Rxloc, Stopbits, Txloc},
 };
 use crate::{
+    cmu::Clocks,
     emu::HfUser,
     gpio::{Drive, Flex, Pin, Pull},
     usart,
@@ -260,20 +261,19 @@ impl<'d, T: Instance> SpiLowLevel<'d, T> {
         });
     }
 
-    /// Set the SPI clock divider ratio `N`.
+    /// Set the SPI clock [`Divider`]
     ///
-    /// The SPI clock becomes `fHFPERCLK / (2 * (N + 1))`. The driver programs `N` directly into
-    /// the `USARTn_CLKDIV.DIV` field (the register value is `N << 5`, since the field starts at
-    /// bit 3). `N = 0` selects the maximum baudrate (`fHFPERCLK / 2`).
+    /// The driver programs it directly into the `USARTn_CLKDIV.DIV` field (the register value is `N << 5`, since the
+    /// field starts at bit 3).
     ///
     /// See [Reference Manual - 16.5.6](../../../../../doc/efm32pg1-rm.pdf#page=506).
-    pub fn set_divider(&mut self, divider: u32) {
+    pub fn set_divider(&mut self, divider: Divider) {
         let usart_p = self.peri.regs();
 
         // The `div` field starts at bit 3, so the register value is `divider << 5`
         // (equivalent to `256 * (fHFPERCLK/(2 * fbr) - 1)` per the reference manual, since the
         // field value is CLKDIV/8 and 256 = 2^8 -> shift by 8 - 3 = 5).
-        let clk_div = divider << 5;
+        let clk_div = u32::from(divider.get()) << 5;
 
         usart_p.clkdiv().write(|w| w.set_div(clk_div));
     }
@@ -416,43 +416,105 @@ pub enum BitOrder {
     MsbFirst,
 }
 
+/// Clock divider of the SPI, which sets its frequency
+///
+/// With a divider of `N`, the frequency is the one of the USART's clock, [`Clocks::hf_per_clk`], divided by `2 * (N + 1)`
+/// (RM 16.5.6). `N` is from 0 to 32767. Either choose it, or let it be calculated for a frequency:
+///
+/// ```rust,ignore
+/// let divider = Divider::new(9)?;
+/// // At most 1 MHz
+/// let divider = Divider::from_frequency(&clocks, 1_000_000)?;
+/// ```
+///
+/// [`Divider::new`] also works in a constant, with a `match` instead of the `?`. It's then checked at compile time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Divider(u16);
+
+impl Divider {
+    /// Smallest divider, 0, for the highest frequency: half of the clock
+    pub const MIN: Self = Self(0);
+    /// Largest divider, 32767 (`0x7FFF`), for the lowest frequency: 1/65536 of the clock. `DIV` in `USARTn_CLKDIV` has 15
+    /// bits for it
+    pub const MAX: Self = Self(0x7FFF);
+
+    /// The divider `N`, from 0 to 32767 (`0x7FFF`). Fails if it's larger.
+    pub const fn new(divider: u32) -> Result<Self, FrequencyError> {
+        if divider > Self::MAX.0 as u32 {
+            return Err(FrequencyError);
+        }
+        Ok(Self(divider as u16))
+    }
+
+    /// The divider for the highest frequency which the clock can reach and which isn't above `frequency`, in Hz
+    ///
+    /// More than half of the clock gives half of the clock. Fails if `frequency` is 0, or too low for the clock: the lowest
+    /// one is 1/65536 of it.
+    ///
+    /// It's only right for the [`Clocks`] with which it was created.
+    pub fn from_frequency(clocks: &Clocks, frequency: u32) -> Result<Self, FrequencyError> {
+        if frequency == 0 {
+            return Err(FrequencyError);
+        }
+        let cycles = clocks.hf_per_clk().div_ceil(2).div_ceil(frequency);
+        Self::new(cycles.saturating_sub(1))
+    }
+
+    /// The divider `N`
+    pub const fn get(self) -> u16 {
+        self.0
+    }
+
+    /// Frequency of the SPI with this divider, in Hz
+    pub fn frequency(self, clocks: &Clocks) -> u32 {
+        clocks.hf_per_clk() / (2 * (u32::from(self.0) + 1))
+    }
+}
+
+/// The clock can't reach the frequency, or the divider is too large, see [`Divider`]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct FrequencyError;
+
+impl core::fmt::Display for FrequencyError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("the clock can't reach the frequency of the SPI")
+    }
+}
+
+impl core::error::Error for FrequencyError {}
+
 /// SPI operating configuration for the [`SpiBlocking`] and [`dma::Spi`] drivers.
 ///
 /// `Config` carries the settings that can be changed on an existing driver via
 /// [`SpiBlocking::set_config`] / [`dma::Spi::set_config`]:
 ///   - the SPI [`Mode`] (CPOL/CPHA),
-///   - the baudrate divider `N`,
+///   - the clock [`Divider`],
 ///   - the [`BitOrder`],
 ///   - the loopback flag (debug/test; off by default),
 ///   - the synchronous-master sample delay (`SMSDELAY`; off by default).
 ///
-/// The baudrate is specified as a *divider ratio* `N` rather than a target frequency: the SPI
-/// clock becomes `fHFPERCLK / (2 * (N + 1))`, and `N` is programmed directly into the
-/// `USARTn_CLKDIV.DIV` field. This matches the reference manual formula
-/// `USARTn_CLKDIV = 256 * (fHFPERCLK/(2 * fbr) - 1)`, where `N = fHFPERCLK/(2 * fbr) - 1`. See
-/// [Reference Manual - 16.5.6](../../../../../doc/efm32pg1-rm.pdf#page=506).
-///
 /// Every field has a sane default (see [`Config::default`]), so a `Config` is always valid by
-/// construction: every `u32` is a valid divider (`0` selects the maximum baudrate), and the
-/// remaining fields are enums/bools with no invalid representation.
+/// construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
     mode: Mode,
-    divider: u32,
+    divider: Divider,
     bit_order: BitOrder,
     loopback: bool,
     sms_delay: bool,
 }
 
 impl Default for Config {
-    /// A conservative default: [`MODE_0`], maximum baudrate (`N = 0`),
+    /// A conservative default: [`MODE_0`], the highest frequency ([`Divider::MIN`]),
     /// [`BitOrder::MsbFirst`], loopback disabled, sample delay disabled.
     ///
     /// [`MODE_0`]: embedded_hal::spi::MODE_0
     fn default() -> Self {
         Self {
             mode: embedded_hal::spi::MODE_0,
-            divider: 0,
+            divider: Divider::MIN,
             bit_order: BitOrder::MsbFirst,
             loopback: false,
             sms_delay: false,
@@ -461,12 +523,11 @@ impl Default for Config {
 }
 
 impl Config {
-    /// Create a new `Config` with the given [`Mode`] and baudrate divider `N`.
+    /// Create a new `Config` with the given [`Mode`] and clock [`Divider`].
     ///
-    /// The resulting SPI clock is `fHFPERCLK / (2 * (N + 1))`. `N = 0` selects the maximum
-    /// baudrate. All other fields take their [`Config::default`] values (MSB-first, loopback
+    /// All other fields take their [`Config::default`] values (MSB-first, loopback
     /// off, sample delay off).
-    pub fn new(mode: Mode, divider: u32) -> Self {
+    pub fn new(mode: Mode, divider: Divider) -> Self {
         Self {
             mode,
             divider,
@@ -480,10 +541,8 @@ impl Config {
         self
     }
 
-    /// Set the baudrate divider `N` of this configuration.
-    ///
-    /// The resulting SPI clock is `fHFPERCLK / (2 * (N + 1))`.
-    pub fn with_divider(mut self, divider: u32) -> Self {
+    /// Set the clock [`Divider`] of this configuration.
+    pub fn with_divider(mut self, divider: Divider) -> Self {
         self.divider = divider;
         self
     }

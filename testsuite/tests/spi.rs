@@ -6,11 +6,14 @@
 #[embedded_test::tests]
 mod tests {
     use cortex_m::peripheral::DWT;
-    use defmt::{assert, unwrap};
+    use defmt::{assert, assert_eq, unwrap};
     use efm32_s1_hal::{
         cmu::{Cmu, HfPerClockPrescaler},
         peripherals,
-        usart::spi::{BitOrder, Config, Parts, SpiBlocking, MODE_0, MODE_1, MODE_2, MODE_3},
+        usart::spi::{
+            BitOrder, Config, Divider, FrequencyError, Parts, SpiBlocking, MODE_0, MODE_1, MODE_2,
+            MODE_3,
+        },
         Peri, Peripherals,
     };
     use embedded_hal::spi::SpiBus;
@@ -66,7 +69,7 @@ mod tests {
         for mode in [MODE_0, MODE_1, MODE_2, MODE_3] {
             for bit_order in [BitOrder::LsbFirst, BitOrder::MsbFirst] {
                 for divider in [1, 8] {
-                    let config = Config::new(mode, divider)
+                    let config = Config::new(mode, spi::divider(divider))
                         .with_bit_order(bit_order)
                         .with_loopback(true);
                     spi.set_config(&config);
@@ -77,6 +80,53 @@ mod tests {
         }
     }
 
+    /// The divider for a frequency gives the highest frequency which isn't above it, and only the dividers which fit exist
+    #[test]
+    #[timeout(5)]
+    fn frequency((mut spi, cmu): SpiAndCmu) {
+        assert_eq!(Divider::new(0), Ok(Divider::MIN));
+        assert_eq!(Divider::new(32_767), Ok(Divider::MAX));
+        assert_eq!(Divider::new(32_768), Err(FrequencyError));
+
+        let clocks = Cmu::new(cmu).freeze();
+        let clock = clocks.hf_per_clk();
+        let divider = |frequency| Divider::from_frequency(&clocks, frequency);
+        assert_eq!(divider(0), Err(FrequencyError));
+        assert_eq!(divider(u32::MAX), Ok(Divider::MIN));
+        assert_eq!(divider(clock / 2), Ok(Divider::MIN));
+        assert_eq!(divider(clock / 2 - 1), Divider::new(1));
+        let lowest = Divider::MAX.frequency(&clocks);
+        assert!(divider(lowest + 1).is_ok());
+        assert_eq!(divider(lowest / 2), Err(FrequencyError));
+
+        for frequency in [1_000_000, 123_456, 9_999] {
+            let divider = unwrap!(divider(frequency));
+            assert!(divider.frequency(&clocks) <= frequency);
+            // The next faster one, without rounding
+            let faster = 2 * u64::from(divider.get());
+            assert!(u64::from(clock) > faster * u64::from(frequency));
+        }
+
+        // The largest divider is the slowest clock
+        spi.set_config(&spi::config().with_divider(Divider::MAX));
+        assert_eq!(chip::SPI0_REGS.clkdiv().read().div(), 32_767 << 5);
+
+        // 3 bytes at 100 kHz. The peripheral clock isn't divided.
+        let divider = unwrap!(divider(100_000));
+        spi.set_config(&spi::config().with_divider(divider));
+        let expected = 3 * 8 * (clock / divider.frequency(&clocks));
+        let start = DWT::cycle_count();
+        unwrap!(spi.write(&PATTERN[..3]));
+        unwrap!(spi.flush());
+        let cycles = DWT::cycle_count().wrapping_sub(start);
+        assert!(
+            (expected..expected + expected / 8).contains(&cycles),
+            "{} instead of {} cycles",
+            cycles,
+            expected
+        );
+    }
+
     /// `flush` returns once all the bytes are sent, and `write` before that
     #[test]
     #[timeout(5)]
@@ -85,7 +135,7 @@ mod tests {
         /// Duration of 3 bytes. The peripheral clock isn't divided.
         const CYCLES: u32 = 3 * 8 * 2 * (DIVIDER + 1);
 
-        spi.set_config(&spi::config().with_divider(DIVIDER));
+        spi.set_config(&spi::config().with_divider(spi::divider(DIVIDER)));
         let start = DWT::cycle_count();
         unwrap!(spi.write(&PATTERN[..3]));
         let written = DWT::cycle_count().wrapping_sub(start);

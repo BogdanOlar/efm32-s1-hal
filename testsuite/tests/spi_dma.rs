@@ -213,7 +213,7 @@ mod tests {
             (200, false),
             (200, true),
         ] {
-            let config = spi::config().with_divider(divider);
+            let config = spi::config().with_divider(spi::divider(divider));
             spi.set_config(&config.with_sms_delay(sms_delay));
             let four_bytes = 4 * 8 * 2 * (divider + 1);
             for step in 0..STEPS {
@@ -244,7 +244,7 @@ mod tests {
 
     /// Set a clock which is slow enough for the CPU to notice each half of a cycle. Returns the CPU cycles of one byte.
     fn set_slow_clock(spi: &mut Spi<'_, Spi0>, divider: u32) -> u32 {
-        spi.set_config(&spi::config().with_divider(divider));
+        spi.set_config(&spi::config().with_divider(spi::divider(divider)));
         8 * 2 * (divider + 1)
     }
 
@@ -343,7 +343,7 @@ mod tests {
     async fn cancel_async((mut spi, _): Spis) {
         use embassy_time::{with_timeout, Duration};
 
-        spi.set_config(&spi::config().with_divider(39));
+        spi.set_config(&spi::config().with_divider(spi::divider(39)));
         for ticks in 1..20 {
             let mut buf = [0; 64];
             let transfer = spi.transfer_async(&mut buf, &PATTERN[..64]);

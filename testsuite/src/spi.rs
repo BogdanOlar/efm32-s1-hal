@@ -7,7 +7,7 @@ use defmt::unwrap;
 use efm32_s1_hal::{
     dma::descriptor::Descriptor,
     pac::usart::Usart,
-    usart::spi::{Config, Error, MODE_2, TX_FILLER_BYTE},
+    usart::spi::{Config, Divider, Error, MODE_2, TX_FILLER_BYTE},
 };
 use embedded_hal::spi::SpiBus;
 
@@ -25,7 +25,7 @@ pub static PATTERN: Pattern<MAX_LENGTH> = Pattern::new();
 
 /// Configuration of the SPIs: a byte takes 32 core clock cycles
 pub fn config() -> Config {
-    Config::new(MODE_2, 1).with_loopback(true)
+    Config::new(MODE_2, divider(1)).with_loopback(true)
 }
 
 /// Byte received in loopback mode, after sending the first `tx` bytes of [`PATTERN`]
@@ -126,4 +126,9 @@ pub async fn check_transfer_in_place_async(
         unwrap!(spi.transfer_in_place(fill(buf, len)).await);
         buf.check(("length", len), 0..len, |i| !PATTERN[i]);
     }
+}
+
+/// A divider which the SPI has
+pub fn divider(divider: u32) -> Divider {
+    unwrap!(Divider::new(divider))
 }
