@@ -52,7 +52,7 @@ impl<'d, T: Instance> Pwm<'d, T> {
 
         // The driver doesn't use the interrupt, which may not be bound
         T::Interrupt::disable();
-        let mut timer = LeTimer::new_uninit(peri);
+        let mut timer = LeTimer { peri };
         timer.reset();
         let p = timer.peri.regs();
         // The outputs only work if the repeat counters aren't 0 (RM 19.3.4). They don't change in the free-running

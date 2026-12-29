@@ -5,8 +5,25 @@
 #![no_std]
 #![no_main]
 
+use core::sync::atomic::{AtomicU32, Ordering};
+use efm32_s1_hal::{interrupt::typelevel, pac};
+
+/// How often the interrupt handler of TIMER0 has run
+static TIMER0_CALLS: AtomicU32 = AtomicU32::new(0);
+
+/// Counts the calls, and gives up after too many, so that the test can still fail
+struct CountCalls;
+
+impl typelevel::Handler<typelevel::TIMER0> for CountCalls {
+    unsafe fn on_interrupt() {
+        if TIMER0_CALLS.fetch_add(1, Ordering::Relaxed) > 10_000 {
+            cortex_m::peripheral::NVIC::mask(pac::Interrupt::TIMER0);
+        }
+    }
+}
+
 efm32_s1_hal::bind_interrupts!(struct Irqs {
-    TIMER0 => efm32_s1_hal::timer::InterruptHandler<efm32_s1_hal::peripherals::Timer0>;
+    TIMER0 => CountCalls, efm32_s1_hal::timer::InterruptHandler<efm32_s1_hal::peripherals::Timer0>;
     TIMER1 => efm32_s1_hal::timer::InterruptHandler<efm32_s1_hal::peripherals::Timer1>;
     // LeTimer0 is the embassy time driver if the `efemb` feature is enabled
     #[cfg(not(feature = "efemb"))]
@@ -15,7 +32,8 @@ efm32_s1_hal::bind_interrupts!(struct Irqs {
 
 #[embedded_test::tests]
 mod tests {
-    use crate::Irqs;
+    use crate::{Irqs, TIMER0_CALLS};
+    use core::sync::atomic::Ordering;
     use cortex_m::{asm, peripheral::DWT};
     use defmt::{assert, assert_eq, unwrap};
     use efm32_s1_hal::{
@@ -24,7 +42,7 @@ mod tests {
         timer::{
             pwm::{Prescaler, Pwm, Ticks},
             CaptureEdge, CaptureEvent, ChannelConfig, ChannelMode, Config, FrequencyError,
-            Instance, Interrupt, Timer,
+            Instance, Interrupt, Interrupts, Mode, Timer,
         },
         Peripherals,
     };
@@ -527,6 +545,131 @@ mod tests {
         assert_eq!(pwm.frequency(), 1);
     }
 
+    /// A quadrature encoder which rests at the top value or at 0 doesn't raise the interrupt again and again (errata
+    /// TIMER_E202)
+    #[test]
+    #[timeout(10)]
+    fn quadrature_interrupts(mut p: Peripherals) {
+        const TOP: u16 = 3;
+        let both = Interrupts::new(Interrupt::Overflow).with_flag(Interrupt::Underflow);
+        let pins = [
+            PinId::of(&peri!(p, TIMER_3CH_CC0)),
+            PinId::of(&peri!(p, TIMER_3CH_CC1)),
+        ];
+        let mut timer = Timer::new(
+            peri!(p, TIMER_3CH).reborrow(),
+            Irqs,
+            &Config {
+                mode: Mode::Quadrature,
+                count: 1,
+                top: TOP,
+                interrupts: both,
+                ..Default::default()
+            },
+        );
+        let (cc0, cc1) = (peri!(p, TIMER_3CH_CC0), peri!(p, TIMER_3CH_CC1));
+        timer.channels.ch0.set_input_pin(cc0, Pull::Down);
+        timer.channels.ch1.set_input_pin(cc1, Pull::Down);
+        settle();
+        timer.start();
+        assert!(timer.is_running());
+
+        // One period of a quadrature signal: the level of each of the two pins changes in turn
+        const STEPS: [(usize, Level); 4] = [
+            (0, Level::High),
+            (1, Level::High),
+            (0, Level::Low),
+            (1, Level::Low),
+        ];
+        let mut ends = 0;
+        for (pin, level) in STEPS.into_iter().cycle().take(16) {
+            pins[pin].pull(level);
+            settle();
+            let count = timer.count();
+            let calls = TIMER0_CALLS.swap(0, Ordering::Relaxed);
+            // One step for each period
+            if count == TOP || count == 0 {
+                ends += 1;
+                // The handler has disabled the interrupt which it can't clear. It was already requested once more then
+                assert!(calls <= 2, "{} interrupts at {}", calls, count);
+                assert!(timer.enabled_interrupts() != both);
+            } else {
+                assert_eq!(calls, 0);
+                // The flag is still set
+                timer.clear_interrupts(both);
+                timer.enable_interrupts(both);
+                settle();
+                assert_eq!(TIMER0_CALLS.load(Ordering::Relaxed), 0);
+            }
+        }
+        assert!(ends >= 2);
+    }
+
+    /// A new driver doesn't get the interrupts of the one before it, nor the ones which were cleared
+    #[cfg(feature = "efemb")]
+    #[test]
+    #[timeout(5)]
+    async fn no_old_interrupts(mut p: Peripherals) {
+        use embassy_futures::poll_once;
+
+        // A few overflows while the pins settle, but with time between them for the program
+        let config = || Config {
+            prescaler: efm32_s1_hal::timer::Prescaler::Div64,
+            top: 10,
+            interrupts: Interrupts::new(Interrupt::Overflow),
+            ..Default::default()
+        };
+        let overflow = || {
+            settle();
+            assert!(TIMER0_CALLS.swap(0, Ordering::Relaxed) > 0);
+        };
+
+        let mut timer = Timer::new(peri!(p, TIMER_3CH).reborrow(), Irqs, &config());
+        timer.start();
+        overflow();
+        drop(timer);
+
+        // This one isn't started yet
+        let mut timer = Timer::new(peri!(p, TIMER_3CH).reborrow(), Irqs, &config());
+        assert!(poll_once(timer.interrupt()).is_pending());
+
+        timer.start();
+        overflow();
+        timer.stop();
+        timer.clear_interrupt(Interrupt::Overflow);
+        assert!(poll_once(timer.interrupt()).is_pending());
+
+        timer.start();
+        assert!(timer.interrupt().await.is_set(Interrupt::Overflow));
+    }
+
+    /// LETIMER0 can't be used without its clock, and is turned off when its driver is dropped
+    #[cfg(not(feature = "efemb"))]
+    #[test]
+    #[timeout(5)]
+    fn letimer_clock(mut p: Peripherals) {
+        use efm32_s1_hal::{
+            cmu::{ClockOffError, LfClockSource},
+            pac::CMU,
+            timer_le::{self, LeTimer},
+        };
+
+        let config = timer_le::Config::default();
+        // SAFETY: this `Cmu` isn't used any more when the next one is created
+        let clocks = Cmu::new(unsafe { p.Cmu.clone_unchecked() }).freeze();
+        let timer = LeTimer::new(p.LeTimer0.reborrow(), Irqs, &clocks, &config);
+        assert_eq!(timer.err(), Some(ClockOffError));
+
+        let clocks = Cmu::new(p.Cmu).with_lfa_clk(LfClockSource::LfRco).freeze();
+        for _ in 0..2 {
+            let mut timer = unwrap!(LeTimer::new(p.LeTimer0.reborrow(), Irqs, &clocks, &config));
+            timer.start();
+            assert!(CMU.lfaclken0().read().letimer(0));
+            drop(timer);
+            assert!(!CMU.lfaclken0().read().letimer(0));
+        }
+    }
+
     /// Enabling or disabling an interrupt of LETIMER0 leaves the other ones alone
     #[cfg(not(feature = "efemb"))]
     #[test]
@@ -537,8 +680,9 @@ mod tests {
             timer_le::{self, Interrupt, Interrupts, LeTimer},
         };
 
-        let _clocks = Cmu::new(p.Cmu).with_lfa_clk(LfClockSource::LfRco).freeze();
-        let mut timer = LeTimer::new(p.LeTimer0, Irqs, &timer_le::Config::default());
+        let clocks = Cmu::new(p.Cmu).with_lfa_clk(LfClockSource::LfRco).freeze();
+        let config = timer_le::Config::default();
+        let mut timer = unwrap!(LeTimer::new(p.LeTimer0, Irqs, &clocks, &config));
 
         timer.enable_interrupt(Interrupt::Comp0);
         timer.enable_interrupt(Interrupt::Rep1);
@@ -578,7 +722,7 @@ mod tests {
                 rep1: 8,
                 ..Default::default()
             };
-            let mut timer = LeTimer::new(p.LeTimer0.reborrow(), Irqs, &config);
+            let mut timer = unwrap!(LeTimer::new(p.LeTimer0.reborrow(), Irqs, &clocks, &config));
             timer.start();
             let start = DWT::cycle_count();
             let measured = [1, 5, 9, 20].map(|periods| {

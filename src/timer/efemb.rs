@@ -18,6 +18,11 @@ pub(super) fn on_interrupt(index: usize, flags: Interrupts) {
     TIMER_WAKERS[index].wake();
 }
 
+/// Forget the given flags, which the interrupt handler has stored for the future: the driver has cleared them
+pub(super) fn clear(index: usize, flags: Interrupts) {
+    TIMER_RAW_FLAGS[index].fetch_and(!u32::from(flags), core::sync::atomic::Ordering::SeqCst);
+}
+
 /// Resolves to the flags of the interrupts which were raised since the last time. The driver of `T` must be borrowed.
 pub(super) struct InterruptsFuture<T: Instance> {
     _phantom: PhantomData<T>,

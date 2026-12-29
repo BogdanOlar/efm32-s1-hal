@@ -304,6 +304,9 @@ embassy_hal_internal::interrupt_mod!(
 /// Highest frequencies of `HFCLK` for 0, 1 and 2 wait states of the flash. Above them, three are needed. (RM 10.3.3)
 pub(crate) const FLASH_WAIT_STATES: [u32; 3] = [18_000_000, 36_000_000, 54_000_000];
 
+/// Whether `RTCC_LOCK` is written while the clock of the RTCC is off: these chips don't have the errata RTCC_E203, and ignore the write without the clock
+pub(crate) const RTCC_LOCK_WITHOUT_CLOCK: bool = false;
+
 /// Enable the wait state of the RAM if the given frequency of `HFCLK` needs it (RM 10.3.3)
 pub(crate) fn set_ram_wait_states(hf_clk: u32) {
     let wait = hf_clk > 38_000_000;

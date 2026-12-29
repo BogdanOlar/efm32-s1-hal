@@ -62,7 +62,8 @@ mod tests {
     /// Check the core clock against the LFXO, and the peripheral clock (which clocks TIMER1) against the core clock
     fn check_hf(name: &str, p: &mut Peripherals, clocks: &Clocks, ppm: u32) {
         const TICKS: u32 = LFXO / 64;
-        let mut rtc = RtTimer::new(p.Rtcc.reborrow(), Irqs, &rtcc::Config::default());
+        let config = rtcc::Config::default();
+        let mut rtc = unwrap!(RtTimer::new(p.Rtcc.reborrow(), Irqs, clocks, &config));
         rtc.start();
         let core = (cycles_during(&rtc, TICKS) as u64 * LFXO as u64 / TICKS as u64) as u32;
         assert_near(name, core, clocks.hf_core_clk(), ppm);
@@ -211,7 +212,8 @@ mod tests {
             let clocks = Cmu::new(unsafe { p.Cmu.clone_unchecked() })
                 .with_lfe_clk(src)
                 .freeze();
-            let mut rtc = RtTimer::new(p.Rtcc.reborrow(), Irqs, &rtcc::Config::default());
+            let config = rtcc::Config::default();
+            let mut rtc = unwrap!(RtTimer::new(p.Rtcc.reborrow(), Irqs, &clocks, &config));
             rtc.start();
             let cycles = cycles_during(&rtc, ticks);
             let freq = (ticks as u64 * HFXO as u64 / cycles as u64) as u32;

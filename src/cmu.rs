@@ -968,6 +968,11 @@ pub enum HfClkLePrescaler {
     Div4,
 }
 
+/// The low frequency clock of the peripheral is off: select its source first, in [`crate::Config::clocks`] or with the [`Cmu`]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClockOffError;
+
 /// CMU Error
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

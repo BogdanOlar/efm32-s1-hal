@@ -80,6 +80,9 @@ fn reset<T: Instance>(peri: &Peri<'_, T>) {
     HfUser::Timer(T::INDEX).stop();
     p.ien().write_value(Default::default());
     p.ifc().write_value(Ifs(Interrupts::ALL.into()));
+    // The ones of an earlier driver
+    #[cfg(feature = "_efemb")]
+    efemb::clear(T::INDEX, Interrupts::ALL);
     p.routepen().write_value(Default::default());
     p.ctrl().write_value(Default::default());
     p.cnt().write_value(Default::default());
@@ -113,6 +116,10 @@ pub struct FrequencyError;
 /// It clears the raised flags of the enabled interrupts, and passes them to the task awaiting `Timer::interrupt`
 /// (with one of the `efemb-timdrv-*` features).
 /// The flags of the disabled interrupts are left untouched, so that they can be polled.
+///
+/// In the mode [`Mode::Quadrature`], it also disables [`Interrupt::Overflow`] and [`Interrupt::Underflow`] when they are raised.
+/// These flags can't be cleared before the counter moves on (errata TIMER_E202), so the interrupt would be raised without end.
+/// Clear and enable them again after that.
 pub struct InterruptHandler<T: Instance> {
     _phantom: PhantomData<T>,
 }
@@ -124,6 +131,14 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
 
         // clear interrupt flags
         regs.ifc().write_value(Ifs(flags.into()));
+
+        // Errata TIMER_E202: an encoder which rests at the top value or at 0 holds these flags
+        if regs.ctrl().read().mode() == vals::CtrlMode::Qdec {
+            let held = regs.if_().read().0 & flags.0 & Interrupts::QUADRATURE_HELD.0;
+            if held != 0 {
+                regs.ien().sc_clear(held);
+            }
+        }
 
         critical_section::with(|_| {
             // A one-shot timer stops by itself
@@ -235,8 +250,13 @@ impl<'d, T: Instance> Timer<'d, T> {
         release_clock::<T>();
     }
 
+    /// Check if the Timer is running
+    pub fn is_running(&self) -> bool {
+        self.peri.regs().status().read().running()
+    }
+
     /// Get Timer count value
-    pub fn count(&mut self) -> u16 {
+    pub fn count(&self) -> u16 {
         self.peri.regs().cnt().read().cnt()
     }
 
@@ -247,7 +267,8 @@ impl<'d, T: Instance> Timer<'d, T> {
 
     /// Wait for timer flag by polling the peripheral interrupt flag
     ///
-    /// Timer must be running before calling this function,
+    /// Timer must be running before calling this function, and the `flag` interrupt must **not** be enabled, otherwise
+    /// the interrupt handler will clear the flag before it can be observed here.
     pub fn poll_for_interrupt(&mut self, flag: Interrupt) {
         self.clear_interrupt(flag);
         while !self.get_interrupt(flag) {
@@ -258,22 +279,27 @@ impl<'d, T: Instance> Timer<'d, T> {
 
     /// Enable single interrupt
     pub fn enable_interrupt(&mut self, flag: Interrupt) {
-        self.peri.regs().ien().sc_set(1u32 << flag as u8);
+        self.enable_interrupts(Interrupts::new(flag));
     }
 
-    /// Set single interrupt flag
+    /// Disable single interrupt
+    pub fn disable_interrupt(&mut self, flag: Interrupt) {
+        self.disable_interrupts(Interrupts::new(flag));
+    }
+
+    /// Get single interrupt flag
     pub fn get_interrupt(&self, flag: Interrupt) -> bool {
-        (self.peri.regs().if_().read().0 & (1u32 << flag as u8)) != 0
+        self.get_interrupts().is_set(flag)
     }
 
     /// Set single interrupt flag
     pub fn set_interrupt(&mut self, flag: Interrupt) {
-        self.peri.regs().ifs().write_value(Ifs(1u32 << flag as u8));
+        self.set_interrupts(Interrupts::new(flag));
     }
 
     /// Clear single interrupt flag
     pub fn clear_interrupt(&mut self, flag: Interrupt) {
-        self.peri.regs().ifc().write_value(Ifs(1u32 << flag as u8));
+        self.clear_interrupts(Interrupts::new(flag));
     }
 
     /// Enable multiple interrupts
@@ -286,8 +312,13 @@ impl<'d, T: Instance> Timer<'d, T> {
         self.peri.regs().ien().sc_clear(flags.into());
     }
 
+    /// Get enabled interrupts
+    pub fn enabled_interrupts(&self) -> Interrupts {
+        Interrupts::new_unchecked(self.peri.regs().ien().read().0)
+    }
+
     /// Get all interrupt flags
-    pub fn get_interrupts(&mut self) -> Interrupts {
+    pub fn get_interrupts(&self) -> Interrupts {
         Interrupts::new_unchecked(self.peri.regs().if_().read().0)
     }
 
@@ -296,14 +327,21 @@ impl<'d, T: Instance> Timer<'d, T> {
         self.peri.regs().ifs().write_value(Ifs(flags.into()));
     }
 
-    /// Clear multiple interrupt flags
+    /// Clear multiple interrupt flags, also the ones which [`Timer::interrupt`] hasn't returned yet
     pub fn clear_interrupts(&mut self, flags: Interrupts) {
-        self.peri.regs().ifc().write_value(Ifs(flags.into()));
+        // The interrupt handler doesn't store a new one in between
+        critical_section::with(|_| {
+            self.peri.regs().ifc().write_value(Ifs(flags.into()));
+            #[cfg(feature = "_efemb")]
+            efemb::clear(T::INDEX, flags);
+        });
     }
 
     /// Async await for timer interrupt
+    ///
+    /// Returns the flags of the enabled interrupts which were raised since the last call, or since they were cleared.
     #[cfg(feature = "_efemb")]
-    pub async fn interrupt(&self) -> Interrupts {
+    pub async fn interrupt(&mut self) -> Interrupts {
         efemb::InterruptsFuture::<T>::new().await
     }
 }
@@ -355,6 +393,9 @@ pub enum Interrupt {
 pub struct Interrupts(u32);
 
 impl Interrupts {
+    /// The flags which can't be cleared while a quadrature encoder rests (errata TIMER_E202)
+    const QUADRATURE_HELD: Self = Self::new(Interrupt::Overflow).with_flag(Interrupt::Underflow);
+
     /// All interrupt flags
     pub const ALL: Self = Self::new(Interrupt::Overflow)
         .with_flag(Interrupt::Underflow)
@@ -566,6 +607,8 @@ pub enum Mode {
     /// Count up to the top value, then down to 0
     UpDown,
     /// Count the steps of a quadrature encoder, on the inputs of the channels 0 and 1
+    ///
+    /// [`Interrupt::Overflow`] and [`Interrupt::Underflow`] are only raised once in this mode, see [`InterruptHandler`].
     Quadrature,
 }
 

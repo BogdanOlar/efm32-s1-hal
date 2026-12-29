@@ -16,6 +16,26 @@ pub(super) fn on_interrupt(flags: Interrupts) {
     RTCC_WAKER.wake();
 }
 
+/// Forget the given flags, which the interrupt handler has stored for the future: the driver has cleared them
+pub(super) fn clear(flags: Interrupts) {
+    RTCC_RAW_FLAGS.fetch_and(!u32::from(flags), Ordering::SeqCst);
+}
+
+/// Wait for one RTCC interrupt, which is enabled. The flags of the other ones stay stored.
+pub(super) async fn interrupt(flag: Interrupts) {
+    let flag = u32::from(flag);
+    core::future::poll_fn(|cx| {
+        RTCC_WAKER.register(cx.waker());
+
+        if RTCC_RAW_FLAGS.fetch_and(!flag, Ordering::SeqCst) & flag != 0 {
+            core::task::Poll::Ready(())
+        } else {
+            core::task::Poll::Pending
+        }
+    })
+    .await
+}
+
 /// Wait for (enabled) RTCC interrupts
 pub(super) async fn interrupts() -> Interrupts {
     core::future::poll_fn(|cx| {
@@ -51,6 +71,7 @@ pub(crate) mod time_driver {
     };
     use core::{
         cell::{Cell, RefCell},
+        mem::ManuallyDrop,
         sync::atomic::{AtomicBool, AtomicU32, Ordering, compiler_fence},
     };
     use critical_section::{CriticalSection, Mutex};
@@ -247,8 +268,11 @@ pub(crate) mod time_driver {
         /// The driver is a shared `static`, so it only gets `&self`, while most [`RtTimer`] methods need `&mut self`.
         /// The returned handle shares the peripheral with `self.peri`, which is fine since the handles are
         /// short-lived, and register accesses which need to be atomic are done in a critical section.
-        fn timer(&self) -> RtTimer<'_> {
-            RtTimer::new_uninit(unsafe { self.peri.clone_unchecked() })
+        fn timer(&self) -> ManuallyDrop<RtTimer<'_>> {
+            // Dropping it would stop the timer
+            ManuallyDrop::new(RtTimer {
+                peri: unsafe { self.peri.clone_unchecked() },
+            })
         }
     }
 

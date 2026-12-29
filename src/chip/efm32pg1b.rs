@@ -184,6 +184,9 @@ interrupts!();
 /// Highest frequency of `HFCLK` for 0 wait states of the flash. Above it, one is needed. (RM 10.3.3)
 pub(crate) const FLASH_WAIT_STATES: [u32; 1] = [25_000_000];
 
+/// Whether `RTCC_LOCK` is written while the clock of the RTCC is off: errata RTCC_E203
+pub(crate) const RTCC_LOCK_WITHOUT_CLOCK: bool = true;
+
 /// The RAM doesn't need wait states
 pub(crate) fn set_ram_wait_states(_hf_clk: u32) {}
 

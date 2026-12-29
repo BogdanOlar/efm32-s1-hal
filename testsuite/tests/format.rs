@@ -82,7 +82,10 @@ mod tests {
         info!("{}", pwm);
         info!("{}", pwm.channels.ch0.into_output(peri!(p, TIMER_3CH_CC0)));
 
-        info!("{}", RtTimer::new(p.Rtcc, Irqs, &rtcc::Config::default()));
+        info!(
+            "{}",
+            RtTimer::new(p.Rtcc, Irqs, &clocks, &rtcc::Config::default())
+        );
     }
 
     #[cfg(not(feature = "efemb"))]
@@ -94,7 +97,12 @@ mod tests {
         let clocks = Cmu::new(p.Cmu).with_lfa_clk(LfClockSource::LfRco).freeze();
         info!(
             "{}",
-            LeTimer::new(p.LeTimer0.reborrow(), Irqs, &timer_le::Config::default())
+            LeTimer::new(
+                p.LeTimer0.reborrow(),
+                Irqs,
+                &clocks,
+                &timer_le::Config::default()
+            )
         );
         info!(
             "{}",

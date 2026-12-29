@@ -3,15 +3,15 @@
 //! [`RtTimer`] drives the RTCC in _normal_ mode: a 32 bit up-counter (`CNT`), ticked by a 15 bit pre-counter
 //! (`PRECNT`) running on `LFECLK`, with three Capture/Compare channels.
 //!
-//! **NOTE**: the RTCC keeps running through a system reset (it's only reset by power loss, pin, or software reset), so
+//! **NOTE**: the RTCC can keep its registers during a reset, depending on the kind of reset and on `RMU_CTRL` (RM 8.3.2), so
 //! [`RtTimer::set_config`] always stops and fully reconfigures it.
 
 #[cfg(feature = "_efemb")]
 pub mod efemb;
 
 use crate::{
-    Registers,
-    cmu::PeripheralClock,
+    Registers, chip,
+    cmu::{ClockOffError, Clocks, PeripheralClock},
     interrupt::{self, typelevel::Interrupt as _},
     pac::{
         msc::vals::Lockkey,
@@ -66,6 +66,8 @@ impl interrupt::typelevel::Handler<interrupt::typelevel::RTCC> for InterruptHand
 }
 
 /// RTCC timer (normal mode)
+///
+/// Dropping it stops the timer, and turns its clock off.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct RtTimer<'d> {
@@ -78,19 +80,19 @@ impl<'d> RtTimer<'d> {
 
     /// Instantiate a RtTimer driver
     ///
-    /// The LFECLK must be enabled before calling this. The `RTCC` interrupt must be bound to [`InterruptHandler`] with
+    /// The timer is stopped, until [`RtTimer::start`]. The `RTCC` interrupt must be bound to [`InterruptHandler`] with
     /// [`crate::bind_interrupts!`], and is enabled in the NVIC.
+    ///
+    /// The timer is clocked by the `LFECLK`, which must be configured, and must not change afterwards. This only fails if
+    /// it's off: the registers of the timer can't be written then.
     pub fn new(
         peri: Peri<'d, peripherals::Rtcc>,
         _irq: impl interrupt::typelevel::Binding<interrupt::typelevel::RTCC, InterruptHandler> + 'd,
+        clocks: &Clocks,
         config: &Config,
-    ) -> Self {
-        Self::new_uninit(peri).with_config(config)
-    }
-
-    /// Instantiate an unitialized RtTimer driver
-    pub(crate) const fn new_uninit(peri: Peri<'d, peripherals::Rtcc>) -> Self {
-        Self { peri }
+    ) -> Result<Self, ClockOffError> {
+        clocks.lfe_clk().ok_or(ClockOffError)?;
+        Ok(Self { peri }.with_config(config))
     }
 
     /// Build the RtTimer instance with the given config
@@ -109,11 +111,17 @@ impl<'d> RtTimer<'d> {
 
         interrupt::typelevel::RTCC::disable();
 
+        // The RTCC survives a system reset, so it may have been locked by a previous run. On some chips, `RTCC_LOCK` must
+        // only be written while the clock of the RTCC is off (errata RTCC_E203).
         PeripheralClock::Rtcc.enable();
-
-        // The RTCC survives a system reset, so it may have been locked by a previous run
-        p.lock()
-            .write(|w| w.set_lockkey(Lockkey::from_bits(Self::UNLOCK_KEY)));
+        if p.lock().read().lockkey() != Lockkey::Unlocked {
+            if chip::RTCC_LOCK_WITHOUT_CLOCK {
+                PeripheralClock::Rtcc.disable();
+            }
+            p.lock()
+                .write(|w| w.set_lockkey(Lockkey::from_bits(Self::UNLOCK_KEY)));
+            PeripheralClock::Rtcc.enable();
+        }
 
         // If CC1 was used as top value, a CCV1TOP wrap may be pending, which would make the first counter tick a wrap
         // to 0 (RM 11.3.1.1). Clear it by letting the counter tick once with a plain configuration.
@@ -130,7 +138,8 @@ impl<'d> RtTimer<'d> {
         }
 
         self.stop();
-        // The RTCC survives a system reset, so calendar mode flags may have been left enabled by a previous run
+        // The RTCC survives a system reset, so calendar mode flags may have been left enabled by a previous run. This
+        // also clears the flags of an earlier driver.
         self.disable_interrupts(Interrupts::ALL);
         self.clear_interrupts(Interrupts::ALL);
 
@@ -142,7 +151,8 @@ impl<'d> RtTimer<'d> {
             w.set_cntpresc(config.prescaler.to_pac());
             w.set_cnttick(config.counter_tick.into());
             w.set_oscfdeten(config.osc_fail_detection);
-            w.set_cntmode(CntMode::Normal.into());
+            // Normal mode, not the calendar
+            w.set_cntmode(false);
         });
         p.precnt().write(|w| w.set_precnt(config.precount));
         p.cnt().write_value(config.count);
@@ -296,16 +306,22 @@ impl<'d> RtTimer<'d> {
         self.peri.regs().ifs().write_value(Ifs(flags.into()));
     }
 
-    /// Clear multiple interrupt flags
+    /// Clear multiple interrupt flags, also the ones which [`RtTimer::interrupt`] hasn't returned yet
     pub fn clear_interrupts(&mut self, flags: Interrupts) {
-        self.peri.regs().ifc().write_value(Ifs(flags.into()));
+        // The interrupt handler doesn't store a new one in between
+        critical_section::with(|_| {
+            self.peri.regs().ifc().write_value(Ifs(flags.into()));
+            #[cfg(feature = "_efemb")]
+            efemb::clear(flags);
+        });
     }
 
     /// Async await for timer interrupt
     ///
+    /// Returns the flags of the enabled interrupts which were raised since the last call, or since they were cleared.
     /// Only interrupts enabled with [`RtTimer::enable_interrupts`] (or [`Config::interrupts`]) will be returned.
     #[cfg(feature = "_efemb")]
-    pub async fn interrupt(&self) -> Interrupts {
+    pub async fn interrupt(&mut self) -> Interrupts {
         efemb::interrupts().await
     }
 
@@ -331,11 +347,24 @@ impl<'d> RtTimer<'d> {
             },
         );
         self.clear_interrupt(flag);
-        self.enable_interrupt(flag);
 
-        while !self.interrupt().await.is_set(flag) {}
+        // Also if the future is dropped
+        let p = self.peri.regs();
+        let flags = Interrupts::new(flag);
+        let _disable =
+            embassy_hal_internal::drop::OnDrop::new(|| p.ien().modify(|w| w.0 &= !flags.0));
+        p.ien().modify(|w| w.0 |= flags.0);
 
-        self.disable_interrupt(flag);
+        // The other flags are kept for `interrupt`
+        efemb::interrupt(flags).await;
+    }
+}
+
+impl Drop for RtTimer<'_> {
+    fn drop(&mut self) {
+        self.stop();
+        self.disable_interrupts(Interrupts::ALL);
+        PeripheralClock::Rtcc.disable();
     }
 }
 
@@ -353,6 +382,11 @@ pub struct Config {
     /// The pre-counter wraps around when it reaches `CC0_CCV[14:0]` (`PRECCV0TOP`)
     pub precount_ccv0_top: bool,
     /// The main counter wraps around on a channel 1 compare match (`CCV1TOP`)
+    ///
+    /// On the EFM32PG1B and EFM32JG1B, this doesn't work with a prescaler: use [`Prescaler::Div1`] (errata RTCC_E201). On the
+    /// EFM32PG12B, EFM32JG12B and EFM32GG11B, the counter can miss the match, and count on, if a register of the RTCC is written
+    /// in the same clock cycle: only use its functions which take `&mut self` while the counter is far from the value of
+    /// channel 1 (errata RTCC_E205).
     pub ccv1_top: bool,
     /// Set the [`Interrupt::OscFail`] flag if no `LFECLK` ticks are detected within one `ULFRCO` cycle (`OSCFDETEN`)
     pub osc_fail_detection: bool,
@@ -449,23 +483,6 @@ pub enum CounterTick {
 impl From<CounterTick> for bool {
     fn from(value: CounterTick) -> Self {
         value == CounterTick::Ccv0Match
-    }
-}
-
-/// Main counter mode (`CNTMODE`)
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum CntMode {
-    /// The main counter (`CNT`) is incremented by 1 on each tick
-    #[default]
-    Normal,
-    /// The main counter is in calendar mode (`TIME`/`DATE`)
-    Calendar,
-}
-
-impl From<CntMode> for bool {
-    fn from(value: CntMode) -> Self {
-        value == CntMode::Calendar
     }
 }
 

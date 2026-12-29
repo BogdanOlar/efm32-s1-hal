@@ -11,6 +11,8 @@ use crate::{
     },
 };
 use defmt::unwrap;
+#[cfg(not(feature = "_board"))]
+use efm32_s1_hal::cmu::HfClkLePrescaler;
 pub use efm32_s1_hal::leuart::Config;
 use efm32_s1_hal::{
     cmu::{ClockConfig, Clocks, Cmu, LfBClockSource},
@@ -25,8 +27,7 @@ use embedded_io::Write;
 #[cfg(feature = "_board")]
 pub const CLOCK_SOURCE: LfBClockSource = LfBClockSource::LfXO(crate::board::LFXO);
 #[cfg(not(feature = "_board"))]
-pub const CLOCK_SOURCE: LfBClockSource =
-    LfBClockSource::HfClkLe(efm32_s1_hal::cmu::HfClkLePrescaler::Div4);
+pub const CLOCK_SOURCE: LfBClockSource = LfBClockSource::HfClkLe(HfClkLePrescaler::Div4);
 
 /// The highest usual rate with 32768 Hz
 pub const RATE: u32 = 9_600;

@@ -90,7 +90,9 @@ mod tests {
             ..Default::default()
         };
         config.channels[0].mode = ChannelMode::Compare;
-        let mut rtc = RtTimer::new(rtcc, Irqs, &config);
+        // SAFETY: the clocks stay as they are
+        let clocks = Cmu::new(unsafe { p.Cmu.clone_unchecked() }).freeze();
+        let mut rtc = unwrap!(RtTimer::new(rtcc, Irqs, &clocks, &config));
         // It would match right after the start otherwise, during the first sleep
         rtc.set_compare(ChannelId::Ch0, u32::MAX);
         rtc.start();

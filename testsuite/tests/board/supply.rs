@@ -16,9 +16,9 @@ efm32_s1_hal::bind_interrupts!(struct Irqs {
 mod tests {
     use crate::Irqs;
     use cortex_m::{asm, peripheral::SCB};
-    use defmt::{assert, info};
+    use defmt::{assert, info, unwrap};
     use efm32_s1_hal::{
-        cmu::{ClockConfig, LfClockSource},
+        cmu::{ClockConfig, Cmu, LfClockSource},
         emu::{Supply, WakeGuard},
         pac::EMU,
         rtcc::{self, ChannelId, ChannelMode, RtTimer},
@@ -47,7 +47,8 @@ mod tests {
             ..Default::default()
         };
         config.channels[0].mode = ChannelMode::Compare;
-        let mut rtc = RtTimer::new(p.Rtcc, Irqs, &config);
+        let clocks = Cmu::new(p.Cmu).freeze();
+        let mut rtc = unwrap!(RtTimer::new(p.Rtcc, Irqs, &clocks, &config));
         rtc.start();
         rtc
     }

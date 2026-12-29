@@ -9,7 +9,7 @@ pub mod pwm;
 
 use crate::{
     Registers,
-    cmu::PeripheralClock,
+    cmu::{ClockOffError, Clocks, PeripheralClock},
     gpio::Pin,
     interrupt::{self, typelevel::Interrupt as _},
     pac::letimer::{regs::Ifs, vals},
@@ -78,8 +78,9 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
     }
 }
 
-/// Low Energy timer
-/// Timer
+/// Low energy timer, which counts time, also in EM2
+///
+/// Dropping it stops the timer, and turns its clock off.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct LeTimer<'d, T: Instance> {
@@ -89,19 +90,19 @@ pub struct LeTimer<'d, T: Instance> {
 impl<'d, T: Instance> LeTimer<'d, T> {
     /// Instantiate a LeTimer driver
     ///
-    /// The timer's interrupt must be bound to [`InterruptHandler`] with [`crate::bind_interrupts!`], and is enabled in
-    /// the NVIC.
+    /// The timer is stopped, until [`LeTimer::start`]. Its interrupt must be bound to [`InterruptHandler`] with
+    /// [`crate::bind_interrupts!`], and is enabled in the NVIC.
+    ///
+    /// The timer is clocked by the `LFACLK`, which must be configured, and must not change afterwards. This only fails if
+    /// it's off: the registers of the timer can't be written then.
     pub fn new(
         peri: Peri<'d, T>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
+        clocks: &Clocks,
         config: &Config,
-    ) -> Self {
-        Self::new_uninit(peri).with_config(config)
-    }
-
-    /// Instantiate an unitialized LeTimer driver
-    pub(crate) const fn new_uninit(peri: Peri<'d, T>) -> Self {
-        Self { peri }
+    ) -> Result<Self, ClockOffError> {
+        clocks.lfa_clk().ok_or(ClockOffError)?;
+        Ok(Self { peri }.with_config(config))
     }
 
     /// Build the LeTimer instance with the given config
@@ -146,6 +147,7 @@ impl<'d, T: Instance> LeTimer<'d, T> {
         // make sure the timer is stopped
         self.wait_for_sync();
         self.disable_interrupts(Interrupts::ALL);
+        // Also the ones of an earlier driver
         self.clear_interrupts(Interrupts::ALL);
         self.peri.regs().routepen().write_value(Default::default());
         self.peri.regs().cnt().write_value(Default::default());
@@ -271,16 +273,22 @@ impl<'d, T: Instance> LeTimer<'d, T> {
         self.peri.regs().ifs().write_value(Ifs(flags.into()));
     }
 
-    /// Clear multiple interrupt flags
+    /// Clear multiple interrupt flags, also the ones which [`LeTimer::interrupt`] hasn't returned yet
     pub fn clear_interrupts(&mut self, flags: Interrupts) {
-        self.peri.regs().ifc().write_value(Ifs(flags.into()));
+        // The interrupt handler doesn't store a new one in between
+        critical_section::with(|_| {
+            self.peri.regs().ifc().write_value(Ifs(flags.into()));
+            #[cfg(feature = "_efemb")]
+            efemb::clear(T::INDEX, flags);
+        });
     }
 
     /// Async await for timer interrupt
     ///
+    /// Returns the flags of the enabled interrupts which were raised since the last call, or since they were cleared.
     /// Only interrupts enabled with [`LeTimer::enable_interrupts`] (or [`Config::interrupts`]) will be returned.
     #[cfg(feature = "_efemb")]
-    pub async fn interrupt(&self) -> Interrupts {
+    pub async fn interrupt(&mut self) -> Interrupts {
         efemb::InterruptsFuture::<T>::new().await
     }
 
@@ -297,6 +305,15 @@ impl<'d, T: Instance> LeTimer<'d, T> {
         while self.peri.regs().syncbusy().read().cmd() {
             nop()
         }
+    }
+}
+
+impl<T: Instance> Drop for LeTimer<'_, T> {
+    fn drop(&mut self) {
+        self.stop();
+        self.wait_for_sync();
+        self.disable_interrupts(Interrupts::ALL);
+        PeripheralClock::LeTimer(T::INDEX).disable();
     }
 }
 

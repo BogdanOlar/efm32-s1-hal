@@ -14,7 +14,7 @@ efm32_s1_hal::bind_interrupts!(struct Irqs {
 #[embedded_test::tests]
 mod tests {
     use crate::Irqs;
-    use defmt::{assert, assert_eq};
+    use defmt::{assert, assert_eq, unwrap};
     use efm32_s1_hal::{
         cmu::{Cmu, LfClockSource},
         gpio::{exti::ExtiInput, Level, Pull},
@@ -98,13 +98,18 @@ mod tests {
     #[test]
     #[timeout(5)]
     fn capture_with_rtcc(p: Peripherals) {
-        let _clocks = Cmu::new(p.Cmu).with_lfe_clk(LfClockSource::LfRco).freeze();
+        let clocks = Cmu::new(p.Cmu).with_lfe_clk(LfClockSource::LfRco).freeze();
         let line = PinId::of(&peri!(p, PIN_EVEN));
         let exti = ExtiInput::new(peri!(p, PIN_EVEN), peri!(p, EXTI_EVEN), Pull::Down, Irqs);
         let mut channels = Prs::new(p.Prs).split();
         peri!(channels, PRS_LAST).set_source(ChSource::Gpio(exti.id()));
 
-        let mut timer = RtTimer::new(p.Rtcc, Irqs, &rtcc::Config::default());
+        let mut timer = unwrap!(RtTimer::new(
+            p.Rtcc,
+            Irqs,
+            &clocks,
+            &rtcc::Config::default()
+        ));
         timer.start();
         // At least 32 ticks
         let wait = || (0..10).for_each(|_| settle());

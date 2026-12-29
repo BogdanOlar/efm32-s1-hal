@@ -185,9 +185,9 @@ be bound. Features which start with `_` are private.
 | `timer`                       | `Timer::new(p.Timer0, Irqs, &config)`                                                    |                          |
 | `timer::delay`                | `Delay::new(p.Timer0, &clocks)`                                                          | `DelayNs`                |
 | `timer::pwm`                  | `Pwm::new(p.Timer0, &clocks, prescaler, ticks)`, then `channels.chN.into_output(pin)`    | `SetDutyCycle`           |
-| `timer_le`                    | `LeTimer::new(p.LeTimer0, Irqs, &config)`                                                |                          |
+| `timer_le`                    | `LeTimer::new(p.LeTimer0, Irqs, &clocks, &config)?`                                      |                          |
 | `timer_le::pwm`               | `Pwm::new(p.LeTimer0, &clocks, ticks)?`, then `.with_out0(pin)` and/or `.with_out1(pin)` | `SetDutyCycle`           |
-| `rtcc`                        | `RtTimer::new(p.Rtcc, Irqs, &config)`                                                    |                          |
+| `rtcc`                        | `RtTimer::new(p.Rtcc, Irqs, &clocks, &config)?`                                          |                          |
 | `acmp`                        | `Acmp::new(p.Acmp0, Irqs, &config)`                                                      |                          |
 | `dma`                         | `Dma::init(p.Ldma, Irqs)`, then `ch0`..`ch7` (EFM32GG11B: `ch23`, EFM32GG12B: `ch11`)    |                          |
 | `usart::spi`                  | `SpiBlocking::new(Parts::new(p.Usart0, clk, tx, rx), &config)`                           | `SpiBus`                 |
@@ -241,6 +241,10 @@ such as WTIMER, USB, ETH or QSPI. Their singletons exist, but do nothing. The EM
   `leuart::InterruptHandler`.
 - LEUART in deep sleep: use the HFRCO as the clock of the CPU. A crystal (HFXO) has to start for each byte, also with the DMA.
 - `Timer`, `Pwm` and `Delay` each take a whole timer, so PWM and delays need two timers.
+- `Timer` in the quadrature mode: its interrupt handler disables the overflow and underflow interrupts when they are raised, since
+  they can't be cleared while the encoder rests (errata TIMER_E202). Clear and enable them again after the counter has moved.
+- `LeTimer::new` and `RtTimer::new` only fail if their clock is off, like the PWM of the low energy timer. All the timers are
+  stopped when their driver is dropped.
 - The PWM drivers also take a frequency in Hz (`new_with_frequency`, `set_frequency`), up to half the clock of the timer. It's
   rounded to a whole number of timer ticks, which makes a difference near the upper end.
 - Deep sleep on the EFM32PG1B and EFM32JG1B: `defmt` logs get lost, since the debug probe can't read the RAM in EM2. Use
