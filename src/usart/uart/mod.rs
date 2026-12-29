@@ -91,7 +91,7 @@ pub use efemb::{RxInterruptHandler, TxInterruptHandler, Uart, UartRx, UartTx};
 use crate::{
     SingleCycleRMW,
     cmu::{Clocks, PeripheralClock},
-    emu::WakeGuard,
+    emu::{HfGuard, HfUser},
     gpio::{Drive, Flex, Pin, Pull},
     pac::usart::{
         Usart,
@@ -426,7 +426,7 @@ struct Receiver<'d, T: Instance> {
     rx: Flex<'d>,
     rts: Option<Flex<'d>>,
     /// A byte can arrive at any time, and the USART doesn't notice it without its clock
-    _guard: WakeGuard,
+    _guard: HfGuard,
 }
 
 impl<'d, T: Instance> Receiver<'d, T> {
@@ -448,7 +448,7 @@ impl<'d, T: Instance> Receiver<'d, T> {
             peri,
             rx,
             rts: None,
-            _guard: WakeGuard::new(),
+            _guard: HfGuard::new(HfUser::UartRx(T::INDEX)),
         }
     }
 

@@ -6,7 +6,12 @@ use super::{
     dma, subtract_timeouts,
 };
 use crate::{
-    chip::I2C_COUNT, cmu::Clocks, dma::Channel, emu::WakeGuard, interrupt, pac::i2c::regs::If,
+    chip::I2C_COUNT,
+    cmu::Clocks,
+    dma::Channel,
+    emu::{HfGuard, HfUser},
+    interrupt,
+    pac::i2c::regs::If,
 };
 use core::{
     future::poll_fn,
@@ -121,8 +126,8 @@ impl<'d, T: Instance> I2c<'d, T> {
 impl<T: Instance, B: Bulk> Transaction<'_, '_, '_, T, B> {
     /// Wait until the transfer is complete
     pub(super) async fn wait(mut self) -> Result<(), Error> {
-        let _guard = WakeGuard::new();
         let index = <T as SealedInstance>::INDEX;
+        let _guard = HfGuard::new(HfUser::I2c(index));
         REMAINING[index].store(self.remaining, Ordering::Relaxed);
 
         poll_fn(|cx| {

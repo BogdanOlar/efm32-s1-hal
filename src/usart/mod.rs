@@ -81,9 +81,24 @@ macro_rules! impl_instances {
                 $crate::serial::impl_port!($tx_irq, $rx_irq);
             }
         )+
+
+        /// Number of USARTs. The instances after them are the UARTs
+        pub(crate) const USART_COUNT: usize = $crate::usart::count_usarts(&[$(stringify!($regs)),+]);
     };
 }
 pub(crate) use impl_instances;
+
+/// How many of the instances with these names are a USART, and not a UART
+pub(crate) const fn count_usarts(names: &[&str]) -> usize {
+    let (mut count, mut n) = (0, 0);
+    while n < names.len() {
+        if let [b'U', b'S', ..] = names[n].as_bytes() {
+            count += 1;
+        }
+        n += 1;
+    }
+    count
+}
 
 /// Pins which can be used as the TX signal of the USART `T`: the data output of an SPI (MOSI) or of a UART
 ///

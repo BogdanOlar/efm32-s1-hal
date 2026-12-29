@@ -159,7 +159,7 @@ be bound. Features which start with `_` are private.
 - **Sleep modes:** the CPU sleeps in EM1 while it waits. With `Config::deep_sleep`, it's EM2 instead (3 to 11 µA on the kits)
   whenever nothing needs the high frequency clocks, or EM3 if the LFXO and the LFRCO are off too. The drivers take care of that:
   a running `Timer` or `Pwm`, a transfer (SPI, I2C, DMA), and a UART receiver keep the chip in EM1. Hold an `emu::WakeGuard` for
-  anything else. The docs of `emu` have the details.
+  anything else. `emu::blockers()` tells what keeps the chip in EM1 at the moment. The docs of `emu` have the details.
 - **Supply voltage:** set `Config::supply` to what the board has. The default, `Supply::Unconfigured`, works with every board, but
   the chip then needs more current than necessary, and only up to 20 mA are allowed. For the kits, use `Supply::DcDcLowNoise`,
   with `Capacitor::Uf1` for the SLSTK3401A and `Capacitor::Uf4_7` for the SLSTK3701A. A setting which doesn't fit the board can
@@ -205,7 +205,7 @@ be bound. Features which start with `_` are private.
 | `prs`                         | `Prs::new(p.Prs).split()`                                                                |                          |
 | `crc`                         | `Crc::new(p.Gpcrc, &algo)`, with an algorithm of 16 or 32 bits                           |                          |
 | `cmu`                         | `Cmu::new(p.Cmu)`                                                                        |                          |
-| `emu`                         | `Config::deep_sleep`, `WakeGuard::new()` to stay in EM1, and `Config::supply`            |                          |
+| `emu`                         | `Config::deep_sleep`, `WakeGuard::new()` to stay in EM1, `blockers()`, `Config::supply`  |                          |
 
 The UART drivers implement `Read` and `Write` of `embedded-io` 0.7, and of `embedded-io-async` 0.7 with an Embassy feature. They also
 work with the UARTs of the Giant Geckos. The baud rate is a value which the clock can reach: `Baud::new(&clocks, 115_200)`. The LEUART
@@ -248,6 +248,8 @@ such as WTIMER, USB, ETH or QSPI. Their singletons exist, but do nothing. The EM
 - All the timers are stopped when their driver is dropped.
 - The PWM drivers also take a frequency in Hz (`new_with_frequency`, `set_frequency`), up to half the clock of the timer. It's
   rounded to a whole number of timer ticks, which makes a difference near the upper end.
+- Deep sleep: if a sleeping chip needs more current than expected, log `emu::blockers()` before it sleeps. It names what keeps
+  the chip in EM1, such as a timer which still runs.
 - Deep sleep on the EFM32PG1B and EFM32JG1B: `defmt` logs get lost, since the debug probe can't read the RAM in EM2. Use
   `deep_sleep: !cortex_m::peripheral::DCB::is_debugger_attached()` to see them.
 - Deep sleep on the EFM32PG1B and EFM32JG1B: the HAL only has the workaround of the errata EMU_E210 for up to 65 °C.
@@ -362,7 +364,8 @@ which needs it.
 - Registers which several drivers share are only changed by the module which owns them, atomically: `cmu::PeripheralClock`
   enables the clock of a peripheral.
 - A driver whose peripheral needs the high frequency clocks while the CPU sleeps keeps the chip in EM1 meanwhile: with
-  `emu::HfUser::start` and `stop`, or with a `WakeGuard` in an async function.
+  `emu::HfUser::start` and `stop`, or with an `emu::HfGuard` in an async function. Each kind of user has its own bit, so that
+  `emu::blockers` can name it. `WakeGuard` is only for the users of the HAL.
 - A pin trait takes the instance too (`usart::TxPin<T>`, `timer::ChannelPin<T, CN>`), since each instance can have its own pins.
 - The types of all the pins and peripherals of a family always exist, so that the tables don't depend on the part. Only the
   fields of `Peripherals` do.

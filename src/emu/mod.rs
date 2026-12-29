@@ -28,9 +28,13 @@
 //!   blocking SPI driver, the transfer lasts until `flush`.
 //! - a receiver of the [UART](crate::usart::uart), as long as it exists, and a transmitter while it sends. After `write` of the
 //!   blocking driver, this lasts until `flush`.
+//! - a driver of the [LEUART](crate::leuart), as long as it exists, if its clock isn't the LFXO or the LFRCO
 //! - a [`WakeGuard`], for everything which the drivers can't know. That's the case for peripherals which are used without a driver
 //!   of the HAL, and for the [PRS](crate::prs), whose signals don't reach their consumers in EM2 and EM3.
 //! - the CPU clock, if it comes from the LFXO or the LFRCO. EM1 needs little then, and the CPU would wake up with another clock.
+//!
+//! [`blockers`] tells which of them are active at the moment, for example in a log. With the feature `profile`,
+//! `tools/live/live.py` shows them over time.
 //!
 //! The other drivers also work in EM2, and can wake up the CPU: the external interrupts of the [pins](crate::gpio::exti), the edges
 //! of the [comparators](crate::acmp), the [`timer_le`](crate::timer_le), the [`rtcc`](crate::rtcc), and the [`leuart`](crate::leuart)
@@ -122,14 +126,25 @@ impl Drop for WakeGuard {
 ///
 /// A driver calls [`HfUser::start`] before its peripheral starts to work, and [`HfUser::stop`] when it's done. Several calls of the
 /// same function in a row are fine. The peripherals which only work while the CPU waits for them don't need this.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub(crate) enum HfUser {
     /// DMA channel
     Dma(u8),
     /// The CPU clock, if it comes from the LFXO or the LFRCO. The CPU would wake up with the HFRCO instead (RM 10.3.2.3)
     SlowCpu,
     Timer(usize),
+    /// A transfer of the SPI, or the UART while it sends
     Usart(usize),
+    /// A receiver of the UART, as long as it exists
+    UartRx(usize),
+    /// A transfer of the async driver
+    #[cfg(feature = "_efemb")]
+    I2c(usize),
+    /// A transmitter whose clock would stop in EM2
+    LeUartTx(usize),
+    /// A receiver whose clock would stop in EM2
+    LeUartRx(usize),
 }
 
 impl HfUser {
@@ -151,30 +166,284 @@ impl HfUser {
         match self {
             // There are up to 24 channels
             Self::Dma(channel) => (CHANNELS, 1 << channel),
-            Self::Timer(index) => (OTHERS, 1 << index),
-            Self::Usart(index) => (OTHERS, 1 << (16 + index)),
-            Self::SlowCpu => (OTHERS, 1 << 30),
+            Self::Timer(index) => (PERIPHERALS, 1 << (TIMERS + index as u32)),
+            #[cfg(feature = "_efemb")]
+            Self::I2c(index) => (PERIPHERALS, 1 << (I2CS + index as u32)),
+            Self::LeUartTx(index) => (PERIPHERALS, 1 << (LEUART_TXS + index as u32)),
+            Self::LeUartRx(index) => (PERIPHERALS, 1 << (LEUART_RXS + index as u32)),
+            Self::SlowCpu => (PERIPHERALS, SLOW_CPU),
+            Self::Usart(index) => (USARTS, 1 << index),
+            Self::UartRx(index) => (USARTS, 1 << (UART_RXS + index as u32)),
         }
     }
 }
 
-/// Bit of [`OTHERS`]: [`crate::Config::deep_sleep`] is off
-const DISABLED: u32 = 1 << 31;
+/// Keeps the chip out of EM2 and EM3 for a driver as long as it exists. Unlike with a [`WakeGuard`], [`blockers`] names the driver
+#[derive(Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub(crate) struct HfGuard(HfUser);
+
+impl HfGuard {
+    /// There can only be one for each user at a time
+    pub(crate) fn new(user: HfUser) -> Self {
+        user.start();
+        Self(user)
+    }
+}
+
+impl Drop for HfGuard {
+    fn drop(&mut self) {
+        self.0.stop();
+    }
+}
+
+/// Number of words of [`REASONS`]
+pub(crate) const REASON_WORDS: usize = 4;
 
 /// Why the chip can't enter EM2 or EM3. It can if all of them are 0
-static REASONS: Mutex<[Cell<u32>; 3]> =
-    Mutex::new([Cell::new(0), Cell::new(DISABLED), Cell::new(0)]);
+///
+/// The profiler writes the lowest 26 bits of each word to its trace, and `tools/live/live.py` knows what they mean.
+static REASONS: Mutex<[Cell<u32>; REASON_WORDS]> = Mutex::new([
+    Cell::new(0),
+    Cell::new(DISABLED),
+    Cell::new(0),
+    Cell::new(0),
+]);
 
 /// Word of [`REASONS`]: the active DMA channels, one per bit
 const CHANNELS: usize = 0;
-/// Word of [`REASONS`]: the other [`HfUser`]s which are active, one per bit, and [`DISABLED`]
-const OTHERS: usize = 1;
+/// Word of [`REASONS`]: the active timers, I2Cs and LEUARTs, one per bit from the positions below on, [`SLOW_CPU`] and [`DISABLED`]
+const PERIPHERALS: usize = 1;
+/// Word of [`REASONS`]: the active USARTs, one per bit, and from [`UART_RXS`] on the ones with a UART receiver
+const USARTS: usize = 2;
 /// Word of [`REASONS`]: number of [`WakeGuard`]s
-const GUARDS: usize = 2;
+const GUARDS: usize = 3;
+
+/// First bit of [`PERIPHERALS`] for the timers, and how many there can be
+const TIMERS: u32 = 0;
+const TIMER_BITS: u32 = 16;
+/// The same for the I2Cs
+const I2CS: u32 = 16;
+const I2C_BITS: u32 = 4;
+/// The same for the LEUARTs: their transmitters, then their receivers
+const LEUART_TXS: u32 = 20;
+const LEUART_RXS: u32 = 22;
+const LEUART_BITS: u32 = 2;
+/// Bit of [`PERIPHERALS`]: see [`HfUser::SlowCpu`]
+const SLOW_CPU: u32 = 1 << 24;
+/// Bit of [`PERIPHERALS`]: [`crate::Config::deep_sleep`] is off
+const DISABLED: u32 = 1 << 25;
+/// First bit of [`USARTS`] for the receivers, which is also the number of bits for each of the two kinds
+const UART_RXS: u32 = 12;
+
+/// Something which keeps the chip out of EM2 and EM3, so that it only sleeps in EM1. See [`blockers`]
+///
+/// With `{}`, it's formatted as its name: `TIMER0`, `UART0 receiver`, `DMA channel 1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Blocker {
+    /// [`Config::deep_sleep`](crate::Config::deep_sleep) is off. The other ones only matter once it's on
+    DeepSleepOff,
+    /// The CPU clock comes from the LFXO or the LFRCO
+    SlowCpuClock,
+    /// A [`Timer`](crate::timer::Timer) runs, or an output of a [`Pwm`](crate::timer::pwm::Pwm) is on. Number of the TIMER
+    Timer(u8),
+    /// A transfer of the [SPI](crate::usart::spi), or the [UART](crate::usart::uart) sends. Number of the USART: the UARTs
+    /// come after the USARTs, so with 6 USARTs, `6` is UART0
+    Usart(u8),
+    /// A receiver of the [UART](crate::usart::uart) exists. Number of the USART, as for [`Blocker::Usart`]
+    UartRx(u8),
+    /// A transfer of the async [I2C](crate::i2c) driver. Number of the I2C
+    I2c(u8),
+    /// A [LEUART](crate::leuart) driver exists, and its clock would stop in EM2. Number of the LEUART
+    LeUart(u8),
+    /// A transfer of the [DMA](crate::dma). Number of the channel
+    Dma(u8),
+    /// This many [`WakeGuard`]s exist
+    WakeGuards(u32),
+}
+
+impl Blocker {
+    /// Name and number of the USART or UART with this number of the HAL
+    fn usart(index: u8) -> (&'static str, u8) {
+        match index.checked_sub(crate::chip::USART_COUNT as u8) {
+            Some(uart) => ("UART", uart),
+            None => ("USART", index),
+        }
+    }
+}
+
+impl core::fmt::Display for Blocker {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        match *self {
+            Self::DeepSleepOff => f.write_str("deep sleep is off"),
+            Self::SlowCpuClock => f.write_str("slow CPU clock"),
+            Self::Timer(index) => write!(f, "TIMER{index}"),
+            Self::Usart(index) => {
+                let (name, number) = Self::usart(index);
+                write!(f, "{name}{number}")
+            }
+            Self::UartRx(index) => {
+                let (name, number) = Self::usart(index);
+                write!(f, "{name}{number} receiver")
+            }
+            Self::I2c(index) => write!(f, "I2C{index}"),
+            Self::LeUart(index) => write!(f, "LEUART{index}"),
+            Self::Dma(channel) => write!(f, "DMA channel {channel}"),
+            Self::WakeGuards(1) => f.write_str("1 WakeGuard"),
+            Self::WakeGuards(count) => write!(f, "{count} WakeGuards"),
+        }
+    }
+}
+
+#[cfg(feature = "defmt")]
+impl defmt::Format for Blocker {
+    fn format(&self, f: defmt::Formatter) {
+        match *self {
+            Self::DeepSleepOff => defmt::write!(f, "deep sleep is off"),
+            Self::SlowCpuClock => defmt::write!(f, "slow CPU clock"),
+            Self::Timer(index) => defmt::write!(f, "TIMER{=u8}", index),
+            Self::Usart(index) => {
+                let (name, number) = Self::usart(index);
+                defmt::write!(f, "{=str}{=u8}", name, number)
+            }
+            Self::UartRx(index) => {
+                let (name, number) = Self::usart(index);
+                defmt::write!(f, "{=str}{=u8} receiver", name, number)
+            }
+            Self::I2c(index) => defmt::write!(f, "I2C{=u8}", index),
+            Self::LeUart(index) => defmt::write!(f, "LEUART{=u8}", index),
+            Self::Dma(channel) => defmt::write!(f, "DMA channel {=u8}", channel),
+            Self::WakeGuards(1) => defmt::write!(f, "1 WakeGuard"),
+            Self::WakeGuards(count) => defmt::write!(f, "{=u32} WakeGuards", count),
+        }
+    }
+}
+
+/// What kept the chip out of EM2 and EM3 when [`blockers`] was called: an iterator over each [`Blocker`]
+///
+/// With `{}`, it's formatted as the list of their names: `[TIMER0, DMA channel 1]`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Blockers {
+    words: [u32; REASON_WORDS],
+    /// The next bit to look at, counted through all the words
+    position: u32,
+}
+
+impl Blockers {
+    /// Whether there is none left. If none was taken out yet, the chip can then enter EM2 or EM3
+    pub fn is_empty(&self) -> bool {
+        let mut rest = *self;
+        rest.next().is_none()
+    }
+
+    /// The blocker of a bit, if there is one
+    fn blocker(&self, word: usize, bit: u32) -> Option<Blocker> {
+        let is_set = |word: usize, bit: u32| self.words[word] & (1 << bit) != 0;
+        if word == GUARDS {
+            let count = self.words[GUARDS];
+            return (bit == 0 && count > 0).then_some(Blocker::WakeGuards(count));
+        }
+        if !is_set(word, bit) {
+            return None;
+        }
+        // The number of an instance whose bits start here
+        let within = |first: u32, count: u32| {
+            (first..first + count)
+                .contains(&bit)
+                .then(|| (bit - first) as u8)
+        };
+        match word {
+            CHANNELS => Some(Blocker::Dma(bit as u8)),
+            USARTS => within(0, UART_RXS)
+                .map(Blocker::Usart)
+                .or(within(UART_RXS, UART_RXS).map(Blocker::UartRx)),
+            _ if 1 << bit == DISABLED => Some(Blocker::DeepSleepOff),
+            _ if 1 << bit == SLOW_CPU => Some(Blocker::SlowCpuClock),
+            _ => within(TIMERS, TIMER_BITS)
+                .map(Blocker::Timer)
+                .or(within(I2CS, I2C_BITS).map(Blocker::I2c))
+                .or(within(LEUART_TXS, LEUART_BITS).map(Blocker::LeUart))
+                // Only once for a LEUART with both
+                .or(within(LEUART_RXS, LEUART_BITS)
+                    .filter(|index| !is_set(PERIPHERALS, LEUART_TXS + *index as u32))
+                    .map(Blocker::LeUart)),
+        }
+    }
+}
+
+impl Iterator for Blockers {
+    type Item = Blocker;
+
+    fn next(&mut self) -> Option<Blocker> {
+        while self.position < 32 * REASON_WORDS as u32 {
+            let (word, bit) = ((self.position / 32) as usize, self.position % 32);
+            self.position += 1;
+            if let Some(blocker) = self.blocker(word, bit) {
+                return Some(blocker);
+            }
+        }
+        None
+    }
+}
+
+impl core::fmt::Debug for Blockers {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_list().entries(*self).finish()
+    }
+}
+
+impl core::fmt::Display for Blockers {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.write_str("[")?;
+        for (n, blocker) in self.enumerate() {
+            write!(f, "{}{blocker}", if n > 0 { ", " } else { "" })?;
+        }
+        f.write_str("]")
+    }
+}
+
+#[cfg(feature = "defmt")]
+impl defmt::Format for Blockers {
+    fn format(&self, f: defmt::Formatter) {
+        // `write!` can only be called once, so the list becomes a slice. More at the same time are unlikely
+        let mut list = [Blocker::DeepSleepOff; 16];
+        let mut rest = *self;
+        let count = list
+            .iter_mut()
+            .zip(&mut rest)
+            .map(|(item, blocker)| *item = blocker)
+            .count();
+        match rest.is_empty() {
+            true => defmt::write!(f, "{}", list[..count]),
+            false => defmt::write!(f, "{} and more", list[..count]),
+        }
+    }
+}
+
+/// What keeps the chip out of EM2 and EM3 right now, so that the CPU would only sleep in EM1
+///
+/// This is for finding out why a program needs more current than expected. It's empty if the chip can enter EM2 or EM3.
+///
+/// ```rust,ignore
+/// // "[TIMER0, DMA channel 1]"
+/// info!("{}", emu::blockers());
+/// if emu::blockers().any(|blocker| matches!(blocker, Blocker::Timer(_))) {
+///     // A timer still runs
+/// }
+/// ```
+///
+/// With the feature `profile`, `tools/live/live.py` shows them for each time in which the CPU slept in EM1.
+pub fn blockers() -> Blockers {
+    critical_section::with(|cs| Blockers {
+        words: REASONS.borrow(cs).each_ref().map(Cell::get),
+        position: 0,
+    })
+}
 
 /// Allow deep sleep from now on
 pub(crate) fn enable_deep_sleep() {
-    update(OTHERS, |users| users & !DISABLED);
+    update(PERIPHERALS, |users| users & !DISABLED);
 }
 
 /// Change a word of [`REASONS`], and choose the mode of the next sleep
@@ -188,7 +457,8 @@ fn update(word: usize, change: impl FnOnce(u32) -> u32) {
         let any = || reasons.iter().fold(0, |any, reason| any | reason.get()) != 0;
 
         let had_reason = any();
-        reasons[word].set(change(reasons[word].get()));
+        let before = reasons[word].get();
+        reasons[word].set(change(before));
         let has_reason = any();
         if had_reason != has_reason {
             set_sleepdeep(!has_reason);

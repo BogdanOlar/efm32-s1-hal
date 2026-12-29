@@ -49,7 +49,7 @@ mod tests {
     use efm32_s1_hal::{
         cmu::{ClockConfig, Clocks, Cmu, HfClkLePrescaler, LfBClockSource, LfClockSource},
         dma::Dma,
-        emu::WakeGuard,
+        emu::{blockers, Blocker, WakeGuard},
         pac::EMU,
         rtcc::{self, ChannelId, ChannelMode, RtTimer},
         timer::{
@@ -149,17 +149,52 @@ mod tests {
         unsafe { (*SCB::PTR).scr.read() & (1 << 2) != 0 }
     }
 
+    /// Whether exactly one thing keeps the chip in EM1, which is this
+    fn is_only_blocker(is_expected: impl Fn(Blocker) -> bool) -> bool {
+        let mut all = blockers();
+        all.next().is_some_and(is_expected) && all.next().is_none()
+    }
+
+    /// Whether this is what keeps the chip in EM1, as it's written to a log
+    fn are_blockers_named(expected: &str) -> bool {
+        use core::fmt::Write;
+
+        /// The first bytes of what is written to it
+        struct Text([u8; 64], usize);
+
+        impl Write for Text {
+            fn write_str(&mut self, text: &str) -> core::fmt::Result {
+                for byte in text.bytes() {
+                    *self.0.get_mut(self.1).ok_or(core::fmt::Error)? = byte;
+                    self.1 += 1;
+                }
+                Ok(())
+            }
+        }
+
+        let mut text = Text([0; 64], 0);
+        write!(text, "{}", blockers()).is_ok() && text.0[..text.1] == *expected.as_bytes()
+    }
+
+    /// What the HAL knows about the next sleep fits to the register
+    fn check_blockers() {
+        assert!(blockers().is_empty() == is_deep_sleep_next());
+    }
+
     /// Without the option, the driver leaves the choice to the user
     #[test]
     #[timeout(5)]
     fn disabled() {
         let mut state = init(false);
         assert!(!state.sleep());
+        assert!(blockers().eq([Blocker::DeepSleepOff]));
 
         // SAFETY: nothing else in the test uses this core peripheral
         let mut core = unsafe { cortex_m::Peripherals::steal() };
         core.SCB.set_sleepdeep();
         let guard = WakeGuard::new();
+        assert!(blockers().eq([Blocker::DeepSleepOff, Blocker::WakeGuards(1)]));
+        assert!(are_blockers_named("[deep sleep is off, 1 WakeGuard]"));
         assert!(state.sleep());
         drop(guard);
         assert!(state.sleep());
@@ -185,12 +220,45 @@ mod tests {
     fn wake_guards() {
         let mut state = init(true);
         assert!(state.sleep());
+        assert!(blockers().is_empty());
+        assert!(blockers().next().is_none());
         let first = WakeGuard::new();
         let second = WakeGuard::new();
         assert!(!state.sleep());
+        assert!(!blockers().is_empty());
+        assert!(blockers().eq([Blocker::WakeGuards(2)]));
         drop(first);
         assert!(!state.sleep());
+        assert!(blockers().eq([Blocker::WakeGuards(1)]));
         drop(second);
+        assert!(state.sleep());
+        check_blockers();
+    }
+
+    /// The names for a log
+    #[test]
+    #[timeout(5)]
+    fn blocker_names() {
+        let mut state = init(true);
+        assert!(are_blockers_named("[]"));
+        let first = WakeGuard::new();
+        assert!(are_blockers_named("[1 WakeGuard]"));
+        let second = WakeGuard::new();
+        assert!(are_blockers_named("[2 WakeGuards]"));
+        drop((first, second));
+
+        // SAFETY: `state` doesn't use the timer and the DMA
+        let p = unsafe { Peripherals::steal() };
+        let mut timer = Timer::new(p.Timer0, Irqs, &timer_config());
+        timer.start();
+        let mut dma = Dma::init(p.Ldma, Irqs);
+        static SRC: [u8; 4] = [1; 4];
+        let mut dst = [0; 4];
+        let transfer = unwrap!(dma.ch2.memory_transfer(&SRC, &mut dst).ok());
+        assert!(are_blockers_named("[DMA channel 2, TIMER0]"));
+        defmt::info!("Keeps the chip in EM1: {}", blockers());
+        drop(transfer);
+        timer.stop();
         assert!(state.sleep());
     }
 
@@ -216,6 +284,10 @@ mod tests {
         for _ in 0..2 {
             timer.start();
             timer.set_count(0);
+            assert!(is_only_blocker(|blocker| matches!(
+                blocker,
+                Blocker::Timer(_)
+            )));
             assert!(!state.sleep());
             let count = u32::from(timer.count());
             // Both can be internal oscillators
@@ -328,7 +400,9 @@ mod tests {
         let mut dst = [0; 64];
         let mut transfer = unwrap!(dma.ch0.memory_transfer(&SRC, &mut dst).ok());
         assert!(!is_deep_sleep_next());
+        assert!(blockers().eq([Blocker::Dma(0)]));
         while transfer.try_resolve().is_none() {}
+        check_blockers();
         assert!(state.sleep());
         drop(transfer);
 
@@ -387,6 +461,8 @@ mod tests {
         let mut words: [u8; 80] = core::array::from_fn(|i| i as u8);
         let mut transfer = unwrap!(spi.transfer_in_place_nb(&mut words));
         assert!(!is_deep_sleep_next());
+        defmt::info!("Keeps the chip in EM1: {}", blockers());
+        assert!(blockers().eq([Blocker::Dma(0), Blocker::Dma(1)]));
         assert!(!state.sleep());
         unwrap!(unwrap!(transfer.try_resolve(), "the transfer isn't done"));
         assert!(state.sleep());
@@ -410,12 +486,21 @@ mod tests {
         let clocks = state.clocks();
         let rx = uart::receiver(&clocks, &uart::pulled_up());
         assert!(!state.sleep());
+        assert!(is_only_blocker(|blocker| matches!(
+            blocker,
+            Blocker::UartRx(_)
+        )));
         drop(rx);
         assert!(state.sleep());
+        check_blockers();
 
         let mut tx = uart::transmitter(&clocks, &uart::Config::default());
         assert!(state.sleep());
         unwrap!(tx.write_all(&[1, 2, 3]));
+        assert!(is_only_blocker(|blocker| matches!(
+            blocker,
+            Blocker::Usart(_)
+        )));
         assert!(!state.sleep());
         unwrap!(tx.flush());
         assert!(state.sleep());
@@ -498,11 +583,21 @@ mod tests {
                 &leuart::loopback(),
             );
             assert!(!state.sleep());
+            // Only once, for both directions
+            assert!(is_only_blocker(|blocker| matches!(
+                blocker,
+                Blocker::LeUart(_)
+            )));
             let (tx, rx) = uart.split();
             drop(tx);
             assert!(!state.sleep());
+            assert!(is_only_blocker(|blocker| matches!(
+                blocker,
+                Blocker::LeUart(_)
+            )));
             drop(rx);
             assert!(state.sleep());
+            check_blockers();
         }
     }
 
@@ -600,7 +695,12 @@ mod tests {
                 let mut write = core::pin::pin!(i2c.write(0x10, &[1, 2, 3]));
                 assert!(poll_once(write.as_mut()).is_pending());
                 assert!(!is_deep_sleep_next());
+                assert!(is_only_blocker(|blocker| matches!(
+                    blocker,
+                    Blocker::I2c(_)
+                )));
             }
+            check_blockers();
             assert!(state.sleep());
 
             // Nothing answers. The executor sleeps meanwhile.

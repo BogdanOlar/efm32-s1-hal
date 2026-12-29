@@ -99,7 +99,7 @@ pub use efemb::{InterruptHandler, LeUart, LeUartRx, LeUartTx};
 use crate::{
     Registers,
     cmu::{self, LfbClock, PeripheralClock},
-    emu::WakeGuard,
+    emu::{HfGuard, HfUser},
     gpio::{Drive, Flex, Pin, Pull},
     interrupt,
     pac::leuart::{
@@ -406,8 +406,8 @@ fn release<T: Instance>(peri: &Peri<'_, T>, disconnect: impl FnOnce(&mut Routepe
 }
 
 /// Keeps the chip in EM1 if the clock of the LEUARTs would stop in EM2
-fn guard() -> Option<WakeGuard> {
-    (!cmu::is_lfb_clk_on_in_em2()).then(WakeGuard::new)
+fn guard(user: HfUser) -> Option<HfGuard> {
+    (!cmu::is_lfb_clk_on_in_em2()).then(|| HfGuard::new(user))
 }
 
 /// What the transmitters have in common
@@ -418,7 +418,7 @@ struct Transmitter<'d, T: Instance> {
     tx: Flex<'d>,
     /// The DMA may have sent something
     uses_dma: bool,
-    _guard: Option<WakeGuard>,
+    _guard: Option<HfGuard>,
 }
 
 impl<'d, T: Instance> Transmitter<'d, T> {
@@ -441,7 +441,7 @@ impl<'d, T: Instance> Transmitter<'d, T> {
             peri,
             tx,
             uses_dma: false,
-            _guard: guard(),
+            _guard: guard(HfUser::LeUartTx(T::INDEX)),
         }
     }
 }
@@ -481,7 +481,7 @@ impl<T: Instance> Drop for Transmitter<'_, T> {
 struct Receiver<'d, T: Instance> {
     peri: Peri<'d, T>,
     rx: Flex<'d>,
-    _guard: Option<WakeGuard>,
+    _guard: Option<HfGuard>,
 }
 
 impl<'d, T: Instance> Receiver<'d, T> {
@@ -499,7 +499,7 @@ impl<'d, T: Instance> Receiver<'d, T> {
         let receiver = Self {
             peri,
             rx,
-            _guard: guard(),
+            _guard: guard(HfUser::LeUartRx(T::INDEX)),
         };
         receiver.turn_on();
         receiver
