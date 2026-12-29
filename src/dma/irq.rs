@@ -60,20 +60,20 @@ fn service(channels: u32) {
     let p = peripherals::Ldma::REGS;
 
     // process any channel error
-    if p.if_().read().error() {
-        let id = ChannelId::from_u8_unchecked(p.status().read().cherror());
-        if channels & id.mask() != 0 {
-            p.ifc().write(|w| {
-                w.0 = id.mask();
-                w.set_error(true)
-            });
-            complete(id, Err(Error::Transfer));
-        }
+    if p.if_().read().error()
+        && let Some(id) = ChannelId::from_u8(p.status().read().cherror())
+        && channels & id.mask() != 0
+    {
+        p.ifc().write(|w| {
+            w.0 = id.mask();
+            w.set_error(true)
+        });
+        complete(id, Err(Error::Transfer));
     }
 
     // process channel done flags
     let flags = p.if_().read().0 & channels;
-    for id in (0..CHANNEL_COUNT as u8).map(ChannelId::from_u8_unchecked) {
+    for id in (0..CHANNEL_COUNT as u8).filter_map(ChannelId::from_u8) {
         if flags & id.mask() != 0 {
             p.ifc().write(|w| w.0 = id.mask());
             complete(id, Ok(()));
@@ -101,7 +101,7 @@ impl interrupt::typelevel::Handler<interrupt::typelevel::LDMA> for InterruptHand
         let all = (1 << CHANNEL_COUNT) - 1;
         // An error is always reported, since its interrupt can't be turned off for one channel
         let failed = match p.if_().read().error() {
-            true => ChannelId::from_u8_unchecked(p.status().read().cherror()).mask(),
+            true => 1 << p.status().read().cherror(),
             false => 0,
         };
         service((p.ien().read().0 & all) | failed);

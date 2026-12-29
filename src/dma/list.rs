@@ -207,9 +207,8 @@ impl<'a> DescList<'a> {
 
                 return Ok(());
             } else {
-                // `self.prev` was determined to be `Some` by the parent `if`, so we should always be able to get a
-                // valid reference to the corresponding location in `self.descriptors`
-                unreachable!();
+                // `self.prev` is always an index of `self.descriptors`, so this doesn't happen
+                return Err(Error::InvalidDescriptorList);
             }
         }
 

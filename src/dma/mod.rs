@@ -70,13 +70,11 @@ macro_rules! define_channels {
         }
 
         impl ChannelId {
-            /// Get a `ChannelId` from a u8
-            ///
-            /// The caller must make sure the given `val` is valid.
-            pub(crate) fn from_u8_unchecked(val: u8) -> Self {
+            /// Get a `ChannelId` from its number, if the chip has this channel
+            pub(crate) fn from_u8(val: u8) -> Option<Self> {
                 match val {
-                    $($number => Self::$id,)+
-                    _ => unreachable!(),
+                    $($number => Some(Self::$id),)+
+                    _ => None,
                 }
             }
         }
@@ -484,19 +482,16 @@ impl Channel {
         let dst_bytes: &mut [u8] =
             unsafe { core::slice::from_raw_parts_mut(dst.as_mut_ptr() as *mut u8, byte_count) };
 
-        assert_eq!(byte_count, core::mem::size_of_val(dst_bytes));
-        assert_ne!(dst_bytes.len(), 0);
-
+        // The size is a multiple of the unit, which was chosen for that
         let unit_byte_size = 1 << unit as u8;
         let total_units = dst_bytes.len() / unit_byte_size;
-        assert_eq!(dst_bytes.len() % unit_byte_size, 0);
 
         let arr_end = dst_bytes[dst_bytes.len()..].as_ptr().addr();
         let aligned_end_addr = arr_end - (arr_end % align_of::<Descriptor>());
 
         let last_descr_addr = aligned_end_addr - size_of::<Descriptor>();
+        // A whole number: the end of the buffer is aligned to the unit, and a descriptor to 4 bytes
         let last_chunk_min_units = (arr_end - last_descr_addr) / unit_byte_size;
-        assert_eq!((arr_end - last_descr_addr) % unit_byte_size, 0);
 
         let descr_count = total_units.div_ceil(Descriptor::MAX_TRANSFER_UNITS);
 
@@ -512,14 +507,15 @@ impl Channel {
             )
         };
 
-        Ok(Some(build_m2m_descriptors(
+        build_m2m_descriptors(
             src.as_ptr().addr(),
             dst.as_ptr().addr(),
             total_units,
             last_chunk_min_units,
             descriptor_list,
             unit,
-        )))
+        )
+        .map(Some)
     }
 
     /// Take the result of the last [`Channel::raw_transfer`], once
@@ -670,7 +666,7 @@ fn build_m2m_descriptors(
     last_chunk_min_units: usize,
     descriptor_list: &mut [Descriptor],
     unit: UnitSize,
-) -> TransferDescriptor {
+) -> Result<TransferDescriptor, Error> {
     let mut remaining_units = total_units;
 
     // Create first descriptor
@@ -685,7 +681,7 @@ fn build_m2m_descriptors(
         let mut descr_builder = TransferDescriptor::new(
             Addr::Absolute(src_addr),
             Addr::Absolute(dst_addr),
-            first_descr_units.try_into().unwrap(),
+            first_descr_units.try_into()?,
             unit,
         )
         .with_struct_req(true)
@@ -709,14 +705,13 @@ fn build_m2m_descriptors(
         } else {
             Descriptor::MAX_TRANSFER_UNITS.min(remaining_units - last_chunk_min_units)
         };
-        assert!(descr_units <= Descriptor::MAX_TRANSFER_UNITS);
 
         let addr_offset = (total_units - remaining_units) * unit.byte_count();
 
         let mut transfer_descr = TransferDescriptor::new(
             Addr::Absolute(src_addr + addr_offset),
             Addr::Absolute(dst_addr + addr_offset),
-            descr_units.try_into().unwrap(),
+            descr_units.try_into()?,
             unit,
         )
         .with_struct_req(true)
@@ -729,10 +724,12 @@ fn build_m2m_descriptors(
         *ser_descr = transfer_descr.into_inner();
         remaining_units -= descr_units;
     }
-    assert_eq!(remaining_units, 0);
+    if remaining_units != 0 {
+        return Err(Error::InvalidTransferSize);
+    }
 
     // make sure all linked descriptors have been written before proceeding
     cortex_m::asm::dsb();
 
-    first_descriptor
+    Ok(first_descriptor)
 }

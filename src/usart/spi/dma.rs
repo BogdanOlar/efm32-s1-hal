@@ -200,7 +200,9 @@ impl<'d, T: Instance> Spi<'d, T> {
         rx_units: usize,
     ) -> Result<(TransferDescriptor, TransferDescriptor), Error> {
         let total_units = tx_units.max(rx_units);
-        assert_ne!(total_units, 0);
+        if total_units == 0 {
+            return Err(Error::Dma(dma::Error::InvalidTransferSize));
+        }
 
         #[cfg(feature = "debug-spi-dma-info")]
         info!("UNIT {:?}", unit);
