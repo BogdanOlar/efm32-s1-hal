@@ -219,8 +219,8 @@ such as WTIMER, USB, ETH or QSPI. Their singletons exist, but do nothing. The EM
 
 - SPI over DMA: the RX channel must have a **lower number** than the TX channel (`dma.ch1` for TX, `dma.ch0` for RX),
   otherwise transfers can hang (errata USART_E203).
-- SPI over DMA on the EFM32GG11B, EFM32PG12B and EFM32JG12B: keep `hf_per_prescaler` at 1. With a slower peripheral clock the
-  transfers can fail, according to the errata USART_E201, which has no workaround.
+- SPI and UART over DMA on the EFM32GG11B, EFM32PG12B and EFM32JG12B: keep `hf_per_prescaler` at 1. With a slower peripheral
+  clock the transfers can fail, according to the errata USART_E201, which has no workaround.
 - DMA on the EFM32PG12B and EFM32JG12B of revision A: the buffers have to be in the first 64 KB of the RAM (errata RAM_E201).
 - The SPI drivers don't control the chip select: use an `Output`, for example with `embedded-hal-bus`.
 - I2C: only as the master, and as the only one on the bus (errata I2C_E203). Both lines need pull-up resistors. The ones of the

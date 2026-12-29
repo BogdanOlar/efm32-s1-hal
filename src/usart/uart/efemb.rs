@@ -283,6 +283,9 @@ impl<'d, T: Instance> UartRx<'d, T> {
     /// Everything else stays the same, also the places of the errors, except if the DMA itself is too late for a byte. This can
     /// happen above 1/16 of the UART's clock, while the DMA also [copies memory](Channel::memory_transfer). The place of
     /// [`Error::Overrun`] is only approximate then.
+    ///
+    /// On the EFM32GG11B, EFM32PG12B and EFM32JG12B, keep the prescaler of the peripheral clock at 1: according to the errata
+    /// USART_E201, transfers over DMA can fail with a slower one. This never happened in the tests on an EFM32GG11B.
     #[must_use]
     pub fn with_dma(mut self, channel: Channel) -> Self {
         let regs = self.receiver.peri.regs();

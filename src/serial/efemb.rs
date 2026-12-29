@@ -627,7 +627,8 @@ impl<T: Port> Drop for Rx<'_, T> {
                 .regs()
                 .disable(T::Block::RX_READY | dma_events::<T::Block>());
             received.stop_dma();
-            received.dma = None;
+            // Nothing points to the buffer of the driver any more. Without one, the interrupt handler takes no bytes
+            *received = Received::new(&mut []);
         });
     }
 }

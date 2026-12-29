@@ -261,6 +261,9 @@ impl<'d, T: Instance> LeUartRx<'d, T> {
     ///
     /// Everything else stays the same, also the places of the errors. The receiver is off for about 0.5 ms meanwhile, so a byte which
     /// arrives at this moment gets lost.
+    ///
+    /// A byte which the DMA can't take keeps its request (RM 17.3.10), which can keep the chip out of EM2 until the program
+    /// reads: while the buffer is full, or while a second error waits behind one which wasn't read yet.
     #[must_use]
     pub fn with_dma(mut self, channel: Channel) -> Self {
         self.receiver.turn_off(true);
