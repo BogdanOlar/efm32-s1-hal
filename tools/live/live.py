@@ -528,6 +528,9 @@ class Trace:
     # Time which a crystal needs at most to start again before the CPU wakes up from EM2 or EM3, and time until the current is
     # low after the CPU fell asleep
     RESTART, SETTLE = 700, 300
+    # Time after which a sleeping chip needs no more current than for the rest of the sleep: the EFM32PG1B with a crystal and the
+    # DC-DC converter needs 0.29 mA for the first 2.8 ms. And how much more than later a chip needs in mA if the probe keeps it up
+    SETTLED, STAYS_UP = 3_500, 0.5
     # A wake-up while the probe was powered is known after this time, since the program waits to be read
     NOTICED = 150_000
     # A longer tick, in us, isn't exact enough to compare it with the samples of the current
@@ -570,8 +573,8 @@ class Trace:
         self.powered, self.last_powered = [], 0
         # The same, also with the ones which were already sent
         self.recent = collections.deque(maxlen=200)
-        # The last known current in EM2 or EM3
-        self.deep_current = None
+        # The last known current in EM2 or EM3, and the start of a sleep which can't tell it
+        self.deep_current, self.doubtful = None, None
         # How much later the current rises than the CPU wakes up from EM2 or EM3. It's negative with a crystal, which starts before
         self.rises = collections.deque(maxlen=15)
         # How many wake-ups weren't read, to find that out, and whether it's one of those now
@@ -1207,10 +1210,35 @@ class Trace:
                 parts.append([start, end])
 
         for start, end in parts:
+            if start < self.last_powered:
+                # The whole sleep was already sent
+                continue
+            if is_deep and start <= asleep + self.SETTLE and asleep < end < awake and waited <= 200:
+                # The probe was powered when the CPU fell asleep, as exactly as the clock of this computer tells, and the program
+                # didn't wait for it: it fell asleep in the middle of a read. After waiting, this was never seen
+                start = min(start, asleep)
+                stays_up = self.stays_up(end, rise)
+                if stays_up is not False:
+                    # Nothing in this sleep tells how much current a sleeping chip needs
+                    self.doubtful = asleep
+                if stays_up and awake < math.inf:
+                    end = awake
             self.last_powered, message = end, {}
             if is_deep and end > asleep and (found := self.without_probe(max(start, asleep), end, asleep, awake, rise)):
                 *message["without"], end = found
             self.recording.add({"probe": [round(start), round(max(start, end))], **message})
+
+    def stays_up(self, end, rise):
+        """Whether the chip went on like with the probe after that was turned off at this moment, until the CPU woke up
+
+        If the probe is powered when the CPU falls asleep, a chip with a crystal keeps it running for this whole sleep.
+        """
+        after = self.current.level(end + 1_000, min(end + 6_000, rise))
+        if None in (after, self.deep_current):
+            # Not known
+            return None
+        # More than a chip needs while it settles
+        return after > self.deep_current + self.STAYS_UP
 
     def without_probe(self, start, end, asleep, awake, rise):
         """What the current would have been: as high as next to the time at which the probe was powered
@@ -1221,13 +1249,22 @@ class Trace:
         current = self.current
         if not current.starts:
             return None
-        before = current.level(max(start - 6_000, asleep + 1_500), start - 1_000)
-        after = current.level(end + 1_000, min(end + 6_000, rise)) if end < awake else None
+        # For the first milliseconds of a sleep, and after the probe was turned off, the chip needs more current than later
+        before = current.level(max(start - 6_000, asleep + self.SETTLED), start - 1_000)
+        after = current.level(end + self.SETTLED, min(end + self.SETTLED + 5_000, rise)) if end < awake else None
+        soon = current.level(end + 1_000, min(end + 6_000, rise)) if end < awake else None
         # There may be too little time on one of the sides, or on both
-        level = next((level for level in (after, before, self.deep_current) if level is not None), None)
+        level = next((level for level in (after, before, self.deep_current, soon) if level is not None), None)
         if level is None:
             return None
-        self.deep_current = level
+        if self.doubtful == asleep:
+            # The probe may have changed this sleep as a whole, see `stays_up`. Then the current next to it isn't the one of a
+            # sleeping chip
+            if self.deep_current is None:
+                return None
+            level = self.deep_current
+        else:
+            self.deep_current = level
 
         def edge(n, step):
             """The samples change slower than the current"""

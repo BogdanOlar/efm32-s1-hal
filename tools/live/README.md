@@ -180,7 +180,8 @@ which are open, and to the ones which are opened later.
 - **Profiler:** the measurement itself takes about 1000 cycles for each poll of a task, and 350 for each interrupt. The trace adds
   about 200 and 70 cycles to that.
 - **Waiting:** when the script wants to read, the program waits for it before it sleeps: for up to about 50 ms until the script
-  comes, and then for as long as it reads. To find the program at the start, the script may also halt the CPU once, for about 5 ms.
+  comes, then for as long as it reads, and 2 ms more, in which the script turns the probe off. To find the program at the start, the
+  script may also halt the CPU once, for about 5 ms.
   After the script was stopped, the program waits up to five more times within about 5 s.
 - **Times:** the rows match the current to about 0.1 ms, which is one sample. At the start, they can be off by up to 0.5 ms: the
   script first has to see three wake-ups which it doesn't disturb. If necessary, it leaves a few of them alone for that.

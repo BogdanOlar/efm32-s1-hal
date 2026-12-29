@@ -74,8 +74,8 @@ impl<const N: usize> defmt::Format for TraceBuffer<N> {
 /// up to about 15 000 events per second.
 ///
 /// The debug probe can only read while the CPU is awake or in EM1. So each time that the script wants to read, the executor of
-/// the thread mode waits for it before the CPU enters EM2 or EM3: for up to about 50 ms until the script comes, and then for as
-/// long as it reads. It stops waiting when a task is ready.
+/// the thread mode waits for it before the CPU enters EM2 or EM3: for up to about 50 ms until the script comes, then for as
+/// long as it reads, and 2 ms more, until the probe is off. It stops waiting when a task is ready.
 /// Without the script, it never waits, except for a few more times after the script was stopped.
 pub fn start_trace<const N: usize>(buffer: &'static TraceBuffer<N>) {
     super::with(|profiler| {
@@ -226,6 +226,8 @@ pub(super) fn executor_start() {
 pub(super) fn wait_for_script() {
     /// 50 ms without a sign of the script
     const TIMEOUT: i32 = (TICK_HZ / 20) as i32;
+    /// 2 ms, in which the script turns the debug probe off after a read
+    const PROBE_OFF: u32 = (TICK_HZ / 500) as u32;
     /// The script was stopped if it misses this many reads
     const MAX_MISSED: u32 = 5;
     static MISSED: AtomicU32 = AtomicU32::new(0);
@@ -272,6 +274,15 @@ pub(super) fn wait_for_script() {
     }
     SINCE.store(0, Relaxed);
     MISSED.store(0, Relaxed);
+
+    // The script turns the debug probe off now. If it's still on when the CPU falls asleep, a chip with a crystal keeps that
+    // running for the whole sleep: 2.6 instead of 0.02 mA on the EFM32PG1B
+    let done = now() as u32;
+    while (now() as u32).wrapping_sub(done) < PROBE_OFF {
+        if IS_TASK_READY.load(Relaxed) {
+            return;
+        }
+    }
 }
 
 /// Whether the CPU waited for the script since the last call
