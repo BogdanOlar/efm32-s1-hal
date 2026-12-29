@@ -202,7 +202,7 @@ be bound. Features which start with `_` are private.
 | `i2c` with an Embassy feature | `I2c::new(p.I2c0, Irqs, &clocks, scl, sda, &config)`                                     | `I2c`, async `I2c`       |
 | `i2c::dma`                    | the same, then `.with_dma(tx_channel, rx_channel)`                                       | `I2c`, async `I2c`       |
 | `prs`                         | `Prs::new(p.Prs).split()`                                                                |                          |
-| `crc`                         | `Driver::new(p.Gpcrc).into_algo_16(&algo)` or `.into_algo_32(&algo)`                     |                          |
+| `crc`                         | `Crc::new(p.Gpcrc, &algo)`, with an algorithm of 16 or 32 bits                           |                          |
 | `cmu`                         | `Cmu::new(p.Cmu)`                                                                        |                          |
 | `emu`                         | `Config::deep_sleep`, `WakeGuard::new()` to stay in EM1, and `Config::supply`            |                          |
 

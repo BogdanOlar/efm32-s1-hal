@@ -14,7 +14,7 @@ mod tests {
             ClockConfig, Cmu, DbgClockSource, HfClockPrescaler, HfClockSource, HfPerClockPrescaler,
             LfBClockSource, LfClockSource,
         },
-        crc,
+        crc::{algos::CRC_16_ARC, Crc},
         pac::CMU,
         prs::Prs,
         timer::{
@@ -98,12 +98,16 @@ mod tests {
     #[test]
     #[timeout(5)]
     fn clock_enable_is_atomic(mut p: Peripherals) {
-        let mut gpcrc = Some(p.Gpcrc);
         let mut crc = None;
         check_no_lost_change(
-            |on| match on {
-                true => crc = gpcrc.take().map(crc::Driver::new),
-                false => gpcrc = crc.take().map(crc::Driver::release),
+            |on| {
+                // The previous driver first
+                crc = None;
+                if on {
+                    // SAFETY: the previous driver was dropped
+                    let gpcrc = unsafe { p.Gpcrc.clone_unchecked() };
+                    crc = Some(Crc::new(gpcrc, &CRC_16_ARC));
+                }
             },
             || CMU.hfbusclken0().read().gpcrc(),
             || {

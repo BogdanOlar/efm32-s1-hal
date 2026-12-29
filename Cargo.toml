@@ -290,7 +290,7 @@ profile = ["_efemb", "dep:embassy-executor"]
 
 #! ### Misc
 
-## Compatibility with the [`crc`](https://github.com/mrhooray/crc-rs) crate, for supported (16 and 32 bit) CRC algorithms
+## Conversions from the 16 bit algorithms of the [`crc`](https://github.com/mrhooray/crc-rs) crate
 crc-lib-compat = ["dep:crc"]
 #! ### Debugging
 #! Pick either *ONE* of the features, or *NONE*.

@@ -5,8 +5,15 @@
 
 #[embedded_test::tests]
 mod tests {
-    use defmt::assert_eq;
-    use efm32_s1_hal::crc::{Algorithm, Driver};
+    use defmt::{assert, assert_eq, unwrap};
+    use efm32_s1_hal::{
+        crc::{
+            algos::{self, lib_compat::WidthError},
+            Algorithm, Crc,
+        },
+        pac::CMU,
+        Peripherals,
+    };
 
     /// Pairs of the same algorithm from the `crc` crate and from the HAL, and its name
     macro_rules! algorithms {
@@ -16,84 +23,95 @@ mod tests {
     }
 
     #[init]
-    fn init() -> Driver {
-        Driver::new(testsuite::init().Gpcrc)
+    fn init() -> Peripherals {
+        testsuite::init()
     }
 
     /// The algorithms of the HAL, and the ones converted from the `crc` crate
     #[test]
-    fn crc16(mut driver: Driver) {
+    fn crc16(p: Peripherals) {
+        let mut crc = Crc::new(p.Gpcrc, &algos::CRC_16_ARC);
         for (lib_algo, hal_algo, name) in CRC16_ALGOS {
             let expected = crc::Crc::<u16>::new(lib_algo);
-            for algo in [hal_algo, &Algorithm::from(*lib_algo)] {
-                let crc = driver.into_algo_16(algo);
+            for algo in [hal_algo, &unwrap!(Algorithm::try_from(*lib_algo).ok())] {
+                crc.set_algorithm(algo);
                 for data in TEST_DATA {
                     crc.update(data.as_bytes());
                     let expected = expected.checksum(data.as_bytes());
                     assert_eq!(crc.finalize(), expected, "{} of '{}'", name, data);
                 }
-                driver = crc.release();
             }
         }
     }
 
     #[test]
-    fn crc32(mut driver: Driver) {
+    fn crc32(p: Peripherals) {
+        let mut crc = Crc::new(p.Gpcrc, &algos::CRC_32_CKSUM);
         for (lib_algo, hal_algo, name) in CRC32_ALGOS {
             let expected = crc::Crc::<u32>::new(lib_algo);
-            let crc = driver.into_algo_32(hal_algo);
+            crc.set_algorithm(hal_algo);
             for data in TEST_DATA {
                 crc.update(data.as_bytes());
                 let expected = expected.checksum(data.as_bytes());
                 assert_eq!(crc.finalize(), expected, "{} of '{}'", name, data);
             }
-            driver = crc.release();
         }
     }
 
-    /// Same CRC should be calculated even if this is done in multiple calls to `update()`
+    /// The CRC is the same if the data comes in several calls of `update()`, also after an unfinished calculation with
+    /// another algorithm
     #[test]
-    fn split_blocking(driver: Driver) {
+    fn split(mut p: Peripherals) {
         let data = "123456789".as_bytes();
 
-        // CRC-16
-        let crc_algo = driver.into_algo_16(&efm32_s1_hal::crc::algos::CRC_16_ARC);
-        crc_algo.update(&data[..data.len() / 2]);
-        crc_algo.update(&data[data.len() / 2..]);
-        let crc = crc_algo.finalize();
-        assert_eq!(crc, 0xbb3d);
+        let mut crc = Crc::new(p.Gpcrc.reborrow(), &algos::CRC_16_MODBUS);
+        crc.update(data);
+        crc.set_algorithm(&algos::CRC_16_ARC);
+        crc.update(&data[..data.len() / 2]);
+        crc.update(&data[data.len() / 2..]);
+        assert_eq!(crc.finalize(), 0xbb3d);
+        drop(crc);
 
-        let driver = crc_algo.release();
-
-        // CRC-32
-        let crc_algo = driver.into_algo_32(&efm32_s1_hal::crc::algos::CRC_32_CKSUM);
+        let mut crc = Crc::new(p.Gpcrc.reborrow(), &algos::CRC_32_CKSUM);
         for b in data {
-            crc_algo.update(&[*b]);
+            crc.update(&[*b]);
         }
-        let crc = crc_algo.finalize();
-        assert_eq!(crc, 0x765e7680);
+        assert_eq!(crc.finalize(), 0x765e7680);
     }
 
-    /// Data width mixing
+    /// Words of more than one byte, as bytes
     #[test]
-    fn data_width_blocking(driver: Driver) {
-        let crc_algo = driver.into_algo_16(&efm32_s1_hal::crc::algos::CRC_16_ARC);
+    fn words(p: Peripherals) {
+        let mut crc = Crc::new(p.Gpcrc, &algos::CRC_16_ARC);
+        // ASCII codes: '0' is `0x30`, '1' is `0x31`, etc.
+        crc.update("0123456789".as_bytes());
+        let expected = crc.finalize();
 
-        // 10 byte u8 array containing ASCII codes: '0' is `0x30`, '1' is `0x31`, '2' is `0x32`, etc.
-        let data1_u8: &[u8] = "0123456789".as_bytes();
+        crc.update(&0x30313233u32.to_be_bytes());
+        crc.update(&0x37363534u32.to_le_bytes());
+        crc.update(&0x3839u16.to_be_bytes());
+        assert_eq!(crc.finalize(), expected);
+    }
 
-        crc_algo.update(data1_u8);
-        let crc_u8 = crc_algo.finalize();
+    /// The `crc` crate has algorithms of less than 16 bits with the same type, which the GPCRC can't calculate
+    #[test]
+    fn narrow_algorithms(_p: Peripherals) {
+        for algo in [crc::CRC_10_ATM, crc::CRC_12_DECT, crc::CRC_15_CAN] {
+            assert_eq!(Algorithm::try_from(algo).err(), Some(WidthError));
+        }
+    }
 
-        // `data1_u8` is essentially "Big Endian" byte order, so we need to account for that to get the same CRC
-        let data2_u32: [u32; 2] = [0x30313233u32.to_be(), 0x34353637u32.to_be()];
-        let data2_u16: u16 = 0x3839u16.to_be();
-
-        crc_algo.update(&data2_u32);
-        crc_algo.update(&[data2_u16]);
-        let crc_mixed = crc_algo.finalize();
-
-        assert_eq!(crc_u8, crc_mixed);
+    /// A dropped driver turns the GPCRC off, and gives the peripheral back
+    #[test]
+    fn drop_and_new(mut p: Peripherals) {
+        for _ in 0..2 {
+            assert!(!CMU.hfbusclken0().read().gpcrc());
+            let mut crc = Crc::new(p.Gpcrc.reborrow(), &algos::CRC_16_ARC);
+            assert!(CMU.hfbusclken0().read().gpcrc());
+            crc.update(b"123456789");
+            assert_eq!(crc.finalize(), 0xbb3d);
+        }
+        assert!(!CMU.hfbusclken0().read().gpcrc());
     }
 
     const TEST_DATA: &[&str] = &[

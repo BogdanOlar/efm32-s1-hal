@@ -10,20 +10,31 @@
 
 use crate::crc::Algorithm;
 
-/// Convert `crc` crate CRC16 algos into this HAL's [`Algorithm<u16>`]
+/// Convert the 16 bit algorithms of the `crc` crate into this HAL's [`Algorithm<u16>`]
 #[cfg(feature = "crc-lib-compat")]
 pub mod lib_compat {
     use crc;
 
-    impl From<crc::Algorithm<u16>> for crate::crc::Algorithm<u16> {
-        fn from(value: crc::Algorithm<u16>) -> Self {
-            Self::new(
+    /// The algorithm of the `crc` crate has less than 16 bits, which the GPCRC can't calculate
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+    pub struct WidthError;
+
+    /// The `crc` crate also uses `Algorithm<u16>` for its algorithms of 10 to 15 bits, such as `CRC_15_CAN`
+    impl TryFrom<crc::Algorithm<u16>> for crate::crc::Algorithm<u16> {
+        type Error = WidthError;
+
+        fn try_from(value: crc::Algorithm<u16>) -> Result<Self, WidthError> {
+            if value.width != 16 {
+                return Err(WidthError);
+            }
+            Ok(Self::new(
                 value.poly,
                 value.init,
                 value.xorout,
                 value.refin,
                 value.refout,
-            )
+            ))
         }
     }
 }
