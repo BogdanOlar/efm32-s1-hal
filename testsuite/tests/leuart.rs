@@ -8,7 +8,7 @@ mod tests {
     use cortex_m::{asm, peripheral::DWT};
     use defmt::{assert, assert_eq, info, unwrap};
     use efm32_s1_hal::{
-        cmu::{Clocks, Cmu, LfBClockSource},
+        cmu::{Clocks, Cmu, HfClkLePrescaler, LfBClockSource},
         interrupt::typelevel::Interrupt,
         leuart::{
             Baud, BaudError, Error, Instance, LeUartBlocking, LeUartRxBlocking, LeUartTxBlocking,
@@ -225,7 +225,7 @@ mod tests {
         for source in [
             LfBClockSource::LfRco,
             LfBClockSource::UlfRco,
-            LfBClockSource::HfClkLe(true),
+            LfBClockSource::HfClkLe(HfClkLePrescaler::Div4),
         ] {
             let clocks = Cmu::new(steal().Cmu).with_lfb_clk(source).freeze();
             let clock = unwrap!(clocks.lfb_clk());

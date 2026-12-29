@@ -47,7 +47,7 @@ mod tests {
     use cortex_m::peripheral::SCB;
     use defmt::{assert, unwrap};
     use efm32_s1_hal::{
-        cmu::{ClockConfig, Clocks, Cmu, LfBClockSource, LfClockSource},
+        cmu::{ClockConfig, Clocks, Cmu, HfClkLePrescaler, LfBClockSource, LfClockSource},
         dma::Dma,
         emu::WakeGuard,
         pac::EMU,
@@ -477,7 +477,10 @@ mod tests {
         drop(uart);
         assert!(state.sleep());
 
-        for source in [LfBClockSource::HfClkLe(true), LfBClockSource::UlfRco] {
+        for source in [
+            LfBClockSource::HfClkLe(HfClkLePrescaler::Div4),
+            LfBClockSource::UlfRco,
+        ] {
             let clocks = Cmu::new(unsafe { state.p.Cmu.clone_unchecked() })
                 .with_lfb_clk(source)
                 .freeze();

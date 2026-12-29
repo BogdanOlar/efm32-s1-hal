@@ -25,7 +25,8 @@ use embedded_io::Write;
 #[cfg(feature = "_board")]
 pub const CLOCK_SOURCE: LfBClockSource = LfBClockSource::LfXO(crate::board::LFXO);
 #[cfg(not(feature = "_board"))]
-pub const CLOCK_SOURCE: LfBClockSource = LfBClockSource::HfClkLe(true);
+pub const CLOCK_SOURCE: LfBClockSource =
+    LfBClockSource::HfClkLe(efm32_s1_hal::cmu::HfClkLePrescaler::Div4);
 
 /// The highest usual rate with 32768 Hz
 pub const RATE: u32 = 9_600;

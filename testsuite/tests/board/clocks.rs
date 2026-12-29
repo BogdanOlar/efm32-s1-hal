@@ -17,8 +17,8 @@ mod tests {
     use defmt::{assert, assert_eq, info, unwrap};
     use efm32_s1_hal::{
         cmu::{
-            ClockConfig, Clocks, Cmu, HfClockPrescaler, HfClockSource, HfPerClockPrescaler,
-            LfBClockSource, LfClockSource,
+            ClockConfig, Clocks, Cmu, HfClkLePrescaler, HfClockPrescaler, HfClockSource,
+            HfPerClockPrescaler, LfBClockSource, LfClockSource,
         },
         pac,
         rtcc::{self, RtTimer},
@@ -157,7 +157,7 @@ mod tests {
             .with_config(&ClockConfig {
                 hf_prescaler: HfClockPrescaler::Div2,
                 hf_per_prescaler: unwrap!(HfPerClockPrescaler::try_from_divider(5).ok()),
-                lfb: Some(LfBClockSource::HfClkLe(true)),
+                lfb: Some(LfBClockSource::HfClkLe(HfClkLePrescaler::Div4)),
                 lfe: Some(LfClockSource::LfXO(LFXO)),
                 ..ClockConfig::hfxo(HFXO)
             })

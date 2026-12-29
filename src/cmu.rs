@@ -57,6 +57,8 @@ pub struct ClockConfig {
     /// Prescaler of the high frequency peripheral clock (`HFPERCLK`)
     pub hf_per_prescaler: HfPerClockPrescaler,
     /// Low frequency A clock source (LETIMER), or `None` to leave it as it is (disabled after reset)
+    ///
+    /// For all the low frequency clocks: [`LfClockSource::LfXO`] also hangs without its crystal.
     pub lfa: Option<LfClockSource>,
     /// Low frequency B clock source (LEUART), or `None` to leave it as it is (disabled after reset)
     pub lfb: Option<LfBClockSource>,
@@ -243,8 +245,9 @@ impl Cmu {
             _ => HfUser::SlowCpu.stop(),
         }
 
+        // `HFCLKLEPRESC` is in the same register
         p.hfpresc()
-            .write(|w| w.set_presc(HfprescPresc::from_bits(prescaler as u8)));
+            .modify(|w| w.set_presc(HfprescPresc::from_bits(prescaler as u8)));
 
         self.update_clocks();
         self
@@ -288,6 +291,9 @@ impl Cmu {
     }
 
     /// Configure the debug clock source.
+    ///
+    /// On the EFM32PG1B and EFM32JG1B, don't use [`DbgClockSource::AuxHfRco`] together with deep sleep: the oscillator has to be
+    /// stopped before the chip enters EM2 (errata DBG_E201), which the HAL doesn't do.
     pub fn with_dbg_clk(self, clk_src: DbgClockSource) -> Self {
         let p = self.peri.regs();
         match clk_src {
@@ -348,10 +354,10 @@ impl Cmu {
             LfBClockSource::UlfRco => {
                 p.lfbclksel().write(|w| w.set_lfb(Lfb::Ulfrco));
             }
-            LfBClockSource::HfClkLe(is_div_4) => {
-                let presc = match is_div_4 {
-                    true => Hfclklepresc::Div4,
-                    false => Hfclklepresc::Div2,
+            LfBClockSource::HfClkLe(prescaler) => {
+                let presc = match prescaler {
+                    HfClkLePrescaler::Div2 => Hfclklepresc::Div2,
+                    HfClkLePrescaler::Div4 => Hfclklepresc::Div4,
                 };
                 p.hfpresc().modify(|w| w.set_hfclklepresc(presc));
                 p.lfbclksel().write(|w| w.set_lfb(Lfb::Hfclkle));
@@ -390,6 +396,8 @@ impl Cmu {
 
     /// Configure the watchdog clock source.
     pub fn with_wdog_clk(mut self, clk_src: LfClockSource) -> Self {
+        // The selection is in a register of the WDOG, which ignores writes without this clock (RM 12.3.1)
+        PeripheralClock::Le.enable();
         let wdog_clk_freq = match clk_src {
             LfClockSource::LfXO(freq) => {
                 self.enable_lfxo_clock();
@@ -414,6 +422,8 @@ impl Cmu {
 
     /// Configure the cryotimer clock source.
     pub fn with_cryo_clk(mut self, clk_src: LfClockSource) -> Self {
+        // The selection is in a register of the CRYOTIMER, which ignores writes without its clock
+        PeripheralClock::CryoTimer.enable();
         let cryo_clk_freq = match clk_src {
             LfClockSource::LfXO(freq) => {
                 self.enable_lfxo_clock();
@@ -454,10 +464,8 @@ impl Cmu {
         let wdog = PeripheralClock::Le
             .is_enabled()
             .then(|| WDOG0.ctrl().read().clksel());
-        let cryo = p
-            .hfperclken0()
-            .read()
-            .cryotimer()
+        let cryo = PeripheralClock::CryoTimer
+            .is_enabled()
             .then(|| CRYOTIMER.ctrl().read().oscsel());
 
         let is_lfxo_used = hf == Selected::Lfxo
@@ -523,6 +531,7 @@ pub(crate) fn is_lfb_clk_on_in_em2() -> bool {
 #[derive(Clone, Copy)]
 pub(crate) enum PeripheralClock {
     Acmp(usize),
+    CryoTimer,
     Gpcrc,
     Gpio,
     I2c(usize),
@@ -555,6 +564,7 @@ impl PeripheralClock {
     pub(crate) fn is_enabled(self) -> bool {
         match self {
             Self::Acmp(n) => Self::REGS.hfperclken0().read().acmp(n),
+            Self::CryoTimer => Self::REGS.hfperclken0().read().cryotimer(),
             Self::Gpcrc => Self::REGS.hfbusclken0().read().gpcrc(),
             Self::Gpio => Self::REGS.hfbusclken0().read().gpio(),
             Self::I2c(n) => Self::REGS.hfperclken0().read().i2c(n),
@@ -591,6 +601,9 @@ impl PeripheralClock {
     fn write(self, enabled: bool) {
         match self {
             Self::Acmp(n) => Self::REGS.hfperclken0().modify(|w| w.set_acmp(n, enabled)),
+            Self::CryoTimer => Self::REGS
+                .hfperclken0()
+                .modify(|w| w.set_cryotimer(enabled)),
             Self::Gpcrc => Self::REGS.hfbusclken0().modify(|w| w.set_gpcrc(enabled)),
             Self::Gpio => Self::REGS.hfbusclken0().modify(|w| w.set_gpio(enabled)),
             Self::I2c(n) => Self::REGS.hfperclken0().modify(|w| w.set_i2c(n, enabled)),
@@ -631,8 +644,7 @@ fn hf_src_clk(p: crate::pac::cmu::Cmu) -> u32 {
 /// Frozen clock configuration snapshot
 ///
 /// Created by [`Cmu::freeze`]. Contains the frequencies of all clock domains after the clock
-/// tree has been configured. The fields are read-only; reconfiguration requires a new [`Cmu`]
-/// driver from [`crate::init`].
+/// tree has been configured. They can't change afterwards, since `freeze` has consumed the [`Cmu`].
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Clocks {
@@ -892,12 +904,12 @@ impl HfPerClockPrescaler {
     }
 }
 
-/// TODO:
+/// Clock of the debug trace (SWO)
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum DbgClockSource {
-    /// High Frequency Rco ()
+    /// Auxiliary high frequency RC oscillator, which this starts
     AuxHfRco,
     /// High Frequency Clock (i.e. the prescaled High Frequency Source Clock)
     HfClk,
@@ -932,9 +944,8 @@ impl LfClockSource {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LfBClockSource {
-    /// High Frequency Clock Low Energy (this is a prescaled HFCLK: if the bool is `false` then
-    /// the divider is `2`, otherwise `4`)
-    HfClkLe(bool),
+    /// High Frequency Clock Low Energy: the `HFBUSCLK`, divided by the prescaler
+    HfClkLe(HfClkLePrescaler),
 
     /// Low Frequency External Oscillator
     LfXO(u32),
@@ -944,6 +955,17 @@ pub enum LfBClockSource {
 
     /// Ultra Low Frequency Rco
     UlfRco,
+}
+
+/// Prescaler of the `HFCLKLE`, for [`LfBClockSource::HfClkLe`]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HfClkLePrescaler {
+    /// Divide by 2, as after reset
+    #[default]
+    Div2,
+    /// Divide by 4
+    Div4,
 }
 
 /// CMU Error

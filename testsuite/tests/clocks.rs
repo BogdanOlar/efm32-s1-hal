@@ -11,8 +11,8 @@ mod tests {
     use defmt::{assert, assert_eq, unwrap};
     use efm32_s1_hal::{
         cmu::{
-            ClockConfig, Cmu, DbgClockSource, HfClockPrescaler, HfClockSource, HfPerClockPrescaler,
-            LfBClockSource, LfClockSource,
+            ClockConfig, Cmu, DbgClockSource, HfClkLePrescaler, HfClockPrescaler, HfClockSource,
+            HfPerClockPrescaler, LfBClockSource, LfClockSource,
         },
         crc::{algos::CRC_16_ARC, Crc},
         pac::CMU,
@@ -52,7 +52,7 @@ mod tests {
             .with_config(&ClockConfig {
                 hf_prescaler: HfClockPrescaler::Div2,
                 hf_per_prescaler: unwrap!(HfPerClockPrescaler::try_from_divider(5).ok()),
-                lfb: Some(LfBClockSource::HfClkLe(true)),
+                lfb: Some(LfBClockSource::HfClkLe(HfClkLePrescaler::Div4)),
                 lfe: Some(LfClockSource::LfRco),
                 ..ClockConfig::default()
             })
@@ -82,15 +82,24 @@ mod tests {
     #[test]
     #[timeout(5)]
     fn lf_clocks_kept(p: Peripherals) {
+        use efm32_s1_hal::pac::{cryotimer::vals::Oscsel, wdog::vals::Clksel, CRYOTIMER, WDOG0};
+
+        // The prescaler of the `HFCLKLE` isn't the one after reset, and it shares a register with the one of the `HFCLK`
         let clocks = Cmu::new(p.Cmu)
-            .with_lfb_clk(LfBClockSource::HfClkLe(false))
+            .with_lfb_clk(LfBClockSource::HfClkLe(HfClkLePrescaler::Div4))
             .with_lfe_clk(LfClockSource::UlfRco)
             .with_wdog_clk(LfClockSource::LfRco)
+            .with_cryo_clk(LfClockSource::UlfRco)
             .with_hf_clk(HfClockSource::HfRco, HfClockPrescaler::Div2)
             .freeze();
-        assert_eq!(clocks.lfb_clk(), Some(HFRCO / 4));
+        assert_eq!(clocks.lfb_clk(), Some(HFRCO / 8));
         assert_eq!(clocks.lfe_clk(), Some(1_000));
         assert_eq!(clocks.wdog_clk(), Some(32_768));
+        assert_eq!(clocks.cryo_clk(), Some(1_000));
+        // These two are selected in registers of their peripherals, which ignore writes without a clock
+        assert!(WDOG0.ctrl().read().clksel() == Clksel::Lfrco);
+        assert!(CRYOTIMER.ctrl().read().oscsel() == Oscsel::Ulfrco);
+        assert!(CMU.status().read().lfrcoens());
     }
 
     /// The drivers enable their clocks in a few shared registers, even if an interrupt handler creates another driver at the
