@@ -305,7 +305,7 @@ impl<'d> RtTimer<'d> {
         self.peri.regs().ifs().write_value(Ifs(flags.into()));
     }
 
-    /// Clear multiple interrupt flags, also the ones which [`RtTimer::interrupt`] hasn't returned yet
+    /// Clear multiple interrupt flags, also the ones which `RtTimer::interrupt` hasn't returned yet
     pub fn clear_interrupts(&mut self, flags: Interrupts) {
         // The interrupt handler doesn't store a new one in between
         critical_section::with(|_| {

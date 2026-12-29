@@ -7,7 +7,7 @@
 //! Disable also disables the inputs of the debug pins, which cuts off the debugger until the next reset.
 //!
 //! When the `use_debug_pins_as_gpio` feature is enabled, port `F` provides a fallible `set_din_dis()` method, which
-//! only succeeds once the debug pins have been released as GPIO pins with [`crate::gpio::debug::release`].
+//! only succeeds once the debug pins have been released as GPIO pins with `gpio::debug::release`.
 
 #[cfg(feature = "use_debug_pins_as_gpio")]
 use crate::gpio::debug::debug_pins_enabled;
