@@ -462,7 +462,7 @@ macro_rules! prs_sources {
             /// Timer 0
             Timer0(signal: TimerSignal),
             /// Timer 1
-            Timer1(signal: TimerSignal),
+            Timer1(signal: TimerSignal4),
             /// Real-Time Counter and Calendar
             Rtcc(signal: rtcc::ChannelId),
             /// Low Energy Timer 0

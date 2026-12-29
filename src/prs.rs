@@ -8,7 +8,7 @@ use crate::{
         regs::{ChCtrl, Ctrl, Routepen, Swlevel, Swpulse},
         vals::{self, ChCtrlSourcesel},
     },
-    peripherals, rtcc, timer,
+    peripherals, rtcc,
     timer_le::{self},
 };
 use embassy_hal_internal::Peri;
@@ -280,7 +280,7 @@ pub enum UsartSignal {
     Cs = 0b110,
 }
 
-/// Timer signals
+/// Signals of the timers which have three Capture/Compare channels ([`crate::timer::Channels3`])
 #[derive(Debug, Default, Clone, Copy)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(u8)]
@@ -290,8 +290,32 @@ pub enum TimerSignal {
     Underflow = 0,
     /// Timer Overflow
     Overflow,
-    /// Timer Capture/Compare
-    Cc(timer::ChannelId),
+    /// Timer Capture/Compare channel 0
+    Cc0,
+    /// Timer Capture/Compare channel 1
+    Cc1,
+    /// Timer Capture/Compare channel 2
+    Cc2,
+}
+
+/// Signals of the timers which have four Capture/Compare channels ([`crate::timer::Channels4`])
+#[derive(Debug, Default, Clone, Copy)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(u8)]
+pub enum TimerSignal4 {
+    /// Timer Underflow
+    #[default]
+    Underflow = 0,
+    /// Timer Overflow
+    Overflow,
+    /// Timer Capture/Compare channel 0
+    Cc0,
+    /// Timer Capture/Compare channel 1
+    Cc1,
+    /// Timer Capture/Compare channel 2
+    Cc2,
+    /// Timer Capture/Compare channel 3
+    Cc3,
 }
 
 /// Pcnt signals
@@ -325,22 +349,57 @@ impl_signal!(
     UsartIrdaSignal,
     UsartSignal,
     PcntSignal,
+    TimerSignal,
+    TimerSignal4,
     timer_le::ChannelId,
     cmu::ClkOutId,
 );
 
-impl Signal for TimerSignal {
-    fn to_pac(self) -> u8 {
-        match self {
-            Self::Underflow => 0,
-            Self::Overflow => 1,
-            Self::Cc(id) => id as u8 + 2,
-        }
-    }
-}
-
 impl Signal for rtcc::ChannelId {
     fn to_pac(self) -> u8 {
         self as u8 + 1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `SIGSEL` of a source
+    fn signal(source: ChSource) -> u8 {
+        source.to_pac().1
+    }
+
+    /// The values of the reference manuals (EFM32PG1: 13.5.11), which are the same for all the chips
+    #[test]
+    fn signals() {
+        assert_eq!(signal(ChSource::Timer0(TimerSignal::Underflow)), 0);
+        assert_eq!(signal(ChSource::Timer0(TimerSignal::Overflow)), 1);
+        assert_eq!(signal(ChSource::Timer0(TimerSignal::Cc0)), 2);
+        assert_eq!(signal(ChSource::Timer0(TimerSignal::Cc2)), 4);
+        // Only `TIMER1` and `WTIMER1` have a fourth channel
+        assert_eq!(signal(ChSource::Timer1(TimerSignal4::Overflow)), 1);
+        assert_eq!(signal(ChSource::Timer1(TimerSignal4::Cc2)), 4);
+        assert_eq!(signal(ChSource::Timer1(TimerSignal4::Cc3)), 5);
+
+        assert_eq!(signal(ChSource::Rtcc(rtcc::ChannelId::Ch0)), 1);
+        assert_eq!(signal(ChSource::Rtcc(rtcc::ChannelId::Ch2)), 3);
+        assert_eq!(signal(ChSource::Adc0(AdcSignal::Scan)), 1);
+        assert_eq!(signal(ChSource::Pcnt0(PcntSignal::CounterDir)), 2);
+        assert_eq!(signal(ChSource::Acmp0), 0);
+    }
+
+    /// The channels and the pins have one source for each 8 of them
+    #[test]
+    fn channels_and_pins() {
+        let (source, signal) = ChSource::Prs(ChannelId::Ch7).to_pac();
+        assert_eq!((source.to_bits(), signal), (1, 7));
+        let (source, signal) = ChSource::Prs(ChannelId::Ch8).to_pac();
+        assert_eq!((source.to_bits(), signal), (2, 0));
+
+        let (source, signal) = ChSource::Gpio(exti::Id::Exti7).to_pac();
+        assert!(source == ChCtrlSourcesel::Gpiol && signal == 7);
+        let (source, signal) = ChSource::Gpio(exti::Id::Exti8).to_pac();
+        assert!(source == ChCtrlSourcesel::Gpioh && signal == 0);
     }
 }

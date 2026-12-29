@@ -702,22 +702,6 @@ impl Prescaler {
     }
 }
 
-/// Timer Capture/Compare Channel ID
-#[derive(Debug, Default, Clone, Copy, Eq, PartialEq, Ord, PartialOrd)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[repr(u8)]
-pub enum ChannelId {
-    /// Timer Capture/Compare Channel 0
-    #[default]
-    Ch0,
-    /// Timer Capture/Compare Channel 1
-    Ch1,
-    /// Timer Capture/Compare Channel 2
-    Ch2,
-    /// Timer Capture/Compare Channel 3
-    Ch3,
-}
-
 /// Timer Compare/Capture channel config
 #[derive(Debug, Default, Clone, Copy)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]

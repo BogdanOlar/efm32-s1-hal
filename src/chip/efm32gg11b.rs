@@ -914,7 +914,7 @@ macro_rules! prs_sources {
             /// Timer 0
             Timer0(signal: TimerSignal),
             /// Timer 1
-            Timer1(signal: TimerSignal),
+            Timer1(signal: TimerSignal4),
             /// Timer 2
             Timer2(signal: TimerSignal),
             /// Timer 3
@@ -928,7 +928,7 @@ macro_rules! prs_sources {
             /// Wide Timer 0
             Wtimer0(signal: TimerSignal),
             /// Wide Timer 1
-            Wtimer1(signal: TimerSignal),
+            Wtimer1(signal: TimerSignal4),
             /// Wide Timer 2
             Wtimer2(signal: TimerSignal),
             /// Wide Timer 3
