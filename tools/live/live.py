@@ -55,8 +55,7 @@ def main():
         if not program:
             parser.error("--flash needs the ELF file")
         os.environ.setdefault("PROBE_RS_CHIP", "EFM32PG1B200F256GM48")
-        subprocess.run(["probe-rs", "download", args.elf], check=True)
-        subprocess.run(["probe-rs", "reset"], check=True)
+        flash(args.elf)
 
     for number in STOP_SIGNALS:
         signal.signal(number, stop)
@@ -107,6 +106,22 @@ def stop(*_):
 
 # ---------------------------------------------------------------------------------------------------------------------------------
 # The debug probe
+
+
+def flash(elf):
+    """Flash and start the program
+
+    A chip which sleeps in EM2 or EM3 sometimes can't be reached, and then stays halted. A connect under reset helps. On the kit of
+    the EFM32GG11B that fails too, but resets the chip, and then the next attempt works.
+    """
+    attempts = ([], ["--connect-under-reset"], [])
+    for number, options in enumerate(attempts):
+        is_last = number == len(attempts) - 1
+        if subprocess.run(["probe-rs", "download", *options, elf], check=is_last).returncode == 0:
+            if subprocess.run(["probe-rs", "reset", *options], check=is_last).returncode == 0:
+                return
+        if not is_last:
+            print("The chip can't be reached: trying again", flush=True)
 
 
 class Probe:
