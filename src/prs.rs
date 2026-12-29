@@ -53,6 +53,8 @@ impl<'d> Prs<'d> {
 macro_rules! define_channels {
     ($($field:ident: $id:ident = $number:literal,)+) => {
         /// Container for all [`crate::prs::Channel`]s
+        #[derive(Debug)]
+        #[cfg_attr(feature = "defmt", derive(defmt::Format))]
         pub struct Channels<'d> {
             $(
                 #[doc = concat!("PRS Channel ", $number)]
@@ -96,6 +98,8 @@ macro_rules! define_channels {
 crate::chip::prs_channels!(define_channels);
 
 /// PRS Channel
+#[derive(Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Channel<'d, const CN: u8> {
     peri: Peri<'d, peripherals::Prs>,
 }

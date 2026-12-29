@@ -8,6 +8,7 @@ use crate::dma::{Channel, ChannelId, Error, Word, irq};
 /// Borrows the channel and the buffers while the transfer is active. Dropping it stops the DMA, so don't pass it to
 /// [`core::mem::forget`] unless the buffers are `'static`: the DMA would go on using them.
 #[derive(Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct ChannelTransfer<'tl, P: TransferParams<'tl>> {
     /// DMA channel
     pub(crate) ch: &'tl mut Channel,

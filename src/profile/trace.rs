@@ -71,7 +71,7 @@ pub fn start_trace<const N: usize>(buffer: &'static TraceBuffer<N>) {
     });
 }
 
-/// `time | (kind << 29), value`
+/// `time, value | (kind << 29)`
 ///
 /// - The cycle counter
 /// - The [`Kind`] in the upper 3 bits, and its value in the others

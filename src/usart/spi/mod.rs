@@ -41,6 +41,8 @@ pub const TX_FILLER_BYTE: u8 = 0xFF;
 const FIFO_SIZE: u8 = 3;
 
 /// Blocking Spi master
+#[derive(Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct SpiBlocking<'d, T: Instance> {
     low_level: SpiLowLevel<'d, T>,
     /// Number of bytes which were sent, but whose received byte wasn't read yet. At most [`FIFO_SIZE`], so that neither
@@ -322,7 +324,7 @@ impl<'d, T: Instance> SpiLowLevel<'d, T> {
     ///
     /// This reconfigures the SPI [`Mode`], [`BitOrder`], loopback flag, synchronous-master sample
     /// delay and baudrate divider in place, without rebuilding the driver. The USART peripheral
-    /// and the pin routing remain fixed (they are bound at build time via [`SpiPins`]).
+    /// and the pin routing remain fixed (they are set by [`Parts::new`]).
     pub fn set_config(&mut self, config: &Config) {
         self.set_mode(config.mode);
         self.set_bit_order(config.bit_order);
@@ -407,11 +409,11 @@ impl<'d, T: Instance> Parts<'d, T> {
 pub enum BitOrder {
     /// Least-significant bit first (`MSBF = 0`).
     ///
-    /// This is the USART's reset default and matches most SPI slaves' expectation.
+    /// This is the USART's reset default. Few SPI devices use it.
     LsbFirst,
     /// Most-significant bit first (`MSBF = 1`).
     ///
-    /// Useful for devices whose datasheet specifies MSB-first framing.
+    /// What most SPI devices expect.
     #[default]
     MsbFirst,
 }
@@ -498,6 +500,7 @@ impl core::error::Error for FrequencyError {}
 /// Every field has a sane default (see [`Config::default`]), so a `Config` is always valid by
 /// construction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Config {
     mode: Mode,
     divider: Divider,

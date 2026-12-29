@@ -255,7 +255,7 @@ impl<'d, T: Instance> LeUartRx<'d, T> {
 
     /// Have the DMA receive the bytes, also in EM2, so that the CPU can sleep meanwhile
     ///
-    /// The DMA fills at least 3/4 of the empty buffer without any help, and then the interrupt handler the rest, until the program
+    /// The DMA fills 3/4 of the empty buffer, rounded down, without any help, and then the interrupt handler the rest, until the program
     /// has read half of it. The driver only uses the first 8192 bytes of a larger buffer, and doesn't use the DMA if there are less
     /// than 4.
     ///

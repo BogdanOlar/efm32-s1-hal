@@ -42,7 +42,7 @@ impl<'d, T: Instance> Spi<'d, T> {
     /// channel. This ensures the RX DMA is serviced before the TX DMA, preventing RX FIFO overflow that can cause
     /// received data to be dropped and the transfer to hang indefinitely.
     ///
-    /// For example, use `into_spi_dma(dma.ch1, dma.ch0)` (TX=ch1, RX=ch0) rather than `into_spi_dma(dma.ch0, dma.ch1)`.
+    /// For example, pass `dma.ch1` as `tx` and `dma.ch0` as `rx`, not the other way round.
     pub fn new(
         pins: Parts<'d, T>,
         config: &Config,
@@ -410,7 +410,8 @@ impl<'stl, T: Instance, TXP: TransferParams<'stl>, RXP: TransferParams<'stl>>
 
     /// Poll the Spi transfer.
     ///
-    /// Will only return the Result once, when the transfer is complete, or when one of its DMA channels has failed.
+    /// Returns the result when the transfer is complete, or when one of its DMA channels has failed. The transfer is over then:
+    /// drop it.
     pub fn try_resolve(&mut self) -> Option<Result<(), Error>> {
         if self.tx_res.is_none() {
             self.tx_res = self.tx.try_resolve();
@@ -487,8 +488,36 @@ pub struct RxParam<'stl, W: Word> {
 }
 impl<'stl, W: Word> TransferParams<'stl> for RxParam<'stl, W> {}
 
+// Only the length: the DMA is using the buffer
+impl<W: Word> core::fmt::Debug for RxParam<'_, W> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "RxParam {{ len: {} }}", self._read.len())
+    }
+}
+
+#[cfg(feature = "defmt")]
+impl<W: Word> defmt::Format for RxParam<'_, W> {
+    fn format(&self, f: defmt::Formatter) {
+        defmt::write!(f, "RxParam {{ len: {} }}", self._read.len())
+    }
+}
+
 /// Spi TX transfer param (the TX buffer)
 pub struct TxParam<'stl, W: Word> {
     pub(crate) _write: &'stl [W],
 }
 impl<'stl, W: Word> TransferParams<'stl> for TxParam<'stl, W> {}
+
+// Only the length: the DMA is using the buffer
+impl<W: Word> core::fmt::Debug for TxParam<'_, W> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "TxParam {{ len: {} }}", self._write.len())
+    }
+}
+
+#[cfg(feature = "defmt")]
+impl<W: Word> defmt::Format for TxParam<'_, W> {
+    fn format(&self, f: defmt::Formatter) {
+        defmt::write!(f, "TxParam {{ len: {} }}", self._write.len())
+    }
+}

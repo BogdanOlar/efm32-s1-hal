@@ -41,7 +41,7 @@ mod tests {
         rtcc::{self, RtTimer},
         timer::{self, delay::Delay, pwm::Pwm, Timer},
         usart::{
-            spi::{dma::Spi, Config, Parts},
+            spi::{dma::Spi, Config, Parts, SpiBlocking},
             uart::{self, UartBlocking},
         },
         Peripherals,
@@ -119,7 +119,9 @@ mod tests {
     #[timeout(5)]
     fn spi_acmp_prs(p: Peripherals) {
         info!("{}", Acmp::new(p.Acmp0, Irqs, &acmp::Config::default()));
-        info!("{}", Prs::new(p.Prs));
+        let prs = Prs::new(p.Prs);
+        info!("{}", prs);
+        info!("{}", prs.split());
 
         let dma = Dma::init(p.Ldma, Irqs);
         let parts = Parts::new(
@@ -129,7 +131,19 @@ mod tests {
             peri!(p, SPI0_RX),
         );
         info!("{}", parts);
-        info!("{}", Spi::new(parts, &Config::default(), dma.ch1, dma.ch0));
+        info!("{}", Config::default());
+        let mut spi = Spi::new(parts, &Config::default(), dma.ch1, dma.ch0);
+        info!("{}", spi);
+        let mut words = [0u8; 4];
+        info!("{}", unwrap!(spi.transfer_in_place_nb(&mut words)));
+
+        let parts = Parts::new(
+            peri!(p, SPI1),
+            peri!(p, SPI1_CLK),
+            peri!(p, SPI1_TX),
+            peri!(p, SPI1_RX),
+        );
+        info!("{}", SpiBlocking::new(parts, &Config::default()));
     }
 
     #[test]

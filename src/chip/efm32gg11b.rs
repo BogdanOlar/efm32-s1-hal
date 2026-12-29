@@ -380,7 +380,7 @@ pub(crate) const RTCC_LOCK_WITHOUT_CLOCK: bool = false;
 pub(crate) fn set_ram_wait_states(hf_clk: u32) {
     let wait = hf_clk > 38_000_000;
     // With `RAMxPREFETCHEN` instead of `RAMxWSEN`, bursts would only wait once, but it doesn't work together with the
-    // ECC (errata CORE_E204)
+    // ECC (errata MSC_E202, called CORE_E204 before)
     crate::pac::MSC.ramctrl().modify(|w| {
         w.set_ram_wsen(0, wait);
         w.set_ram_wsen(1, wait);

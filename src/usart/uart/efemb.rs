@@ -275,7 +275,7 @@ impl<'d, T: Instance> UartRx<'d, T> {
 
     /// Have the DMA receive the bytes, so that they also arrive at high rates, and while the interrupts are late
     ///
-    /// The DMA fills at least 3/4 of the empty buffer without any help, and then the interrupt handler the rest, until the program
+    /// The DMA fills 3/4 of the empty buffer, rounded down, without any help, and then the interrupt handler the rest, until the program
     /// has read half of it. The handler has to run before one more byte has arrived then, so at high rates, the buffer should be
     /// twice as large as what arrives until the program reads it. The driver only uses the first 8192 bytes of a larger one, and
     /// doesn't use the DMA if there are less than 4.
