@@ -173,9 +173,11 @@ be bound. Features which start with `_` are private.
 - With the feature `profile`, a program measures itself: `profile::stats()` returns the time awake, asleep (EM1) and in deep
   sleep (EM2 or EM3), and `profile::tasks()` the time of each task. Both can be logged with `defmt`.
 - `tools/live/live.py` shows the current consumption in the browser, in real time, for any program which runs on a kit. For a
-  program with the feature `profile` which calls `profile::start_trace`, it also shows when each task and interrupt runs, and when
-  the CPU sleeps. The chip can still enter EM2 and EM3 meanwhile. `examples/src/bin/blinky.rs` is such a program, and
-  `tools/live/README.md` tells how to use it.
+  program with the feature `profile` which calls `profile::start_trace`, it also shows when each task and interrupt runs, when
+  the CPU sleeps, and what keeps the chip in EM1. The chip can still enter EM2 and EM3 meanwhile. `examples/src/bin/blinky.rs` is
+  such a program, and `tools/live/README.md` tells how to use it.
+- The script has to be the one of the HAL which the program is built with: the format of the trace has a version, and the
+  script says so if it can't read it.
 
 ### Drivers
 
@@ -335,7 +337,8 @@ which needs it.
 - `src/<module>/mod.rs`: driver. `efemb.rs`: its Embassy parts
 - `src/serial/`: what the drivers of the USART's UART and of the LEUART have in common: buffer, interrupts, DMA. The registers are
   behind the trait `PortRegisters`
-- `src/profile/`: profiler. `trace.rs`: the events for `tools/live/live.py`, which also has to change if their format does
+- `src/profile/`: profiler. `trace.rs`: the events for `tools/live/live.py`. If their format changes, count up its version in
+  the symbol `EFM32_S1_HAL_TRACE_V<n>`, and change the script and `testsuite/tests/profile.rs` too
 - `examples/`: programs for the kits, a separate workspace member. A feature selects the kit
 - `testsuite/`: on-device tests (`embedded-test`), a separate workspace member
   - `tests/`: chip tests, one file per driver. `tests/board/`: board tests

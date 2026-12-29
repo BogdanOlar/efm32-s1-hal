@@ -75,10 +75,14 @@ mod trace {
         pub direction: AtomicU32,
         pub next_alarm: AtomicU32,
         pub read_at: AtomicU32,
+        pub is_new: AtomicU32,
+        pub sync: AtomicU32,
+        pub usarts: AtomicU32,
+        pub tasks: [AtomicU32; profile::MAX_TASKS],
     }
 
     unsafe extern "C" {
-        #[link_name = "EFM32_S1_HAL_TRACE"]
+        #[link_name = "EFM32_S1_HAL_TRACE_V2"]
         static HEADER: Header;
     }
 
@@ -94,18 +98,64 @@ mod trace {
     pub const TASK_END: u32 = 5;
     pub const INTERRUPT_START: u32 = 6;
     pub const INTERRUPT_END: u32 = 7;
+    pub const STAMP: u32 = 8;
+    pub const TICK: u32 = 9;
+    pub const BLOCKERS: u32 = 10;
 
-    /// The cycle counter, the kind and the value of the events in the buffer
-    pub fn events() -> impl Iterator<Item = (u32, u32, u32)> {
+    /// The kind and the value of the words in the buffer
+    pub fn words() -> impl Iterator<Item = (u32, u32)> {
         let written = header().written.load(Relaxed);
         let capacity = header().capacity.load(Relaxed);
         (written.saturating_sub(capacity)..written).map(move |n| {
-            let event =
-                (header().events.load(Relaxed) + 8 * (n % capacity)) as *const [AtomicU32; 2];
-            // SAFETY: the buffer has `capacity` events
-            let [cycles, what] = unsafe { &*event };
-            let what = what.load(Relaxed);
-            (cycles.load(Relaxed), what >> 29, what & (u32::MAX >> 3))
+            let word = (header().events.load(Relaxed) + 4 * (n % capacity)) as *const AtomicU32;
+            // SAFETY: the buffer has `capacity` words
+            let word = unsafe { &*word }.load(Relaxed);
+            (word >> 28, word & (u32::MAX >> 4))
+        })
+    }
+
+    /// What happened at a time
+    #[derive(Clone, Copy)]
+    pub struct Event {
+        /// Value of the cycle counter, of which the lowest 4 bits are missing
+        pub cycles: u32,
+        pub kind: u32,
+        /// The embassy tick, the address of the task, or the number of the interrupt
+        pub value: u32,
+        /// The words of `emu::blockers` for the next sleep
+        pub blockers: [u32; 4],
+    }
+
+    /// The events in the buffer, from the first one on whose time is known
+    pub fn events() -> impl Iterator<Item = Event> {
+        let (mut stamp, mut tick, mut blockers) = (None, None, [0; 4]);
+        words().filter_map(move |(kind, value)| {
+            match kind {
+                STAMP => (stamp, tick, blockers) = (Some(value), None, [0; 4]),
+                TICK => tick = Some(value),
+                BLOCKERS => blockers[(value >> 26) as usize] = value & (u32::MAX >> 6),
+                _ => {}
+            }
+            if kind >= STAMP {
+                return None;
+            }
+            let (id, time) = (value >> 20, value & 0xF_FFFF);
+            let now = stamp?.wrapping_add(time);
+            stamp = Some(now);
+            let value = match kind {
+                WAKE_UP | WAKE_UP_DEEP | SLEEP => {
+                    defmt::unwrap!(tick, "no tick before {}", kind) + id
+                }
+                TASK_START | TASK_END => header().tasks[id as usize].load(Relaxed),
+                INTERRUPT_START | INTERRUPT_END => id,
+                _ => defmt::panic!("word of the kind {}", kind),
+            };
+            Some(Event {
+                cycles: now.wrapping_mul(16),
+                kind,
+                value,
+                blockers,
+            })
         })
     }
 }
@@ -321,9 +371,9 @@ mod tests {
     #[test]
     #[timeout(5)]
     async fn trace(_p: Peripherals) {
-        static TRACE: profile::TraceBuffer<100> = profile::TraceBuffer::new();
+        static TRACE: profile::TraceBuffer<128> = profile::TraceBuffer::new();
         let token = unwrap!(worker(10, 3).ok());
-        let worker = token.id() & (u32::MAX >> 3);
+        let worker = token.id();
         spawner().await.spawn(token);
 
         for deep in [false, true] {
@@ -335,15 +385,30 @@ mod tests {
             set_deep_sleep(false);
 
             let header = trace::header();
-            assert_eq!(header.magic.load(Relaxed), 0x7ACE_0001);
+            assert_eq!(header.magic.load(Relaxed), 0x7ACE_0002);
             assert_eq!(header.tick_hz.load(Relaxed) as u64, embassy_time::TICK_HZ);
             let core_clock = header.core_clock.load(Relaxed);
-            assert!(header.written.load(Relaxed) < header.capacity.load(Relaxed));
+            let written = header.written.load(Relaxed);
+            info!("{} words", written);
+            assert!(written < header.capacity.load(Relaxed));
+            // It starts with the time
+            assert_eq!(unwrap!(trace::words().next()).0, trace::STAMP);
+            assert_eq!(header.sync.load(Relaxed), 0);
 
             // Whatever runs, with the interrupted ones below it
             let (mut running, mut count) = ([(0, 0, 0); 4], 0);
             let (mut is_awake, mut last_tick, mut polls, mut wakeups) = (false, 0, 0, [0; 2]);
-            for (cycles, kind, value) in trace::events() {
+            let mut last_cycles = None;
+            for trace::Event {
+                cycles,
+                kind,
+                value,
+                blockers,
+            } in trace::events()
+            {
+                // An event takes hundreds of cycles
+                assert!(cycles.wrapping_sub(last_cycles.unwrap_or(cycles)) < core_clock);
+                last_cycles = Some(cycles);
                 match kind {
                     trace::WAKE_UP | trace::WAKE_UP_DEEP | trace::SLEEP => {
                         assert_eq!(is_awake, kind == trace::SLEEP);
@@ -353,6 +418,10 @@ mod tests {
                         is_awake = !is_awake;
                         if is_awake {
                             wakeups[usize::from(kind == trace::WAKE_UP_DEEP)] += 1;
+                        } else {
+                            // The tests run without `Config::deep_sleep`, which is the bit 25 of the second word
+                            let expected = if deep { 0 } else { 1 << 25 };
+                            assert_eq!(blockers, [0, expected, 0, 0]);
                         }
                     }
                     trace::TASK_START | trace::INTERRUPT_START => {
@@ -381,35 +450,137 @@ mod tests {
             // The last event is the start of this poll
             assert_eq!(count, 1);
             assert_eq!(wakeups[1] > 0, deep);
+            // The time between two events is short enough
+            let stamps = trace::words().filter(|word| word.0 == trace::STAMP).count();
+            assert_eq!(stamps, 1);
         }
     }
 
-    /// The oldest events are overwritten
+    /// The oldest words are overwritten. The rest can be read from the next time on
     #[test]
     #[timeout(5)]
     async fn trace_wrap(_p: Peripherals) {
-        static TRACE: profile::TraceBuffer<7> = profile::TraceBuffer::new();
+        // Only a power of two is used
+        static TRACE: profile::TraceBuffer<20> = profile::TraceBuffer::new();
         profile::start_trace(&TRACE);
-        for _ in 0..5 {
+        assert_eq!(trace::header().capacity.load(Relaxed), 16);
+        for n in 0..5 {
+            // Each wake-up takes about 6 words. The last two have the time
+            trace::header().sync.store((n >= 3) as u32, Relaxed);
             Timer::after_millis(2).await;
         }
-        assert!(trace::header().written.load(Relaxed) > 20);
-        assert_eq!(trace::events().count(), 7);
+        assert!(trace::header().written.load(Relaxed) > 30);
+        assert_eq!(trace::words().count(), 16);
 
-        let first = unwrap!(trace::events().next()).0;
+        let count = trace::events().count();
+        info!("{} events", count);
+        assert!((4..=14).contains(&count));
+        let first = unwrap!(trace::events().next());
+        assert_eq!(unwrap!(trace::events().last()).kind, trace::TASK_START);
         let mut last = 0;
-        for (cycles, _, _) in trace::events() {
-            assert!(cycles.wrapping_sub(first) >= last);
-            last = cycles.wrapping_sub(first);
+        for event in trace::events() {
+            assert!(event.cycles.wrapping_sub(first.cycles) >= last);
+            last = event.cycles.wrapping_sub(first.cycles);
         }
-        assert_eq!(unwrap!(trace::events().last()).1, trace::TASK_START);
+    }
+
+    /// The script gets the time when it asks for it, and for an event which is too long after the one before
+    #[test]
+    #[timeout(5)]
+    async fn trace_stamps(_p: Peripherals) {
+        static TRACE: profile::TraceBuffer<128> = profile::TraceBuffer::new();
+        profile::start_trace(&TRACE);
+        let header = trace::header();
+        let stamps = || trace::words().filter(|word| word.0 == trace::STAMP).count();
+        Timer::after_millis(2).await;
+        assert_eq!(stamps(), 1);
+
+        header.sync.store(1, Relaxed);
+        Timer::after_millis(2).await;
+        assert_eq!(header.sync.load(Relaxed), 0);
+        assert_eq!(stamps(), 2);
+        Timer::after_millis(2).await;
+        assert_eq!(stamps(), 2);
+
+        // The cycle counter runs in EM1. The time between two events only has 20 bits, in units of 16 cycles. The time driver
+        // can wake up the CPU once per second, and one of the parts is still too long
+        let core_clock = header.core_clock.load(Relaxed) as u64;
+        let ms = 2400 * (16 << 20) / core_clock;
+        let before = trace::events().count();
+        let start = Instant::now();
+        Timer::after_millis(ms).await;
+        let elapsed = start.elapsed().as_millis();
+        assert!(stamps() >= 3);
+        let asleep = unwrap!(trace::events()
+            .skip(before)
+            .find(|event| event.kind == trace::SLEEP));
+        let awake = unwrap!(trace::events()
+            .filter(|event| event.kind == trace::WAKE_UP)
+            .last());
+        let cycles = awake.cycles.wrapping_sub(asleep.cycles) as u64;
+        let slept = Duration::from_micros(cycles * 1_000_000 / core_clock);
+        info!("slept {} of {} ms", slept.as_millis(), elapsed);
+        assert!(is_close(slept, elapsed));
+        // The tick is right too, although it was also too long after the one before
+        let ticks = (awake.value - asleep.value) as u64;
+        let slept = Duration::from_micros(ticks * 1_000_000 / embassy_time::TICK_HZ);
+        assert!(is_close(slept, elapsed));
+    }
+
+    /// The trace tells for each sleep what keeps the chip in EM1
+    #[test]
+    #[timeout(5)]
+    async fn trace_blockers(p: Peripherals) {
+        use efm32_s1_hal::emu::{blockers, WakeGuard};
+
+        static TRACE: profile::TraceBuffer<128> = profile::TraceBuffer::new();
+        /// Bits of the second word of the blockers: TIMER0, and `Config::deep_sleep` is off
+        const TIMER0: u32 = 1 << 0;
+        const DISABLED: u32 = 1 << 25;
+
+        let mut timer = timer::Timer::new(p.Timer0, Irqs, &timer::Config::default());
+        profile::start_trace(&TRACE);
+        Timer::after_millis(2).await;
+        timer.start();
+        info!("Keeps the chip in EM1: {}", blockers());
+        Timer::after_millis(2).await;
+        Timer::after_millis(2).await;
+        let guards = [WakeGuard::new(), WakeGuard::new()];
+        timer.stop();
+        Timer::after_millis(2).await;
+        drop(guards);
+        // Nothing keeps the chip in EM1 here, whatever the HAL knows
+        set_deep_sleep(true);
+        Timer::after_millis(2).await;
+        set_deep_sleep(false);
+        Timer::after_millis(2).await;
+
+        // The time driver may wake up the CPU in between
+        let (mut changes, mut count) = ([[0; 4]; 8], 0);
+        for event in trace::events().filter(|event| event.kind == trace::SLEEP) {
+            if count == 0 || changes[count - 1] != event.blockers {
+                changes[count] = event.blockers;
+                count += 1;
+            }
+        }
+        let expected = [
+            [0, DISABLED, 0, 0],
+            [0, DISABLED | TIMER0, 0, 0],
+            [0, DISABLED, 0, 2],
+            [0; 4],
+            [0, DISABLED, 0, 0],
+        ];
+        assert_eq!(changes[..count], expected);
+        // Only what changed is written: the second word 5 times, and the number of guards twice
+        let words = trace::words().filter(|word| word.0 == trace::BLOCKERS);
+        assert_eq!(words.count(), 7);
     }
 
     /// The CPU waits for `tools/live/live.py` before it enters EM2, for up to 50 ms, unless a task is ready
     #[test]
     #[timeout(5)]
     async fn trace_wait(_p: Peripherals) {
-        static TRACE: profile::TraceBuffer<100> = profile::TraceBuffer::new();
+        static TRACE: profile::TraceBuffer<128> = profile::TraceBuffer::new();
         profile::start_trace(&TRACE);
         let read_at = &trace::header().read_at;
         assert_eq!(read_at.load(Relaxed), 0);

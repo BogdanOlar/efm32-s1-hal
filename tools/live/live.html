@@ -104,9 +104,11 @@ const PROBE = 3;
 /// End of the known current, and of the known events
 let currentEnd = 0, eventsEnd = 0;
 let lost = 0, notice = "";
+/// Whether the program writes more events than the debug probe can read
+let isFast = false;
 
 function reset() {
-  blocks = []; currentEnd = eventsEnd = lost = 0; notice = "";
+  blocks = []; currentEnd = eventsEnd = lost = 0; notice = ""; isFast = false;
   for (const lane of lanes.values()) { lane.starts = []; lane.ends = []; }
 }
 
@@ -160,7 +162,7 @@ function receive(message) {
   if (message.changes) { message.changes.forEach(change); eventsEnd = message.until; notice = ""; }
   if (message.probe) change([PROBE, message.probe[0], message.probe[1]]);
   if (message.without) replace(message.without);
-  if (message.lost) lost += message.lost;
+  if (message.lost) { lost += message.lost; isFast = message.fast; }
   if (message.status) notice = message.status;
   if (message.cut) for (const { ends } of lanes.values()) if (ends.at(-1) === Infinity) ends[ends.length - 1] = eventsEnd;
 }
@@ -379,14 +381,19 @@ function readColors() {
 readColors();
 matchMedia("(prefers-color-scheme: dark)").onchange = readColors;
 
-/// The rows: the first one shows what the CPU does, then one for each task and each interrupt, and the one of the debug probe
+/// The groups of the rows, from the top
+const GROUPS = ["cpu", "blocker", "task", "interrupt", "probe"];
+/// The rows: the first one shows what the CPU does, then one for everything which kept the chip in EM1 while the CPU slept, for
+/// each task and for each interrupt, and the one of the debug probe
 function rows() {
   const all = [...lanes.values()], cpu = all.filter((lane) => lane.group === "cpu");
-  const others = ["task", "interrupt", "probe"].flatMap((group) => all.filter((lane) => lane.group === group));
+  const others = GROUPS.slice(1).flatMap((group) => all.filter((lane) => lane.group === group));
   if (!all.some((lane) => lane.starts.length)) return [];
   return [{ name: "CPU", group: "cpu", lanes: cpu }, ...others.map((lane) => ({ name: lane.name, group: lane.group, lanes: [lane] }))];
 }
-const TITLES = { task: "Tasks", interrupt: "Interrupts" };
+const TITLES = { blocker: "Keeps it in EM1", task: "Tasks", interrupt: "Interrupts" };
+/// A timer can have three rows with its name: what it is comes first where the title of the group isn't next to it
+const fullName = (lane) => lane.group === "cpu" ? `CPU: ${lane.name}` : lane.group === "blocker" ? `${TITLES.blocker}: ${lane.name}` : lane.name;
 /// The rows as they were drawn last, with their `top`, and the `title` above the first one of a group
 let placedRows = [];
 /// Puts the rows below each other. Returns their height
@@ -399,7 +406,8 @@ function placeRows() {
   }
   return top;
 }
-const laneColor = (lane) => lane.group === "cpu" ? colors[["active", "em1", "deep"][lane.id]] : colors[lane.group] ?? colors.axis;
+/// What keeps the chip in EM1 has the color of EM1
+const laneColor = (lane) => lane.group === "cpu" ? colors[["active", "em1", "deep"][lane.id]] : lane.group === "blocker" ? colors.em1 : colors[lane.group] ?? colors.axis;
 
 /// Lowest, highest and average current for each pixel column
 function columns() {
@@ -460,8 +468,9 @@ function drawCurrent(bottom) {
 }
 
 function drawLane(lane, top) {
-  // The bars of the interrupts are lower, with sharp corners
-  const from = end - span, isInterrupt = lane.group === "interrupt", bar = isInterrupt ? 8 : 14, radius = isInterrupt ? 0 : 3;
+  // The bars of the interrupts are lower, with sharp corners. The ones of what keeps the chip in EM1 are as low, and round
+  const from = end - span, isInterrupt = lane.group === "interrupt", isBlocker = lane.group === "blocker";
+  const bar = isInterrupt || isBlocker ? 8 : 14, radius = isInterrupt ? 0 : isBlocker ? 4 : 3;
   context.fillStyle = laneColor(lane);
   let left = null, right = 0;
   const flush = () => {
@@ -608,10 +617,10 @@ function drawPointer(bottom) {
   for (const row of placedRows) for (const lane of row.lanes) {
     const n = search(lane.starts.length, (n) => lane.ends[n] > time - half);
     if (n < lane.starts.length && lane.starts[n] < time + half && time < eventsEnd)
-      lines.push([laneColor(lane), duration(Math.min(lane.ends[n], eventsEnd) - lane.starts[n]), lane.name]);
+      lines.push([laneColor(lane), duration(Math.min(lane.ends[n], eventsEnd) - lane.starts[n]), lane.group === "cpu" ? lane.name : fullName(lane)]);
   }
   const { lane, isStart } = drag?.marker ?? {};
-  const title = [null, `${(time / 1e6).toFixed(Math.max(3, Math.ceil(-Math.log10(half / 1e6))))} s`, lane ? `${isStart ? "start" : "end"} of ${lane.name}` : ""];
+  const title = [null, `${(time / 1e6).toFixed(Math.max(3, Math.ceil(-Math.log10(half / 1e6))))} s`, lane ? `${isStart ? "start" : "end"} of ${lane.group === "cpu" ? lane.name : fullName(lane)}` : ""];
   showTip([title, ...lines], pointer.y - 20);
 }
 
@@ -633,12 +642,13 @@ function update() {
 
   if (document.querySelector("details").open) $("rows").replaceChildren(...rows().flatMap((row) => row.lanes).map((lane) => {
     const { total, longest, count, share } = usage(lane, from, to), line = document.createElement("tr");
-    const cells = [lane.group === "cpu" ? `CPU: ${lane.name}` : lane.name, `${(100 * share).toFixed(share < 0.1 ? 2 : 1)} %`, duration(total), count, count ? duration(total / count) : "", duration(longest)];
+    const cells = [fullName(lane), `${(100 * share).toFixed(share < 0.1 ? 2 : 1)} %`, duration(total), count, count ? duration(total / count) : "", duration(longest)];
     line.append(...cells.map((text) => { const cell = document.createElement("td"); cell.textContent = text; return cell; }));
     return line;
   }));
 
-  const missing = lost ? `, ${lost} events lost: the buffer of the program is too small` : "";
+  const reason = isFast ? "the program writes more of them than the debug probe can read" : "the buffer of the program is too small";
+  const missing = lost ? `, ${lost} events lost: ${reason}` : "";
   $("status").textContent = !isConnected ? "Disconnected: live.py doesn't run" : notice || (latest() ? `${isLive ? "Live" : "Paused"}${missing}` : "Waiting for data");
 }
 
@@ -652,8 +662,8 @@ function exportTrace() {
   for (const lane of rows().flatMap((row) => row.lanes)) {
     // The states of the CPU share one row
     const tid = lane.group === "cpu" ? 1 : lane.id + 1;
-    add({ name: "thread_name", ph: "M", pid: 1, tid, args: { name: lane.group === "cpu" ? "CPU" : lane.name } });
-    add({ name: "thread_sort_index", ph: "M", pid: 1, tid, args: { sort_index: tid + 1000 * ["cpu", "task", "interrupt", "probe"].indexOf(lane.group) } });
+    add({ name: "thread_name", ph: "M", pid: 1, tid, args: { name: lane.group === "cpu" ? "CPU" : fullName(lane) } });
+    add({ name: "thread_sort_index", ph: "M", pid: 1, tid, args: { sort_index: tid + 1000 * GROUPS.indexOf(lane.group) } });
     for (let n = search(lane.starts.length, (n) => lane.ends[n] > from); n < lane.starts.length && lane.starts[n] < to; n++) {
       const dur = Math.min(lane.ends[n], eventsEnd) - lane.starts[n];
       if (dur > 0) add({ name: lane.name, cat: lane.group, ph: "X", pid: 1, tid, ts: lane.starts[n], dur });

@@ -14,8 +14,8 @@
 //! This implements the trace hooks of `embassy-executor`, so nothing else in the program can use them. It works with all
 //! the executors of the program together, also if one of them interrupts another one.
 //!
-//! With [`start_trace`], `tools/live/live.py` can also show in real time what the tasks and the interrupts do, together with the
-//! current consumption of the chip.
+//! With [`start_trace`], `tools/live/live.py` can also show in real time what the tasks and the interrupts do, and what keeps the
+//! chip in EM1, together with its current consumption.
 //!
 //! [`Task::id`] is the address of the task, which `nm -C` finds in the program. It's also what `SpawnToken::id()` returns.
 //!
@@ -23,7 +23,7 @@
 //!
 //! The active time is measured with the cycle counter of the core (`DWT`), and the time asleep with the embassy time
 //! driver, which rounds each sleep to its ticks. The measurement itself takes about 1000 cycles for each poll of a task, which
-//! are 25 µs at 40 MHz, and about 350 cycles for each interrupt.
+//! are 25 µs at 40 MHz, and about 350 cycles for each interrupt. With [`start_trace`], it's about 200 and 70 cycles more.
 //!
 //! - Interrupt handlers count as part of the task which they interrupt, or only as part of [`Stats::active`] if there is none.
 //! - Interrupts are only known if their handlers are bound with [`bind_interrupts!`](crate::bind_interrupts). The others count as
@@ -45,7 +45,7 @@ use core::{cell::RefCell, time::Duration};
 use cortex_m::peripheral::{DCB, DWT};
 use critical_section::Mutex;
 use embassy_time_driver::{TICK_HZ, now};
-use trace::{Event, Kind};
+use trace::Kind;
 
 // The feature `trace` of the executor calls the hooks at the end of this file
 use embassy_executor as _;
@@ -194,6 +194,7 @@ static PROFILER: Mutex<RefCell<Profiler>> = Mutex::new(RefCell::new(Profiler {
     interrupts: 0,
     tasks: [Slot::FREE; MAX_TASKS],
     trace: &[],
+    state: trace::State::NEW,
 }));
 
 fn with<R>(f: impl FnOnce(&mut Profiler) -> R) -> R {
@@ -223,7 +224,8 @@ struct Profiler {
     interrupts: usize,
     tasks: [Slot; MAX_TASKS],
     /// The buffer of [`start_trace`]
-    trace: &'static [Event],
+    trace: &'static [core::sync::atomic::AtomicU32],
+    state: trace::State,
 }
 
 struct Slot {
@@ -280,21 +282,24 @@ impl Profiler {
         self.ran = false;
         let now = now();
         // Without the script, it wouldn't have been awake
-        if trace::has_waited() | EMU.if_().read().em23wakeup() {
+        let was_deep = trace::has_waited() | EMU.if_().read().em23wakeup();
+        if was_deep {
             EMU.ifc().write(|w| w.set_em23wakeup(true));
             self.deep_sleep += now.saturating_sub(self.asleep.max(self.start));
             self.deep_sleeps = self.deep_sleeps.wrapping_add(1);
-            self.record(Kind::WakeUpDeep, now as u32);
-        } else {
-            self.record(Kind::WakeUp, now as u32);
         }
+        let kind = match was_deep {
+            true => Kind::WakeUpDeep,
+            false => Kind::WakeUp,
+        };
+        self.record_sleep(kind, now);
     }
 
     /// Has to be called after the last executor or interrupt handler
     #[inline]
     fn fall_asleep(&mut self) {
         self.asleep = now();
-        self.record(Kind::Sleep, self.asleep as u32);
+        self.record_sleep(Kind::Sleep, self.asleep);
     }
 
     /// The executor which interrupts all the others
@@ -307,6 +312,15 @@ impl Profiler {
     fn current_task(&mut self) -> Option<&mut Slot> {
         let task = (*self.current_executor()?)?;
         self.tasks.get_mut(task)
+    }
+
+    /// The index of the task which runs, for the trace: more than any index if it has no slot
+    #[inline]
+    fn current_index(&mut self) -> u32 {
+        match self.current_executor() {
+            Some(Some(task)) => *task as u32,
+            _ => u32::MAX,
+        }
     }
 
     #[inline]
@@ -357,7 +371,6 @@ impl Profiler {
     #[inline]
     fn task_start(&mut self, id: u32) {
         self.account();
-        self.record(Kind::TaskStart, id);
 
         if !self.ran {
             self.ran = true;
@@ -367,16 +380,22 @@ impl Profiler {
         if let Some(executor) = self.current_executor() {
             *executor = task;
         }
-        if let Some(task) = self.current_task() {
-            task.id = id;
+        if let (Some(index), Some(task)) = (task, self.current_task()) {
+            if task.id == 0 {
+                task.id = id;
+                trace::set_task(index, id);
+            }
             task.polls = task.polls.wrapping_add(1);
         }
+        let index = self.current_index();
+        self.record(Kind::TaskStart, index);
     }
 
     #[inline]
-    fn task_end(&mut self, id: u32) {
+    fn task_end(&mut self) {
         self.account();
-        self.record(Kind::TaskEnd, id);
+        let index = self.current_index();
+        self.record(Kind::TaskEnd, index);
 
         if let Some(task) = self.current_task() {
             task.active += task.poll as u64;
@@ -447,8 +466,8 @@ extern "Rust" fn _embassy_trace_task_exec_begin(_executor: u32, task: u32) {
 }
 
 #[unsafe(no_mangle)]
-extern "Rust" fn _embassy_trace_task_exec_end(_executor: u32, task: u32) {
-    with(|profiler| profiler.task_end(task));
+extern "Rust" fn _embassy_trace_task_exec_end(_executor: u32, _task: u32) {
+    with(|profiler| profiler.task_end());
 }
 
 #[unsafe(no_mangle)]

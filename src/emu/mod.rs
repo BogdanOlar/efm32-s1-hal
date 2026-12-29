@@ -84,6 +84,8 @@ pub use supply::Capacitor;
 pub use supply::Supply;
 
 use core::cell::Cell;
+#[cfg(feature = "profile")]
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use cortex_m::{asm::dsb, peripheral::SCB};
 use critical_section::Mutex;
 
@@ -337,6 +339,12 @@ impl Blockers {
         rest.next().is_none()
     }
 
+    /// The words of [`REASONS`], for the trace of the profiler
+    #[cfg(feature = "profile")]
+    pub(crate) fn words(&self) -> [u32; REASON_WORDS] {
+        self.words
+    }
+
     /// The blocker of a bit, if there is one
     fn blocker(&self, word: usize, bit: u32) -> Option<Blocker> {
         let is_set = |word: usize, bit: u32| self.words[word] & (1 << bit) != 0;
@@ -441,6 +449,21 @@ pub fn blockers() -> Blockers {
     })
 }
 
+/// Whether [`REASONS`] have changed since the profiler asked the last time
+#[cfg(feature = "profile")]
+static HAVE_CHANGED: AtomicBool = AtomicBool::new(true);
+
+/// Whether [`blockers`] may return something else than at the last call of this. Has to be called in a critical section
+#[cfg(feature = "profile")]
+#[inline]
+pub(crate) fn have_blockers_changed() -> bool {
+    let have_changed = HAVE_CHANGED.load(Relaxed);
+    if have_changed {
+        HAVE_CHANGED.store(false, Relaxed);
+    }
+    have_changed
+}
+
 /// Allow deep sleep from now on
 pub(crate) fn enable_deep_sleep() {
     update(PERIPHERALS, |users| users & !DISABLED);
@@ -459,6 +482,10 @@ fn update(word: usize, change: impl FnOnce(u32) -> u32) {
         let had_reason = any();
         let before = reasons[word].get();
         reasons[word].set(change(before));
+        #[cfg(feature = "profile")]
+        if reasons[word].get() != before {
+            HAVE_CHANGED.store(true, Relaxed);
+        }
         let has_reason = any();
         if had_reason != has_reason {
             set_sleepdeep(!has_reason);

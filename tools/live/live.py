@@ -37,6 +37,9 @@ import webbrowser
 
 # How long the page can look back when it's opened or loaded again, in s
 HISTORY = 600
+# The versions of the trace format which this script reads, see `src/profile/trace.rs`. A program with another one was built with
+# another version of the HAL, and needs the script of that version
+FORMATS = (2,)
 
 
 def main():
@@ -342,6 +345,7 @@ def host_time():
 class Program:
     """What the script needs from the ELF file"""
 
+    # Symbol of the header of the trace, which ends with the version of its format: `EFM32_S1_HAL_TRACE_V2`
     TRACE = "EFM32_S1_HAL_TRACE"
 
     def __init__(self, elf):
@@ -360,18 +364,49 @@ class Program:
             if match := re.match(r"([0-9a-f]+) ([0-9a-f]+ )?(\w) (.*)", line):
                 address, length, _, name = match.groups()
                 self.symbols.append((int(address, 16), int(length or "0", 16), name))
-        self.trace = next((address for address, _, name in self.symbols if name == self.TRACE), None)
         self.vectors = next((address for address, _, name in self.symbols if name == "__INTERRUPTS"), None)
+        self.trace = None
+        for address, _, name in self.symbols:
+            if match := re.fullmatch(self.TRACE + r"(?:_V(\d+))?", name):
+                # The first format had no number
+                version = int(match[1] or 1)
+                if version not in FORMATS:
+                    sys.exit(
+                        f"{elf} was built with a version of the HAL whose trace has the format {version}, and this script reads "
+                        f"{' and '.join(map(str, FORMATS))}.\nUse the tools/live/live.py of the HAL which the program was built "
+                        "with, see its README.md."
+                    )
+                self.trace = address
         if self.trace is None:
             print("The program has no trace: build it with the feature `profile`, and call `profile::start_trace`", file=sys.stderr)
+        self.pools = self.task_names()
+
+    def task_names(self):
+        """The memory of the tasks: `(address, length, name)` for each symbol like `app::buttons::task::POOL`
+
+        The name is the function, with as many of the modules before it as it takes to tell it from the other tasks:
+        `buttons::task` and `display::task`, but `blink` if there is no other one.
+        """
+        pools = []
+        for start, length, name in self.symbols:
+            parts = [part for part in name.split("::") if not part.startswith("{")]
+            if parts[-1:] == ["POOL"] and length:
+                # The task of `#[embassy_executor::main]`
+                path = tuple(re.sub("^__embassy_", "", part) for part in parts[:-1])
+                pools.append((start, length, path))
+        named = []
+        for start, length, path in pools:
+            others = [other for _, _, other in pools if other != path]
+            count = next((n for n in range(1, len(path)) if all(other[-n:] != path[-n:] for other in others)), len(path))
+            named.append((start, length, "::".join(path[-count:])))
+        return named
 
     def task(self, address):
-        """Name of the task at this address, such as `blink` for the symbol `app::blink::POOL`"""
-        for start, length, name in self.symbols:
+        """Name of the task at this address, and the start of the memory which it shares with the other tasks of its function"""
+        for start, length, name in self.pools:
             if start <= address < start + length:
-                parts = [part for part in name.split("::") if part != "POOL" and not part.startswith("{")]
-                return re.sub("^__embassy_", "", parts[-1])
-        return f"{address:#010x}"
+                return name, start
+        return f"{address:#010x}", address
 
     def interrupt(self, number):
         """Name of the interrupt with this number, from the vector table"""
@@ -410,10 +445,15 @@ class Trace:
     How long before is measured at a few wake-ups which aren't read. If there are none, then the script leaves some alone.
     """
 
-    MAGIC = 0x7ACE_0001
-    # Offsets of what is written to the header
-    READ_AT, IS_NEW = 36, 40
-    WAKE_UP, WAKE_UP_DEEP, SLEEP, TASK_START, TASK_END, INTERRUPT_START, INTERRUPT_END = range(1, 8)
+    MAGIC = 0x7ACE_0002
+    # Offsets of what is written to the header, and of what is only read once
+    READ_AT, IS_NEW, SYNC, USARTS, TASKS = 36, 40, 44, 48, 52
+    # Number of tasks which the program can tell apart, and what it writes for the other ones
+    MAX_TASKS, OTHER_TASKS = 16, 255
+    # What a word of the buffer is, in its upper 4 bits
+    WAKE_UP, WAKE_UP_DEEP, SLEEP, TASK_START, TASK_END, INTERRUPT_START, INTERRUPT_END, STAMP, TICK, BLOCKERS = range(1, 11)
+    # The time of the events counts this many cycles of the core clock at once
+    CYCLES = 16
     # DWT_CTRL, and the cycle counter after it. The J-Link library returns an old value if only the counter is read
     DWT = 0xE0001000
     # The rows of the page which always exist
@@ -434,8 +474,15 @@ class Trace:
     PULSE_PERIOD, PULSE = 5_000_000, 7_000
     # Shortest time between two halts of the CPU, as long as the trace wasn't found
     HALT_PERIOD = 1_000_000
-    # Number of events in one access, and about how many there should be in one read. These take 25 ms on the EFM32PG1B
-    BLOCK, AT_ONCE = 128, 160
+    # Number of words in one access, and about how many there should be in one read of a program which waits for it. These take
+    # 25 ms on the EFM32PG1B
+    BLOCK, AT_ONCE = 256, 320
+    # Offset of the number of words in the header
+    WRITTEN = 12
+    # A read of a program which doesn't wait for it ends after this time, so that the clocks are compared often enough
+    LONGEST = 40_000
+    # The CPU didn't sleep if it "woke up" after fewer cycles than this: that's the time which the profiler itself takes
+    SHORT = 1_000
     # Smallest drop of the current which counts, in mA
     DROP = 0.2
     # Time which a crystal needs at most to start again before the CPU wakes up from EM2 or EM3, and time until the current is
@@ -464,6 +511,11 @@ class Trace:
     def restart(self):
         """Forget everything about the program, which was started again"""
         self.read = None
+        self.desynchronize()
+        # Address of each task which ran so far, by its number in the events, and whether one of them is missing here
+        self.tasks, self.has_new_task = [], False
+        # The rows of what keeps the chip in EM1 at the moment, with the end of the last sleep at which that was known
+        self.blocking = {}
         # Moments on this computer, with the tick of the chip
         self.ticks = collections.deque(maxlen=60)
         self.newest_tick = None
@@ -500,6 +552,15 @@ class Trace:
         self.last_read = 0, 0
         # How long to wait for the CPU to finish its work
         self.is_asleep, self.patience = False, self.WORK
+        # Whether the last read was at an alarm which was soon after the one before
+        self.was_soon = False
+        # Time which the probe takes for a word, in us
+        self.word_time = 60
+
+    def desynchronize(self):
+        """Some words are missing: the next events can only be understood after the next time stamp"""
+        # Time of the last event, the tick from which the events count theirs, and why the chip can't enter EM2 or EM3
+        self.stamp, self.tick_base, self.blockers = None, None, [0] * 4
 
     def poll(self):
         if self.program.trace is None:
@@ -559,6 +620,7 @@ class Trace:
             header = self.probe.read(self.program.trace, 8)
             if header[0] == self.MAGIC and header[7] in (1, 0xFFFFFFFF) and header == self.probe.read(self.program.trace, 8):
                 _, self.events, self.capacity, _, self.tick_hz, _, self.counter, self.direction = self.header = header
+                self.usarts = self.probe.read(self.program.trace + self.USARTS, 1)[0]
                 self.expected = self.next_read = host_time()
                 # Almost every change of the program moves them
                 handlers = self.program.handlers(0, 32)
@@ -596,44 +658,66 @@ class Trace:
             # What was before isn't interesting, since there are no samples of the current from that time. The last event tells
             # whether the CPU sleeps
             self.read = max(written - 1, 0)
+        if self.stamp is None:
+            # The time stamp comes before the next event, which is after the ones which are read now
+            self.probe.write(self.program.trace + self.SYNC, 1)
         self.core_clock = core_clock
-        until, finished = host_time() + 40_000, math.inf
-        # Also wait for a task which still runs, unless the CPU didn't sleep the last time either
-        while (self.read < written or not self.is_asleep) and host_time() < min(until, finished):
-            start = self.read % self.capacity
-            count = min(written - self.read, self.capacity - start, self.BLOCK)
-            words = self.probe.read(self.events + 8 * start, 2 * count) if count else []
-            # The next alarm is only right once the CPU has nothing else to do
-            magic, _, _, written, _, _, _, _, alarm = self.probe.read(self.program.trace, 9)
-            if magic != self.MAGIC or 0 in words[1::2] or words[:1] == [0]:
-                # It fell asleep meanwhile
+        until, never_sleeps = host_time() + self.LONGEST, self.patience == 0
+        while True:
+            finished = math.inf
+            # Also wait for a task which still runs, unless the CPU didn't sleep the last time either
+            while (self.read != written or not self.is_asleep) and host_time() < min(until, finished):
+                start = self.read % self.capacity
+                # The number of words is one of 32 bits, and the capacity a power of two
+                count = min(written - self.read & 0xFFFFFFFF, self.capacity - start, self.BLOCK)
+                if count >= 64 and host_time() - self.current.last_poll > 3_000:
+                    # The probe only keeps the newest samples, which are 25 ms, and a block of words takes up to 15 ms
+                    self.current.poll()
+                before = host_time()
+                words = self.probe.read(self.events + 4 * start, count) if count else []
+                if count >= 64:
+                    self.word_time = (host_time() - before) / count
+                # The next alarm is only right once the CPU has nothing else to do
+                magic, _, _, written, _, _, _, _, alarm = self.probe.read(self.program.trace, 9)
+                if magic != self.MAGIC or 0 in words:
+                    # It fell asleep meanwhile
+                    return False
+                if written - self.read & 0xFFFFFFFF > self.capacity:
+                    # Some were overwritten meanwhile
+                    self.lose(written)
+                    break
+                for word in words:
+                    self.decode(word)
+                self.read = self.read + count & 0xFFFFFFFF
+                if self.has_new_task:
+                    # While the CPU is awake. If it isn't any more, then there is the next time
+                    tasks = self.probe.read(self.program.trace + self.TASKS, self.MAX_TASKS)
+                    if any(tasks):
+                        self.tasks, self.has_new_task = tasks, False
+                if self.read == written:
+                    finished = min(finished, host_time() + self.patience)
+                if (self.read != written or not self.is_asleep) and host_time() - self.current.last_poll > 10_000:
+                    # The probe only keeps the newest samples. After a short read, there is enough time for them later
+                    self.current.poll()
+            self.patience = self.WORK if self.is_asleep else 0
+            before = host_time()
+            cycles = self.probe.read(self.DWT, 2)[1]
+            between = host_time()
+            tick = self.probe.read(self.counter, 1)[0]
+            now = (between + host_time()) / 2
+            # The header is 0 while the CPU sleeps, like the rest of the memory
+            newest = self.probe.read(self.program.trace + self.WRITTEN, 1)[0]
+            if tick == 0 or newest == 0:
+                # It fell asleep meanwhile, so these aren't the real values
                 return False
-            if written - self.read > self.capacity:
-                # Some were overwritten meanwhile
-                self.cut()
-                self.recording.add({"lost": written - self.read})
-                self.read = written
+            if newest == written or not self.is_waiting() or host_time() > until:
                 break
-            for stamp, what in zip(words[::2], words[1::2]):
-                self.add(stamp, what >> 29, what & 0x1FFFFFFF)
-            self.read += count
-            if self.read == written:
-                finished = min(finished, host_time() + self.patience)
-            if (self.read < written or not self.is_asleep) and host_time() - self.current.last_poll > 10_000:
-                # The probe only keeps the newest samples. After a short read, there is enough time for them later
-                self.current.poll()
-        never_sleeps, self.patience = self.patience == 0, self.WORK if self.is_asleep else 0
-        if self.read < written or not self.is_asleep:
+            # It woke up once more while it waited to be read. The alarm from before that isn't its next one any more
+            written = newest
+        is_behind = self.read != written
+        if is_behind or not self.is_asleep:
             # Not known
             alarm = None
-        before = host_time()
-        cycles = self.probe.read(self.DWT, 2)[1]
-        between = host_time()
-        tick = self.probe.read(self.counter, 1)[0]
-        now = (between + host_time()) / 2
-        if tick == 0 or self.probe.read(self.program.trace, 1)[0] != self.MAGIC:
-            # It fell asleep meanwhile, so these aren't the real values
-            return False
         self.reference = ((before + between) / 2, cycles)
         if self.waiting and self.is_asleep:
             # It waited for this, so the cycle counter is still running, and the current isn't low yet
@@ -642,20 +726,40 @@ class Trace:
         if not self.ticks or not self.is_asleep and not never_sleeps and now - self.expected < 50_000:
             # It's going to wait after it has finished its work, and only then the next alarm is known
             return False
-        self.schedule(now, alarm)
+        self.schedule(now, alarm, is_behind)
         return True
 
-    def schedule(self, now, alarm):
+    def is_waiting(self):
+        """Whether the program waits to be read now, since the CPU would be in EM2 or EM3 otherwise"""
+        return self.is_asleep and not any(self.blockers)
+
+    def lose(self, written):
+        """The program has overwritten words which weren't read yet"""
+        moment, position = self.last_read
+        # Whether there are more of them than the probe can read. A larger buffer doesn't help then
+        is_fast = bool(moment) and (written - position & 0xFFFFFFFF) * self.word_time > 0.8 * (host_time() - moment)
+        self.cut()
+        self.recording.add({"lost": written - self.read & 0xFFFFFFFF, "fast": is_fast})
+        self.read = written
+        self.probe.write(self.program.trace + self.SYNC, 1)
+
+    def schedule(self, now, alarm, is_behind=False):
         """Tell the program when to wait the next time. The alarm is the tick at which the CPU wakes up, if that's known"""
         period = self.PERIOD if self.is_aligned else self.FIRST_PERIOD
         moment, position = self.last_read
-        if moment and self.read > position:
+        if moment and self.read != position:
             # The buffer should only be half full, and a program which sleeps doesn't wait for more than 50 ms
             events = min(self.capacity / 2, self.AT_ONCE if self.patience else math.inf)
-            period = min(period, max(20_000, (now - moment) * events / (self.read - position)))
+            period = min(period, max(20_000, (now - moment) * events / (self.read - position & 0xFFFFFFFF)))
         self.last_read = now, self.read
 
         tick = self.ticks[-1][1]
+        if is_behind:
+            # The program writes faster than the probe has read: go on at once, and it waits if it ever sleeps
+            self.due, self.is_skipping, self.was_soon = tick, False, False
+            self.probe.write(self.program.trace + self.READ_AT, 1)
+            self.expected = self.next_read = self.best_read = now
+            return
         due = tick + round(period / self.tick_length)
         # The time at which the CPU wakes up again is known. This saves a lot of attempts, unless it's soon
         sleep = 0 if alarm is None else 2**31 if alarm == 0xFFFFFFFF else alarm - tick & 0xFFFFFFFF
@@ -670,9 +774,13 @@ class Trace:
             if wake_up * self.tick_length < 5 * self.PERIOD:
                 sleep = min(sleep, wake_up)
         self.is_skipping = False
-        if period / 5 < sleep * self.tick_length < 2**31 * self.tick_length:
+        is_far = period / 5 < sleep * self.tick_length < 2**31 * self.tick_length
+        # After an alarm which is soon, a program which sleeps may not wake up again for a long time. To come back at this alarm
+        # costs less than to try until then. Not twice in a row: the program could also wake up all the time
+        self.was_soon = 0 < sleep * self.tick_length <= period / 5 and self.is_waiting() and not self.was_soon
+        if is_far or self.was_soon:
             due = tick + sleep
-            is_possible = self.current.is_available and self.is_aligned and len(self.errors) >= 5
+            is_possible = is_far and self.current.is_available and self.is_aligned and len(self.errors) >= 5
             is_possible &= self.skipped < self.MAX_SKIPPED and sleep * self.tick_length < self.LONG_SLEEP
             if is_possible and len(self.rises) < 3:
                 # Only an undisturbed wake-up shows when the current rises. The time of the one after it isn't known. The tasks
@@ -696,18 +804,51 @@ class Trace:
         if self.current.is_available and self.patience and self.expected - self.last_pulse > self.PULSE_PERIOD:
             self.next_read = self.expected - error - self.PULSE
 
+    def decode(self, word):
+        """Get the event from a word of the buffer, see `src/profile/trace.rs`"""
+        kind, value = word >> 28, word & 0x0FFFFFFF
+        if kind == self.STAMP:
+            # Everything else starts again with it
+            self.stamp, self.tick_base, self.blockers = value, None, [0] * 4
+        elif kind == self.TICK:
+            self.tick_base = value
+        elif kind == self.BLOCKERS:
+            self.blockers[value >> 26] = value & 0x03FFFFFF
+        elif self.stamp is None:
+            # Only this is known about the events before the first time stamp
+            self.is_asleep = kind == self.SLEEP
+        else:
+            identifier, time = value >> 20, value & 0xFFFFF
+            self.stamp = self.stamp + time & 0x0FFFFFFF
+            if kind in (self.WAKE_UP, self.WAKE_UP_DEEP, self.SLEEP):
+                if self.tick_base is None:
+                    # This can't be: wait for the next time stamp
+                    self.desynchronize()
+                    return
+                identifier = self.tick_base + identifier & 0x0FFFFFFF
+            elif kind in (self.TASK_START, self.TASK_END) and identifier < self.MAX_TASKS:
+                self.has_new_task |= not self.tasks or not self.tasks[identifier]
+            self.add(self.stamp * self.CYCLES, kind, identifier)
+
     def add(self, cycles, kind, value):
         """Collect the events until the CPU falls asleep"""
         self.is_asleep = kind == self.SLEEP
         if kind in (self.WAKE_UP, self.WAKE_UP_DEEP, self.SLEEP):
-            # 29 bits of the tick
-            self.newest_tick = value if self.newest_tick is None else self.newest_tick + (value - self.newest_tick & 0x1FFFFFFF)
+            # 28 bits of the tick
+            self.newest_tick = value if self.newest_tick is None else self.newest_tick + (value - self.newest_tick & 0x0FFFFFFF)
         if kind == self.SLEEP:
             if self.awake:
-                self.newest = {**self.awake, "sleep": self.newest_tick, "cycles": cycles}
+                self.newest = {**self.awake, "sleep": self.newest_tick, "cycles": cycles, "blockers": tuple(self.blockers)}
                 self.waiting.append(self.newest)
                 self.awake = None
         elif kind in (self.WAKE_UP, self.WAKE_UP_DEEP):
+            last = self.waiting[-1] if self.waiting else None
+            if kind == self.WAKE_UP and last is not None and last is self.newest and cycles - last["cycles"] & 0xFFFFFFFF < self.SHORT:
+                # It didn't sleep: the executor ran right after an interrupt, or only looked for work once more
+                self.waiting.pop()
+                self.awake = {key: last[key] for key in ("wake", "is_deep", "start", "events")}
+                self.newest = self.waiting[-1] if self.waiting else self.sent
+                return
             if self.newest:
                 self.newest["until"] = self.newest_tick
                 # The cycle counter runs before EM2 and EM3 as long as the program waits to be read. Later, it only does while the
@@ -807,6 +948,9 @@ class Trace:
                 break
             if self.is_aligned:
                 moment += self.compare(group, moment, late)
+            if host_time() - self.current.last_poll > 10_000:
+                # The events of the first second are sent at once, and the probe only keeps the newest samples
+                self.current.poll()
             for period in group:
                 self.waiting.popleft()
                 self.send_period(period, moment - self.cycles_length(group[-1]["cycles"] - period["cycles"]))
@@ -932,6 +1076,7 @@ class Trace:
             start = at(period["start"])
             if self.end:
                 changes += [[self.DEEP if period["is_deep"] else self.EM1, round(self.end), start]]
+                changes += self.block(() if period["is_deep"] else self.sent.get("blockers", ()), round(self.end), start)
             changes += [[self.ACTIVE, start, None]]
             # Until when only the probe needed current. The crystal starts before the CPU wakes up. Without the last sample before
             # that, which could already be higher
@@ -941,8 +1086,7 @@ class Trace:
                 rise = start if period["events"] else start + self.cycles_length(period["cycles"] - period["start"]) + self.SETTLE
             self.send_powered(self.end, start, period["is_deep"], rise)
         for cycles, kind, value in period["events"]:
-            is_task = kind in (self.TASK_START, self.TASK_END)
-            lane = self.lane(is_task, value)
+            lane = self.task_lane(value) if kind in (self.TASK_START, self.TASK_END) else self.interrupt_lane(value)
             changes += [[lane, at(cycles), None] if kind in (self.TASK_START, self.INTERRUPT_START) else [lane, None, at(cycles)]]
         if is_done:
             changes += [[self.ACTIVE, None, at(period["cycles"])]]
@@ -1030,25 +1174,74 @@ class Trace:
 
     def cut(self):
         """Some events are missing: nothing is known about what runs"""
+        self.desynchronize()
+        self.blocking.clear()
         self.waiting.clear()
         self.awake, self.newest, self.sent = None, {}, {}
         self.end = 0
         self.recording.add({"cut": True})
 
-    def lane(self, is_task, value):
-        """The row of the page for a task or an interrupt"""
-        if (is_task, value) not in self.lanes:
-            # The upper 3 bits of the address are missing: the RAM starts at 0x2000_0000
-            name = self.program.task(value | 0x20000000) if is_task else self.program.interrupt(value)
-            same = sum(1 for lane in self.lanes.values() if re.sub(r" \(\d+\)$", "", lane["name"]) == name)
-            lane = {
-                "id": len(self.lanes) + 4,
-                "name": f"{name} ({same + 1})" if same else name,
-                "group": "task" if is_task else "interrupt",
-            }
-            self.lanes[is_task, value] = lane
+    def block(self, blockers, asleep, awake):
+        """The changes of the rows which show what kept the chip in EM1 during a sleep. The words are the ones of `emu::blockers`
+
+        A row goes on while the CPU is awake in between, as long as it's the same at the next sleep.
+        """
+        names = []
+        for word, bits in enumerate(blockers[:3]):
+            names += [self.blocker(word, bit) for bit in range(26) if bits >> bit & 1]
+        if blockers[3:] and blockers[3]:
+            names.append("WakeGuard")
+        changes = []
+        for name in [name for name in self.blocking if name not in names]:
+            changes.append([self.lane("blocker", name, name), None, self.blocking.pop(name)])
+        for name in dict.fromkeys(names):
+            if name not in self.blocking:
+                changes.append([self.lane("blocker", name, name), asleep, None])
+            self.blocking[name] = awake
+        return changes
+
+    def blocker(self, word, bit):
+        """Name of a bit of `REASONS` in `src/emu/mod.rs`"""
+        if word == 0:
+            return f"DMA channel {bit}"
+        if word == 2:
+            number = bit % 12
+            name = f"USART{number}" if number < self.usarts else f"UART{number - self.usarts}"
+            return name if bit < 12 else f"{name} receiver"
+        for first, count, name in ((0, 16, "TIMER"), (16, 4, "I2C"), (20, 2, "LEUART"), (22, 2, "LEUART")):
+            if first <= bit < first + count:
+                return f"{name}{bit - first}"
+        return {24: "Slow CPU clock", 25: "Deep sleep is off"}.get(bit, f"Bit {bit}")
+
+    def task_lane(self, index):
+        """The row of the page for the task with this number in the events"""
+        address = self.tasks[index] if index < len(self.tasks) else 0
+        if not address:
+            # The program only knows its first ones
+            name = "Other tasks" if index == self.OTHER_TASKS else f"Task {index}"
+            return self.lane("task", name, name)
+        if ("task", address) in self.lanes:
+            return self.lanes["task", address]["id"]
+        name, pool = self.program.task(address)
+        # The copies of a task are numbered, in the order in which they ran first
+        same = [other for other in self.tasks if other and self.program.task(other)[1] == pool]
+        if len(same) > 1:
+            name = f"{name} ({same.index(address) + 1})"
+        return self.lane("task", address, name)
+
+    def interrupt_lane(self, number):
+        """The row of the page for an interrupt"""
+        if ("interrupt", number) in self.lanes:
+            return self.lanes["interrupt", number]["id"]
+        return self.lane("interrupt", number, self.program.interrupt(number))
+
+    def lane(self, group, key, name):
+        """The row of the page for something of a group, which is new if it has none yet"""
+        if (group, key) not in self.lanes:
+            lane = {"id": len(self.lanes) + 4, "name": name, "group": group}
+            self.lanes[group, key] = lane
             self.recording.add_lane(lane)
-        return self.lanes[is_task, value]["id"]
+        return self.lanes[group, key]["id"]
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------

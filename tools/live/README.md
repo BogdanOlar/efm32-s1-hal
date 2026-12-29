@@ -7,6 +7,7 @@ Shows in the browser, in real time, how much current the chip needs, and what it
 - **Current**, average, charge and energy, measured by the kit itself. This works with any program.
 - **Tasks and interrupts** of a program which uses Embassy: when each one runs, and for how long.
 - **Sleep modes**: when the CPU is active, in EM1, or in EM2 or EM3. The chip really enters them while it's being watched.
+- **What keeps the chip in EM1**: which timer, transfer or other part of the program didn't let it enter EM2 or EM3.
 
 ## Quick start
 
@@ -82,11 +83,17 @@ let p = efm32_s1_hal::init(Default::default());
 profile::start_trace(&TRACE);
 ```
 
+- **Tasks** have the name of their function, with as much of its path as it takes to tell them apart: `buttons::task` and
+  `display::task`. The first 16 tasks which run have their own rows, and the others share one.
 - **Interrupts** only have a row if they are bound with `bind_interrupts!`.
 - **Sleep modes:** the chip only enters EM2 and EM3 with `deep_sleep: true` in the `Config` of the HAL, as in the
   [blinky](../../examples/src/bin/blinky.rs). It stays in EM1 while something needs the high frequency clocks, such as a transfer.
-- **Buffer:** an event takes 8 bytes, and a wake-up in which one task runs takes up to 8 events. The script reads the buffer at
-  least twice per second, if the CPU wakes up that often. If the page says that events were lost, make the buffer larger.
+  The rows under "Keeps it in EM1" show what that was each time. A program can ask for the same with `emu::blockers()`.
+- **Buffer:** an event takes a word of 4 bytes, and a wake-up in which one task runs takes about 6 words. The length is a power of
+  two. The script reads the buffer at least twice per second, if the CPU wakes up that often, and more often if it fills up
+  faster. If the page says that the buffer is too small, make it larger.
+- **Busy programs:** the debug probe reads about 15 000 words per second. A program which writes more than that for longer loses
+  events, whatever the size of the buffer is, and the page says so.
 
 ## The page
 
@@ -94,23 +101,30 @@ profile::start_trace(&TRACE);
 |------------------------------|-------------------------------------------------------------------------------------------|
 | Current                      | The average of each pixel as a line, and the lowest and highest values behind it          |
 | CPU                          | Active (EM0), EM1, or EM2/EM3                                                             |
+| Keeps it in EM1 (grey)       | One row for each reason why the chip couldn't enter EM2 or EM3 when the CPU slept         |
 | Tasks (green)                | One row for each task, with its name. The copies of a task are numbered                   |
 | Interrupts (orange, smaller) | One row for each interrupt, with the name of its vector                                   |
 | Debug probe                  | When the script was reading the events, which needs extra current. See [below](#accuracy) |
 
 The shortest bars are two pixels wide, so that they can be seen. Point at one for its real length.
 
-| To do this            | Do this                                                                             |
-|-----------------------|-------------------------------------------------------------------------------------|
-| Pause, or go on       | Space, or the button "Live"                                                         |
-| Zoom                  | Scroll, or `+` and `-`. The buttons have fixed lengths                              |
-| Move in time          | Drag the bar with the times, scroll sideways, or use the arrow keys                 |
-| Measure a part        | Drag across the plot: the values at the top are the ones of this part. Esc ends it  |
-| Change this part      | Drag one of its two markers. Or hold Shift and click: the closer marker comes there |
-| See the sleep current | "Log"                                                                               |
-| Hide the debug probe  | "Without probe": all the values are without its current then, see [below](#accuracy) |
-| See exact values      | Point at them                                                                       |
-| List all run times    | Open the table at the bottom                                                        |
+A reason is a timer, a DMA channel, a USART, UART, LEUART or I2C, the number of `WakeGuard`s, a CPU clock which is too slow for
+deep sleep, or that `Config::deep_sleep` is off. It's only known for the moments at which the CPU fell asleep: its bar goes on
+until the first sleep without it. A sleep which is shorter than 1000 cycles isn't shown: the executor often looks for work once
+more before the CPU really sleeps.
+
+| To do this               | Do this                                                                                  |
+|--------------------------|------------------------------------------------------------------------------------------|
+| Pause the view           | Space, or the button "Live". The data still arrives                                      |
+| Start with an empty page | "Clear"                                                                                  |
+| Zoom                     | Scroll, or `+` and `-`. The buttons have fixed lengths                                   |
+| Move in time             | Drag the bar with the times, scroll sideways, or use the arrow keys                      |
+| Measure a part           | Drag across the plot: the values at the top are the ones of this part. Esc ends it       |
+| Change this part         | Drag one of its two markers. Or hold Shift and click: the closer marker comes there      |
+| See the sleep current    | "Log"                                                                                    |
+| Hide the debug probe     | "Without probe": all the values are without its current then, see [below](#accuracy)     |
+| See exact values         | Point at them                                                                            |
+| List all run times       | Open the table at the bottom                                                             |
 
 The markers snap to the start or the end of a bar, first of one in the row of the pointer, then of any other. The box next to the
 pointer names it, such as "start of LETIMER0". So to measure the period of an interrupt, drag along its row from one bar to the next.
@@ -134,7 +148,11 @@ The page keeps the last 30 minutes. After it's loaded again, it still has the la
 - **Average:** with "Without probe", it's accurate to about 5 % or 2 µA, whichever is more. For a single wake-up, the error is up to
   0.2 µC on the EFM32PG1B and 2 µC on the EFM32GG11B. For exact values, leave out `<elf>`: the script doesn't access the chip at all
   then.
-- **Profiler:** the measurement itself takes about 1000 cycles for each poll of a task, and 350 for each interrupt.
+- **Programs without deep sleep:** the script reads whenever there are new events, for a busy program half of the time. The chip
+  needs about 0.4 mA more meanwhile (EFM32PG1B with a crystal). "Without probe" can't remove that: it only knows the current of a
+  sleeping chip.
+- **Profiler:** the measurement itself takes about 1000 cycles for each poll of a task, and 350 for each interrupt. The trace adds
+  about 200 and 70 cycles to that.
 - **Waiting:** when the script wants to read, the program waits for it before it sleeps, for up to about 60 ms. To find the program at
   the start, the script may also halt the CPU once, for about 5 ms. After the script was stopped, the program waits up to five more
   times within about 5 s.
@@ -155,10 +173,12 @@ powered and the LDMA is enabled (errata EMU_E209).
 | Can't open the J-Link, or can't connect to the chip     | Stop other programs which use it. Check the cable and the power switch |
 | The target doesn't respond (`probe-rs`)                 | Run `probe-rs read --connect-under-reset b32 0 1`, then try again      |
 | The program has no trace                                | Build it with the feature `profile`, and call `profile::start_trace`   |
+| The trace has another format                            | Use the `live.py` of the version of the HAL which the program uses     |
 | No events yet                                           | Use `--flash`: another program may be on the chip                      |
 | The program on the chip is another version              | Use `--flash`                                                          |
 | Something else runs on the chip, such as its bootloader | Press the reset button. It can happen on the EFM32GG11B after a reset  |
-| Events lost                                             | Make the `TraceBuffer` larger                                          |
+| Events lost: the buffer is too small                    | Make the `TraceBuffer` larger                                          |
+| Events lost: more than the debug probe can read         | The program has to wake up less often while it's being watched         |
 | Can't use port 8537                                     | Choose another one with `--port`                                       |
 
 ## How it works
@@ -166,5 +186,6 @@ powered and the LDMA is enabled (errata EMU_E209).
 - `live.py` reads the current and the events with the library of the J-Link tools, converts them to a common time, and serves the
   page. The class `Trace` describes how the two clocks are aligned.
 - `live.html` is the whole page. It gets the data from the script while it runs, so it can't be opened as a file.
-- [`src/profile/trace.rs`](../../src/profile/trace.rs) writes the events on the chip. If their format changes, `live.py` and
-  `testsuite/tests/profile.rs` have to change too.
+- [`src/profile/trace.rs`](../../src/profile/trace.rs) writes the events on the chip, and describes their format. The format has
+  a version, which is part of the name of a symbol in the program. If it changes, `live.py` and `testsuite/tests/profile.rs`
+  have to change too.

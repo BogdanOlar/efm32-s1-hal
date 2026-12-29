@@ -1,19 +1,42 @@
 //! Trace of what the CPU does, in a buffer which `tools/live/live.py` reads through the debug probe
+//!
+//! ## Format
+//!
+//! The script finds [`HEADER`] by its symbol, `EFM32_S1_HAL_TRACE_V<version>`. Count the version up with every change of the
+//! header or of the events, here and in `FORMATS` of the script, which then tells a user that the two don't fit. The test
+//! `testsuite/tests/profile.rs` reads the trace too.
+//!
+//! The buffer holds words of 32 bits, with the [`Kind`] in the upper 4 bits. The probe needs about 60 µs for each word,
+//! whatever the speed of the debug port is, so there is one word for each event if possible:
+//!
+//! | Kind                                | Bits 20 to 27                                    | Bits 0 to 19                 |
+//! |-------------------------------------|--------------------------------------------------|------------------------------|
+//! | `WakeUp`, `WakeUpDeep`, `Sleep`     | embassy ticks since the last `Tick`              | time since the last of these |
+//! | `TaskStart`, `TaskEnd`              | index of the task in [`Header::tasks`], or `255` | the same                     |
+//! | `InterruptStart`, `InterruptEnd`    | number of the interrupt                          | the same                     |
+//! | `Stamp`, `Tick`, `Blockers`         | 28 bits: see [`Kind`]                            |                              |
+//!
+//! The time is the cycle counter of the core, divided by 16. A `Stamp` has all of it, and the events after it the difference to
+//! the event before. There is a new `Stamp` if this difference is too large, and when the script asks for one: it does when it
+//! starts to read, and after it has missed words. A `Stamp` also starts the other values again which the script has to know from
+//! earlier words: it comes before the next `Tick`, and before the next `Blockers` which aren't `0`.
 
-use super::Profiler;
+use super::{MAX_TASKS, Profiler};
+use crate::emu;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering::Relaxed};
 use cortex_m::peripheral::{SCB, scb::VectActive};
 use embassy_time_driver::{TICK_HZ, now};
 
-/// Buffer for [`start_trace`], with the last `N` events
+/// Buffer for [`start_trace`], with the last `N` words
 ///
-/// An event takes 8 bytes. A wake-up in which one task runs takes up to 8 events.
-pub struct TraceBuffer<const N: usize>([Event; N]);
+/// An event takes one word, which are 4 bytes, and some take a second one. A wake-up in which one task runs takes about 6 words.
+/// `N` has to be a power of two. Of any other number, only the largest power of two in it is used.
+pub struct TraceBuffer<const N: usize>([AtomicU32; N]);
 
 impl<const N: usize> TraceBuffer<N> {
     /// Create an empty buffer
     pub const fn new() -> Self {
-        Self([const { Event([const { AtomicU32::new(0) }; 2]) }; N])
+        Self([const { AtomicU32::new(0) }; N])
     }
 }
 
@@ -25,37 +48,38 @@ impl<const N: usize> Default for TraceBuffer<N> {
 
 impl<const N: usize> core::fmt::Debug for TraceBuffer<N> {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        f.debug_struct("TraceBuffer").field("events", &N).finish()
+        f.debug_struct("TraceBuffer").field("words", &N).finish()
     }
 }
 
 #[cfg(feature = "defmt")]
 impl<const N: usize> defmt::Format for TraceBuffer<N> {
     fn format(&self, f: defmt::Formatter) {
-        defmt::write!(f, "TraceBuffer {{ events: {} }}", N)
+        defmt::write!(f, "TraceBuffer {{ words: {} }}", N)
     }
 }
 
 /// Record when the CPU sleeps, and when the tasks and interrupts run, for `tools/live/live.py`
 ///
 /// ```rust,ignore
-/// static TRACE: profile::TraceBuffer<512> = profile::TraceBuffer::new();
+/// static TRACE: profile::TraceBuffer<1024> = profile::TraceBuffer::new();
 ///
 /// let p = efm32_s1_hal::init(Default::default());
 /// profile::start_trace(&TRACE);
 /// ```
 ///
-/// The script reads the buffer at least twice per second, if the CPU wakes up that often. If the buffer is too small for the
-/// events in between, the oldest ones are lost, and the script says so.
+/// The script reads the buffer at least twice per second, if the CPU wakes up that often, and more often if it fills up faster.
+/// If the buffer is too small for the events in between, the oldest ones are lost, and the script says so. The debug probe reads
+/// up to about 15 000 events per second.
 ///
 /// The debug probe can only read while the CPU is awake or in EM1. So each time that the script wants to read, the executor of
 /// the thread mode waits for it before the CPU enters EM2 or EM3, for up to about 60 ms. It stops waiting when a task is ready.
 /// Without the script, it never waits, except for a few more times after the script was stopped.
 pub fn start_trace<const N: usize>(buffer: &'static TraceBuffer<N>) {
     super::with(|profiler| {
-        profiler.trace = &buffer.0;
+        let capacity = profiler.restart_trace(&buffer.0);
         HEADER.events.store(buffer.0.as_ptr().cast_mut(), Relaxed);
-        HEADER.capacity.store(N as u32, Relaxed);
+        HEADER.capacity.store(capacity as u32, Relaxed);
         HEADER.written.store(0, Relaxed);
         HEADER.tick_hz.store(TICK_HZ as u32, Relaxed);
         HEADER.core_clock.store(super::core_clock() as u32, Relaxed);
@@ -64,48 +88,49 @@ pub fn start_trace<const N: usize>(buffer: &'static TraceBuffer<N>) {
         HEADER.direction.store(direction, Relaxed);
         HEADER.read_at.store(0, Relaxed);
         HEADER.is_new.store(1, Relaxed);
+        HEADER.sync.store(1, Relaxed);
+        HEADER
+            .usarts
+            .store(crate::chip::USART_COUNT as u32, Relaxed);
         HEADER.magic.store(MAGIC, Relaxed);
 
         // The trace starts while the CPU is awake
-        profiler.record(Kind::WakeUp, now() as u32);
+        profiler.record_sleep(Kind::WakeUp, now());
     });
 }
 
-/// `time, value | (kind << 29)`
-///
-/// - The cycle counter
-/// - The [`Kind`] in the upper 3 bits, and its value in the others
-#[repr(C)]
-pub(super) struct Event([AtomicU32; 2]);
-
-/// What happened, and what its value is. `0` isn't used: it's what the EFM32PG1B returns to the debug probe while it sleeps
-#[derive(Clone, Copy)]
+/// What a word of the buffer is, in its upper 4 bits. `0` isn't used: it's what the EFM32PG1B returns to the debug probe
+/// while it sleeps
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Kind {
-    /// The CPU woke up from EM1. Embassy tick
+    /// The CPU woke up from EM1
     WakeUp = 1,
-    /// The CPU woke up from EM2 or EM3. Embassy tick
+    /// The CPU woke up from EM2 or EM3
     WakeUpDeep = 2,
-    /// The CPU falls asleep. Embassy tick
+    /// The CPU falls asleep
     Sleep = 3,
-    /// Address of the task, without the upper 3 bits
     TaskStart = 4,
-    /// Address of the task, without the upper 3 bits
     TaskEnd = 5,
-    /// Number of the interrupt
     InterruptStart = 6,
-    /// Number of the interrupt
     InterruptEnd = 7,
+    /// The time of the next event: the cycle counter, divided by [`CYCLES`]
+    Stamp = 8,
+    /// The lowest 28 bits of an embassy tick. The next events which have one count from it
+    Tick = 9,
+    /// Why the CPU only sleeps in EM1 after the next `Sleep`: the number of a word of [`emu::blockers`] in the upper 2 bits, and
+    /// its lowest 26 bits. Only the words which changed since the sleep before
+    Blockers = 10,
 }
 
-/// What the script needs to find and to understand the events. It finds this by its name
+/// What the script needs to find and to understand the events
 #[repr(C)]
 struct Header {
     /// [`MAGIC`] if the trace was started
     magic: AtomicU32,
-    events: AtomicPtr<Event>,
-    /// Number of events which the buffer can hold
+    events: AtomicPtr<AtomicU32>,
+    /// Number of words which the buffer can hold, a power of two
     capacity: AtomicU32,
-    /// Number of events so far. The next one goes to `written % capacity`
+    /// Number of words so far. The next one goes to `written % capacity`
     written: AtomicU32,
     tick_hz: AtomicU32,
     core_clock: AtomicU32,
@@ -118,11 +143,17 @@ struct Header {
     read_at: AtomicU32,
     /// The script writes something else here, to notice when the program starts again
     is_new: AtomicU32,
+    /// The script writes `1` here to get a [`Kind::Stamp`] before the next event
+    sync: AtomicU32,
+    /// Number of USARTs. The ones after them in [`emu::blockers`] are the UARTs
+    usarts: AtomicU32,
+    /// Address of each task which ran so far, or `0`
+    tasks: [AtomicU32; MAX_TASKS],
 }
 
-const MAGIC: u32 = 0x7ACE_0001;
+const MAGIC: u32 = 0x7ACE_0002;
 
-#[unsafe(export_name = "EFM32_S1_HAL_TRACE")]
+#[unsafe(export_name = "EFM32_S1_HAL_TRACE_V2")]
 static HEADER: Header = Header {
     magic: AtomicU32::new(0),
     events: AtomicPtr::new(core::ptr::null_mut()),
@@ -135,6 +166,9 @@ static HEADER: Header = Header {
     next_alarm: AtomicU32::new(u32::MAX),
     read_at: AtomicU32::new(0),
     is_new: AtomicU32::new(1),
+    sync: AtomicU32::new(0),
+    usarts: AtomicU32::new(0),
+    tasks: [const { AtomicU32::new(0) }; MAX_TASKS],
 };
 
 /// Whether a task became ready since the executor of the thread mode started to poll
@@ -156,6 +190,13 @@ fn counter() -> (*mut u32, u32) {
 /// The time driver has a new alarm
 pub(crate) fn set_next_alarm(tick: u64) {
     HEADER.next_alarm.store(tick as u32, Relaxed);
+}
+
+/// A task has the index of its time in the profiler from now on
+pub(super) fn set_task(index: usize, id: u32) {
+    if let Some(task) = HEADER.tasks.get(index) {
+        task.store(id, Relaxed);
+    }
 }
 
 pub(super) fn task_ready() {
@@ -182,9 +223,7 @@ pub(super) fn wait_for_script() {
     /// Tick at which it started to wait, or `0`. Tasks can run meanwhile, and would keep the CPU awake forever otherwise
     static SINCE: AtomicU32 = AtomicU32::new(0);
 
-    // SAFETY: reading the register has no side effects
-    let is_deep_sleep = || unsafe { (*SCB::PTR).scr.read() } & (1 << 2) != 0;
-    if !is_thread_mode() || !is_deep_sleep() {
+    if !is_thread_mode() || !is_deep_sleep_next() {
         return;
     }
     if !is_read_due() {
@@ -235,21 +274,157 @@ fn is_thread_mode() -> bool {
     SCB::vect_active() == VectActive::ThreadMode
 }
 
+/// Whether the CPU would enter EM2 or EM3 with its next sleep, and not EM1
+fn is_deep_sleep_next() -> bool {
+    const SLEEPDEEP: u32 = 1 << 2;
+    // SAFETY: reading the register has no side effects
+    unsafe { (*SCB::PTR).scr.read() & SLEEPDEEP != 0 }
+}
+
+/// The time of the events counts this many cycles of the core clock at once
+const CYCLES: u32 = 16;
+/// Bits of a word without its [`Kind`]
+const VALUE: u32 = u32::MAX >> 4;
+/// Bits of the time of an event, and position of what comes above them
+const TIME: u32 = (1 << TIME_BITS) - 1;
+const TIME_BITS: u32 = 20;
+/// Largest number of ticks, and of a task or an interrupt, which fits next to the time
+const MAX_ID: u32 = VALUE >> TIME_BITS;
+/// Bits of a word of the blockers, and position of its number
+const BLOCKER_BITS: u32 = 26;
+
+/// What the trace needs to know from its earlier words
+pub(super) struct State {
+    /// Time of the last event
+    stamp: u32,
+    /// Value of the last [`Kind::Tick`], if there was one since the last [`Kind::Stamp`]
+    tick: u32,
+    has_tick: bool,
+    /// The words of the blockers as they were recorded last, and whether that was before EM2 or EM3
+    blockers: [u32; emu::REASON_WORDS],
+    is_deep: bool,
+    /// Whether these are still the ones which the script knows
+    has_blockers: bool,
+}
+
+impl State {
+    pub(super) const NEW: Self = Self {
+        stamp: 0,
+        tick: 0,
+        has_tick: false,
+        blockers: [0; emu::REASON_WORDS],
+        is_deep: false,
+        has_blockers: false,
+    };
+}
+
 impl Profiler {
-    /// Add an event to the trace, at the time of the last [`Self::account`]
+    /// Add an event to the trace, at the time of the last [`Self::account`]. The `id` is a task or an interrupt
     #[inline]
-    pub(super) fn record(&mut self, kind: Kind, value: u32) {
-        let written = HEADER.written.load(Relaxed);
-        let Some(index) = written.checked_rem(self.trace.len() as u32) else {
+    pub(super) fn record(&mut self, kind: Kind, id: u32) {
+        if self.trace.is_empty() {
             return;
+        }
+        let time = self.time();
+        self.push(kind, id.min(MAX_ID) << TIME_BITS | time);
+    }
+
+    /// Add [`Kind::WakeUp`], [`Kind::WakeUpDeep`] or [`Kind::Sleep`] to the trace, at the time of the last [`Self::account`]
+    #[inline]
+    pub(super) fn record_sleep(&mut self, kind: Kind, tick: u64) {
+        if self.trace.is_empty() {
+            return;
+        }
+        let time = self.time();
+        if kind == Kind::Sleep {
+            let is_deep = is_deep_sleep_next();
+            // Most of the time, nothing has changed since the last sleep
+            let is_known = self.state.has_blockers && self.state.is_deep == is_deep;
+            if emu::have_blockers_changed() || !is_known {
+                self.push_blockers(is_deep);
+            }
+        }
+        let tick = tick as u32 & VALUE;
+        let mut since = tick.wrapping_sub(self.state.tick) & VALUE;
+        if since > MAX_ID || !self.state.has_tick {
+            self.push_tick(tick);
+            since = 0;
+        }
+        self.push(kind, since << TIME_BITS | time);
+    }
+
+    /// The time since the last event for the next one, after a [`Kind::Stamp`] if it's needed
+    #[inline]
+    fn time(&mut self) -> u32 {
+        let stamp = self.accounted / CYCLES;
+        let time = stamp.wrapping_sub(self.state.stamp) & VALUE;
+        self.state.stamp = stamp;
+        if time > TIME || HEADER.sync.load(Relaxed) != 0 {
+            self.push_stamp(stamp);
+            return 0;
+        }
+        time
+    }
+
+    /// The script knows nothing from the words before this one
+    #[cold]
+    fn push_stamp(&mut self, stamp: u32) {
+        HEADER.sync.store(0, Relaxed);
+        self.push(Kind::Stamp, stamp);
+        self.state.has_tick = false;
+        self.state.blockers = [0; emu::REASON_WORDS];
+        self.state.has_blockers = false;
+    }
+
+    /// The next events count their ticks from this one
+    #[cold]
+    fn push_tick(&mut self, tick: u32) {
+        self.push(Kind::Tick, tick);
+        self.state.tick = tick;
+        self.state.has_tick = true;
+    }
+
+    /// Why the CPU doesn't enter EM2 or EM3 with the next sleep, or that nothing keeps it from that
+    #[cold]
+    fn push_blockers(&mut self, is_deep: bool) {
+        let words = match is_deep {
+            true => [0; emu::REASON_WORDS],
+            false => emu::blockers().words(),
         };
-        if let Some(Event([time, what])) = self.trace.get(index as usize) {
-            time.store(self.accounted, Relaxed);
-            what.store((kind as u32) << 29 | value & (u32::MAX >> 3), Relaxed);
+        for (number, word) in words.into_iter().enumerate() {
+            // The number of guards could be higher
+            let word = word.min((1 << BLOCKER_BITS) - 1);
+            if word != self.state.blockers[number] {
+                self.state.blockers[number] = word;
+                self.push(Kind::Blockers, (number as u32) << BLOCKER_BITS | word);
+            }
+        }
+        self.state.is_deep = is_deep;
+        self.state.has_blockers = true;
+    }
+
+    #[inline]
+    fn push(&mut self, kind: Kind, value: u32) {
+        let written = HEADER.written.load(Relaxed);
+        // The length is a power of two
+        let index = written as usize & self.trace.len().wrapping_sub(1);
+        if let Some(word) = self.trace.get(index) {
+            word.store((kind as u32) << 28 | value & VALUE, Relaxed);
         }
         // The probe can read this at any time, so it comes last
         core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::Release);
         HEADER.written.store(written.wrapping_add(1), Relaxed);
+    }
+
+    /// Start with an empty buffer. Returns how many of its words are used: the largest power of two
+    fn restart_trace(&mut self, buffer: &'static [AtomicU32]) -> usize {
+        let length = match buffer.len() {
+            0 => 0,
+            length => 1 << length.ilog2(),
+        };
+        self.trace = buffer.get(..length).unwrap_or(&[]);
+        self.state = State::NEW;
+        length
     }
 
     /// After a change of the frequency
