@@ -552,8 +552,14 @@ impl Channel {
         }
     }
 
-    /// Start the transfer of [`Channel::set_descriptor`] right away. There is no interrupt when it's done, and the caller has to
-    /// keep the chip in EM1.
+    /// Let the chip enter EM2 and EM3 during a transfer. Something else has to keep it in EM1 if that's necessary
+    #[cfg(feature = "_efemb")]
+    pub(crate) fn allow_deep_sleep(&self) {
+        HfUser::Dma(self.id as u8).stop();
+    }
+
+    /// Start the transfer of [`Channel::set_descriptor`] right away. There is only an interrupt when it's done after
+    /// `Channel::notify`, and the chip can enter EM2 and EM3 meanwhile.
     #[cfg(feature = "_efemb")]
     pub(crate) fn start_now(&mut self) {
         // The channel may have registered a request for a byte which the CPU has taken

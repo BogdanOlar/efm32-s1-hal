@@ -1,7 +1,8 @@
 //! EFM32GG11B, in a BGA192 package
 //!
-//! The pins of [`peri!`](crate::peri) must be left unconnected. The SPI and UART tests also drive the CLK and
-//! TX pins of [`for_each_usart!`](crate::for_each_usart) and [`for_each_uart!`](crate::for_each_uart).
+//! The pins of [`peri!`](crate::peri) must be left unconnected. The SPI, UART and LEUART tests also drive the
+//! CLK and TX pins of [`for_each_usart!`](crate::for_each_usart), [`for_each_uart!`](crate::for_each_uart) and
+//! [`for_each_leuart!`](crate::for_each_leuart).
 
 use efm32_s1_hal::{
     interrupt,
@@ -37,6 +38,12 @@ macro_rules! peri {
     ($p:ident, UART1_TX) => { $p.PC0 };
     ($p:ident, UART1_RX) => { $p.PC1 };
     ($p:ident, UART1_RTS) => { $p.PC12 };
+    // A LEUART. It shares the RX pin with the TX of one UART, and the TX pin with the RX of another one
+    ($p:ident, LEUART) => { $p.LeUart1 };
+    ($p:ident, LEUART_TX) => { $p.PB4 };
+    ($p:ident, LEUART_RX) => { $p.PA6 };
+    ($p:ident, LEUART_SENDER) => { $p.Usart5 };
+    ($p:ident, LEUART_RECEIVER) => { $p.Usart2 };
     // An I2C. The pins have different numbers.
     ($p:ident, I2C) => { $p.I2c1 };
     ($p:ident, I2C_SCL) => { $p.PC5 };
@@ -91,6 +98,16 @@ macro_rules! for_each_uart {
     }};
 }
 
+/// Call `$check` with the registers, the peripheral, and the TX and RX pins of each LEUART
+#[macro_export]
+macro_rules! for_each_leuart {
+    ($p:ident, $check:ident) => {{
+        use efm32_s1_hal::pac;
+        $check(pac::LEUART0, $p.LeUart0, $p.PD4, $p.PD5);
+        $check(pac::LEUART1, $p.LeUart1, $p.PH0, $p.PH1);
+    }};
+}
+
 /// Call `$check` with each timer
 #[macro_export]
 macro_rules! for_each_timer {
@@ -119,6 +136,16 @@ pub type Uart0 = peripherals::Usart1;
 pub const UART0_REGS: pac::usart::Usart = pac::USART1;
 /// Type of `peri!(p, UART1)`
 pub type Uart1 = peripherals::Usart0;
+/// Type of `peri!(p, LEUART)`
+pub type LeUart = peripherals::LeUart1;
+/// Registers of `peri!(p, LEUART)`
+pub const LEUART_REGS: pac::leuart::LeUart = pac::LEUART1;
+/// Type of `peri!(p, LEUART_SENDER)`
+pub type LeUartSender = peripherals::Usart5;
+/// Registers of `peri!(p, LEUART_SENDER)`
+pub const LEUART_SENDER_REGS: pac::usart::Usart = pac::USART5;
+/// Type of `peri!(p, LEUART_RECEIVER)`
+pub type LeUartReceiver = peripherals::Usart2;
 /// Type of `peri!(p, I2C)`
 pub type I2c = peripherals::I2c1;
 /// Interrupt of `peri!(p, I2C)`

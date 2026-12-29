@@ -119,4 +119,14 @@ impl PinId {
         };
         (modes >> ((self.pin % 8) * 4)) & 0xF
     }
+
+    /// Whether it's a push-pull output
+    pub fn is_output(self) -> bool {
+        self.mode() == 4
+    }
+
+    /// Level of the pin
+    pub fn is_high(self) -> bool {
+        pac::GPIO.port(self.port).din().read().din() & self.mask() != 0
+    }
 }

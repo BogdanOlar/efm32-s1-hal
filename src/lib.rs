@@ -32,10 +32,12 @@ pub mod dma;
 pub mod emu;
 pub mod gpio;
 pub mod i2c;
+pub mod leuart;
 #[cfg(feature = "profile")]
 pub mod profile;
 pub mod prs;
 pub mod rtcc;
+mod serial;
 pub mod timer;
 pub mod timer_le;
 pub mod usart;

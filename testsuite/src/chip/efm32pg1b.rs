@@ -37,6 +37,12 @@ macro_rules! peri {
     ($p:ident, UART1_TX) => { $p.PC6 };
     ($p:ident, UART1_RX) => { $p.PD10 };
     ($p:ident, UART1_RTS) => { $p.PD11 };
+    // A LEUART. It shares the RX pin with the TX of one UART, and the TX pin with the RX of another one
+    ($p:ident, LEUART) => { $p.LeUart0 };
+    ($p:ident, LEUART_TX) => { $p.PD11 };
+    ($p:ident, LEUART_RX) => { $p.PD10 };
+    ($p:ident, LEUART_SENDER) => { $p.Usart0 };
+    ($p:ident, LEUART_RECEIVER) => { $p.Usart1 };
     // An I2C. The pins have different numbers.
     ($p:ident, I2C) => { $p.I2c0 };
     ($p:ident, I2C_SCL) => { $p.PD11 };
@@ -78,6 +84,15 @@ macro_rules! for_each_uart {
     }};
 }
 
+/// Call `$check` with the registers, the peripheral, and the TX and RX pins of each LEUART
+#[macro_export]
+macro_rules! for_each_leuart {
+    ($p:ident, $check:ident) => {{
+        use efm32_s1_hal::pac;
+        $check(pac::LEUART0, $p.LeUart0, $p.PD10, $p.PD11);
+    }};
+}
+
 /// Call `$check` with each timer
 #[macro_export]
 macro_rules! for_each_timer {
@@ -101,6 +116,16 @@ pub type Uart0 = peripherals::Usart0;
 pub const UART0_REGS: pac::usart::Usart = pac::USART0;
 /// Type of `peri!(p, UART1)`
 pub type Uart1 = peripherals::Usart1;
+/// Type of `peri!(p, LEUART)`
+pub type LeUart = peripherals::LeUart0;
+/// Registers of `peri!(p, LEUART)`
+pub const LEUART_REGS: pac::leuart::LeUart = pac::LEUART0;
+/// Type of `peri!(p, LEUART_SENDER)`
+pub type LeUartSender = peripherals::Usart0;
+/// Registers of `peri!(p, LEUART_SENDER)`
+pub const LEUART_SENDER_REGS: pac::usart::Usart = pac::USART0;
+/// Type of `peri!(p, LEUART_RECEIVER)`
+pub type LeUartReceiver = peripherals::Usart1;
 /// Type of `peri!(p, I2C)`
 pub type I2c = peripherals::I2c0;
 /// Interrupt of `peri!(p, I2C)`

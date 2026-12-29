@@ -1,31 +1,23 @@
-//! What the DMA does for the async UART drivers
+//! What the DMA does for the async drivers
 
-use super::{Instance, efemb::TX_COMPLETE};
-use crate::{
-    SingleCycleRMW,
-    chip::USART_COUNT,
-    dma::{
-        Channel,
-        descriptor::{
-            Addr, AddrInc, Descriptor, ImmediateDescriptor, TransferDescriptor, UnitSize,
-        },
-    },
-    emu::HfUser,
-    interrupt::typelevel::Interrupt as _,
+use super::{Port, PortRegisters};
+use crate::dma::{
+    Channel,
+    descriptor::{Addr, AddrInc, Descriptor, ImmediateDescriptor, TransferDescriptor, UnitSize},
 };
 use core::{
     cell::UnsafeCell,
     marker::PhantomData,
-    ptr::NonNull,
+    ptr::{self, NonNull},
     sync::atomic::{Ordering, compiler_fence},
-    task::{Context, Poll},
+    task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
 };
 
 /// Smallest number of bytes to send for which the DMA is worth it. The CPU is busy for about as long as it needs for 7 bytes
 const TX_MIN: usize = 7;
 
 /// The DMA is sending bytes, until this is dropped
-pub(super) struct TxTransfer<'t, T: Instance> {
+pub(super) struct TxTransfer<'t, T: Port> {
     channel: &'t mut Channel,
     bytes: &'t [u8],
     /// Some bytes of an earlier `write` weren't sent yet
@@ -34,7 +26,7 @@ pub(super) struct TxTransfer<'t, T: Instance> {
     _phantom: PhantomData<T>,
 }
 
-impl<'t, T: Instance> TxTransfer<'t, T> {
+impl<'t, T: Port> TxTransfer<'t, T> {
     /// Send the first bytes, or `None` if there are too few for the DMA
     pub(super) fn start(channel: &'t mut Channel, bytes: &'t [u8]) -> Option<Self> {
         let count = bytes.len().min(Descriptor::MAX_TRANSFER_UNITS);
@@ -43,7 +35,7 @@ impl<'t, T: Instance> TxTransfer<'t, T> {
         }
         let descriptor = TransferDescriptor::new(
             Addr::Absolute(bytes.as_ptr().addr()),
-            Addr::Absolute(T::REGS.txdata().as_ptr().addr()),
+            Addr::Absolute(T::REGS.tx_address()),
             count.try_into().ok()?,
             UnitSize::Byte,
         )
@@ -52,14 +44,18 @@ impl<'t, T: Instance> TxTransfer<'t, T> {
 
         // The transmitter can run out of bytes in the middle, if the DMA is busy with something else. That's not the end
         let was_sending = critical_section::with(|_| {
-            let was_sending = T::REGS.ien().read().txc();
-            T::REGS.ien().sc_clear(TX_COMPLETE);
-            HfUser::Usart(T::INDEX).start();
+            let was_sending = T::REGS.enabled() & T::Block::TX_COMPLETE != 0;
+            T::REGS.disable(T::Block::TX_COMPLETE | T::Block::TX_READY);
+            T::start_sending();
             was_sending
         });
+        T::start_tx_dma();
+        channel.register_waker(&waker::<TxDone<T>>());
         compiler_fence(Ordering::Release);
         // SAFETY: this borrows the bytes until it's dropped, which stops the channel
         unsafe { channel.raw_transfer(&descriptor, false) };
+        // `Port::start_sending` keeps the clocks on which it needs
+        channel.allow_deep_sleep();
         Some(Self {
             channel,
             bytes,
@@ -71,7 +67,7 @@ impl<'t, T: Instance> TxTransfer<'t, T> {
 
     /// Wait until the hardware has taken all the bytes
     pub(super) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
-        self.channel.register_waker(cx.waker());
+        T::state().tx_waker.register(cx.waker());
         match self.channel.take_result() {
             Some(_) => Poll::Ready(()),
             None => Poll::Pending,
@@ -85,12 +81,13 @@ impl<'t, T: Instance> TxTransfer<'t, T> {
         let count = next.wrapping_sub(self.bytes.as_ptr().addr());
         if core::mem::take(&mut self.is_active) {
             critical_section::with(|_| {
+                T::stop_tx_dma();
                 if count > 0 || self.was_sending {
                     // The interrupt handler finds out when everything is sent. That may already be the case
-                    T::REGS.ien().sc_set(TX_COMPLETE);
-                    T::TxInterrupt::pend();
+                    T::REGS.enable(T::Block::TX_COMPLETE);
+                    T::pend_tx_interrupt();
                 } else {
-                    HfUser::Usart(T::INDEX).stop();
+                    T::stop_sending();
                 }
             });
         }
@@ -98,7 +95,7 @@ impl<'t, T: Instance> TxTransfer<'t, T> {
     }
 }
 
-impl<T: Instance> Drop for TxTransfer<'_, T> {
+impl<T: Port> Drop for TxTransfer<'_, T> {
     fn drop(&mut self) {
         if self.is_active {
             self.stop();
@@ -111,17 +108,58 @@ const PARTS: usize = 4;
 /// The DMA can't use more of the RX buffer
 const SIZE_MAX: usize = PARTS * Descriptor::MAX_TRANSFER_UNITS;
 
-/// The descriptors of all the receivers, two for each part of their buffers
+/// The descriptors of a receiver, two for each part of its buffer
 ///
 /// They aren't in the driver, since that one can move while the DMA uses them. A program without [`RxDma`] doesn't have them.
-static DESCRIPTORS: Descriptors = Descriptors(UnsafeCell::new(
-    [[Descriptor::const_default(); 2 * PARTS]; _],
-));
+pub(crate) struct Descriptors(UnsafeCell<[Descriptor; 2 * PARTS]>);
 
-struct Descriptors(UnsafeCell<[[Descriptor; 2 * PARTS]; USART_COUNT]>);
+impl Descriptors {
+    pub(crate) const fn new() -> Self {
+        Self(UnsafeCell::new(
+            [const { Descriptor::const_default() }; 2 * PARTS],
+        ))
+    }
+}
 
 // SAFETY: only the `RxDma` of a UART uses its descriptors, and there is only one at a time
 unsafe impl Sync for Descriptors {}
+
+/// Has the interrupt handler of the DMA call a function of the driver, instead of waking up a task
+fn waker<F: OnDone>() -> Waker {
+    const fn raw<F: OnDone>() -> RawWaker {
+        RawWaker::new(
+            ptr::null(),
+            &RawWakerVTable::new(|_| raw::<F>(), |_| F::on_done(), |_| F::on_done(), |_| {}),
+        )
+    }
+    // SAFETY: the functions don't use the pointer
+    unsafe { Waker::from_raw(raw::<F>()) }
+}
+
+/// What to do when the channel has stopped by itself. See [`waker`]
+trait OnDone {
+    fn on_done();
+}
+
+/// The transmitter has taken its last byte
+struct TxDone<T>(PhantomData<T>);
+
+impl<T: Port> OnDone for TxDone<T> {
+    fn on_done() {
+        // The task could be too late for that
+        T::stop_tx_dma();
+        T::state().tx_waker.wake();
+    }
+}
+
+/// The buffer of the receiver is full
+struct RxDone<T>(PhantomData<T>);
+
+impl<T: Port> OnDone for RxDone<T> {
+    fn on_done() {
+        T::pend_rx_interrupt();
+    }
+}
 
 /// The DMA channel which fills the buffer of a receiver, round and round
 ///
@@ -140,6 +178,8 @@ pub(super) struct RxDma {
     is_running: bool,
     /// Address of the register with the received bytes
     source: usize,
+    /// Told when the channel stops by itself. `None` if the receiver has an interrupt for that, which is faster
+    waker: Option<Waker>,
 }
 
 // SAFETY: the buffer belongs to the driver, which can be used from any context, and the descriptors to this instance
@@ -147,7 +187,7 @@ unsafe impl Send for RxDma {}
 
 impl RxDma {
     /// `None` if the buffer is too small. It must be valid until [`RxDma::stop`]
-    pub(super) fn new<T: Instance>(
+    pub(super) fn new<T: Port>(
         mut channel: Channel,
         buffer: NonNull<u8>,
         size: usize,
@@ -158,16 +198,15 @@ impl RxDma {
         channel.reset();
         channel.set_peripheral_req(T::RX_REQUEST);
 
-        let descriptors = NonNull::new(DESCRIPTORS.0.get())?.cast::<[Descriptor; 2 * PARTS]>();
         let dma = Self {
             channel,
-            // SAFETY: the index is less than the number of UARTs
-            descriptors: unsafe { descriptors.add(T::INDEX) }.cast(),
+            descriptors: NonNull::new(T::descriptors().0.get())?.cast(),
             buffer,
             size: size.min(SIZE_MAX),
             room: 0,
             is_running: false,
-            source: T::REGS.rxdata().as_ptr().addr(),
+            source: T::REGS.rx_address(),
+            waker: (T::Block::RX_FULL == 0).then(waker::<RxDone<T>>),
         };
         for part in 0..PARTS {
             let receive = dma.receive(part, dma.start_of(part))?;
@@ -215,10 +254,14 @@ impl RxDma {
         self.extend(position, free);
         // SAFETY: the buffer and the descriptors are valid until `stop`
         unsafe { self.channel.set_descriptor(descriptor) };
+        if let Some(waker) = &self.waker {
+            self.channel.notify(waker);
+        }
         true
     }
 
     /// Start what [`RxDma::prepare`] has prepared
+    #[inline]
     pub(super) fn start(&mut self) {
         self.channel.start_now();
         self.is_running = true;

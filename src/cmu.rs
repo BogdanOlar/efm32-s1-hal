@@ -509,6 +509,14 @@ impl Cmu {
     }
 }
 
+/// Whether the low frequency B clock keeps running in EM2. EM3 also stops the peripherals which use the ULFRCO as this clock
+pub(crate) fn is_lfb_clk_on_in_em2() -> bool {
+    matches!(
+        peripherals::Cmu::REGS.lfbclksel().read().lfb(),
+        Lfb::Lfxo | Lfb::Lfrco
+    )
+}
+
 /// Clock of a peripheral, which its driver enables
 ///
 /// The peripherals share the registers of their clocks, so the drivers only change them through this type.
@@ -522,6 +530,7 @@ pub(crate) enum PeripheralClock {
     /// Interface for the bus access to the Low Energy peripherals
     Le,
     LeTimer(usize),
+    LeUart(usize),
     Prs,
     Rtcc,
     Timer(usize),
@@ -552,6 +561,7 @@ impl PeripheralClock {
             Self::Ldma => Self::REGS.hfbusclken0().read().ldma(),
             Self::Le => Self::REGS.hfbusclken0().read().le(),
             Self::LeTimer(n) => Self::REGS.lfaclken0().read().letimer(n),
+            Self::LeUart(n) => Self::REGS.lfbclken0().read().leuart(n),
             Self::Prs => Self::REGS.hfbusclken0().read().prs(),
             Self::Rtcc => Self::REGS.lfeclken0().read().rtcc(),
             Self::Timer(n) => Self::REGS.hfperclken0().read().timer(n),
@@ -587,6 +597,7 @@ impl PeripheralClock {
             Self::Ldma => Self::REGS.hfbusclken0().modify(|w| w.set_ldma(enabled)),
             Self::Le => Self::REGS.hfbusclken0().modify(|w| w.set_le(enabled)),
             Self::LeTimer(n) => Self::REGS.lfaclken0().modify(|w| w.set_letimer(n, enabled)),
+            Self::LeUart(n) => Self::REGS.lfbclken0().modify(|w| w.set_leuart(n, enabled)),
             Self::Prs => Self::REGS.hfbusclken0().modify(|w| w.set_prs(enabled)),
             Self::Rtcc => Self::REGS.lfeclken0().modify(|w| w.set_rtcc(enabled)),
             Self::Timer(n) => Self::REGS.hfperclken0().modify(|w| w.set_timer(n, enabled)),
@@ -599,6 +610,7 @@ impl PeripheralClock {
     fn is_synchronizing(self) -> bool {
         match self {
             Self::LeTimer(_) => Self::REGS.syncbusy().read().lfaclken0(),
+            Self::LeUart(_) => Self::REGS.syncbusy().read().lfbclken0(),
             Self::Rtcc => Self::REGS.syncbusy().read().lfeclken0(),
             _ => false,
         }

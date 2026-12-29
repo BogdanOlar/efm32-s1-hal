@@ -91,6 +91,15 @@ name = "i2c"
 harness = false
 
 [[test]]
+name = "leuart"
+harness = false
+
+[[test]]
+name = "leuart_async"
+harness = false
+required-features = ["efemb"]
+
+[[test]]
 name = "part"
 harness = false
 

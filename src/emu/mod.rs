@@ -33,7 +33,8 @@
 //! - the CPU clock, if it comes from the LFXO or the LFRCO. EM1 needs little then, and the CPU would wake up with another clock.
 //!
 //! The other drivers also work in EM2, and can wake up the CPU: the external interrupts of the [pins](crate::gpio::exti), the edges
-//! of the [comparators](crate::acmp), the [`timer_le`](crate::timer_le) and the [`rtcc`](crate::rtcc).
+//! of the [comparators](crate::acmp), the [`timer_le`](crate::timer_le), the [`rtcc`](crate::rtcc), and the [`leuart`](crate::leuart)
+//! if its clock comes from the LFXO or the LFRCO.
 //!
 //! ## EM3
 //!

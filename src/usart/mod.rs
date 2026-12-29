@@ -8,10 +8,10 @@ pub mod uart;
 use crate::{
     Registers,
     cmu::PeripheralClock,
-    dma::ChReqSel,
     gpio::Pin,
     interrupt,
     pac::usart::vals::{Databits, Stopbits},
+    serial::Port,
 };
 use embassy_hal_internal::Peri;
 
@@ -30,13 +30,9 @@ pub trait Instance: SealedInstance {
     type RxInterrupt: interrupt::typelevel::Interrupt;
 }
 
-pub(crate) trait SealedInstance: Registers<Block = crate::pac::usart::Usart> {
+pub(crate) trait SealedInstance: Port + Registers<Block = crate::pac::usart::Usart> {
     /// Number of this USART. The UARTs come after the USARTs.
     const INDEX: usize;
-    /// DMA request for the next byte to send
-    const TX_REQUEST: ChReqSel;
-    /// DMA request to take a received byte
-    const RX_REQUEST: ChReqSel;
     /// Mode which only some of the instances have
     const EXTRA_MODE: ExtraMode;
 }
@@ -62,19 +58,29 @@ macro_rules! impl_instances {
             $crate::impl_registers!($usart: $crate::pac::usart::Usart = $regs);
             impl $crate::usart::SealedInstance for $crate::peripherals::$usart {
                 const INDEX: usize = $index;
-                const TX_REQUEST: $crate::dma::ChReqSel = $crate::dma::ChReqSel::$tx;
-                const RX_REQUEST: $crate::dma::ChReqSel = $crate::dma::ChReqSel::$rx;
                 const EXTRA_MODE: $crate::usart::ExtraMode = $crate::usart::ExtraMode::$extra;
             }
             impl $crate::usart::Instance for $crate::peripherals::$usart {
                 type TxInterrupt = $crate::interrupt::typelevel::$tx_irq;
                 type RxInterrupt = $crate::interrupt::typelevel::$rx_irq;
             }
-        )+
+            impl $crate::serial::Port for $crate::peripherals::$usart {
+                const TX_REQUEST: $crate::dma::ChReqSel = $crate::dma::ChReqSel::$tx;
+                const RX_REQUEST: $crate::dma::ChReqSel = $crate::dma::ChReqSel::$rx;
 
-        /// Number of USARTs and UARTs
-        #[cfg(feature = "_efemb")]
-        pub(crate) const USART_COUNT: usize = [$($index),+].len();
+                #[inline]
+                fn start_sending() {
+                    $crate::emu::HfUser::Usart($index).start();
+                }
+
+                #[inline]
+                fn stop_sending() {
+                    $crate::emu::HfUser::Usart($index).stop();
+                }
+
+                $crate::serial::impl_port!($tx_irq, $rx_irq);
+            }
+        )+
     };
 }
 pub(crate) use impl_instances;

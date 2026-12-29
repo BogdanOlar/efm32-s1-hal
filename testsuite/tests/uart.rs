@@ -22,7 +22,7 @@ mod tests {
         chip::{self, Uart0, Uart1, UART0_REGS},
         for_each_uart, peri,
         pin::{check_released, is_high, PinId},
-        race::check_no_lost_change,
+        race::{check_no_glitches, check_no_lost_change},
         uart::{
             baud, check_received, checked, expect, loopback, pulled_up, receiver, send, steal,
             transmitter, wait_bits,
@@ -566,6 +566,16 @@ mod tests {
                 rx.set_config(&loopback());
             },
         );
+    }
+
+    /// The line is already high when a new transmitter starts to control it, and stays high until it's released
+    #[test]
+    #[timeout(5)]
+    fn no_glitches(clocks: Clocks) {
+        let p = steal();
+        check_no_glitches(PinId::of(&peri!(p, UART0_TX)), || {
+            drop(transmitter(&clocks, &Config::default()))
+        });
     }
 
     /// The pins can be used for something else after dropping the driver, even while it sends

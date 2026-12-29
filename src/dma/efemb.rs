@@ -57,6 +57,14 @@ impl Channel {
         DMA_WAKERS[self.id() as usize].register(waker);
     }
 
+    /// Wake up `waker` when the next transfer of [`Channel::start_now`] is done, or has failed. [`Channel::stop`] turns it off
+    pub(crate) fn notify(&self, waker: &core::task::Waker) {
+        self.register_waker(waker);
+        irq::arm(self.id());
+        self.clear_interrupt_flags();
+        self.set_ien(true);
+    }
+
     /// Perform an async DMA transfer with the given Descriptor.
     ///
     /// If `with_sw_trigger` is set then the DMA transfer will immediatelly be software-triggered.

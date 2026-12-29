@@ -154,7 +154,7 @@ be bound. Features which start with `_` are private.
   Two comparators share an interrupt (`Acmp0` and `Acmp1` have `ACMP0`): bind the handler of each one which is used.
 - **Clocks:** set them in `Config::clocks`, or later with the `Cmu` builder. `Cmu::new(p.Cmu).freeze()` returns `Clocks`,
   with the current frequencies. The low frequency clocks are off by default: configure `lfa` before using the drivers
-  of `timer_le`, and `lfe` before using `RtTimer`. The embassy time driver configures its own.
+  of `timer_le`, `lfb` before using the LEUART, and `lfe` before using `RtTimer`. The embassy time driver configures its own.
 - **Sleep modes:** the CPU sleeps in EM1 while it waits. With `Config::deep_sleep`, it's EM2 instead (3 to 11 µA on the kits)
   whenever nothing needs the high frequency clocks, or EM3 if the LFXO and the LFRCO are off too. The drivers take care of that:
   a running `Timer` or `Pwm`, a transfer (SPI, I2C, DMA), and a UART receiver keep the chip in EM1. Hold an `emu::WakeGuard` for
@@ -195,6 +195,9 @@ be bound. Features which start with `_` are private.
 | `usart::uart`                 | `UartBlocking::new(p.Usart0, tx, rx, baud, &config)`, or only one half of it             | `embedded-io`, see below |
 | the same, with Embassy        | `Uart::new(p.Usart0, Irqs, tx, rx, &mut rx_buffer, baud, &config)`                       | the same, and async      |
 | the same, over DMA            | the same, then `.with_dma(tx_channel, rx_channel)`                                       | the same                 |
+| `leuart`                      | `LeUartBlocking::new(p.LeUart0, tx, rx, baud, &config)`, or only one half of it          | `embedded-io`, see below |
+| the same, with Embassy        | `LeUart::new(p.LeUart0, Irqs, tx, rx, &mut rx_buffer, baud, &config)`                    | the same, and async      |
+| the same, over DMA            | the same, then `.with_dma(tx_channel, rx_channel)`                                       | the same                 |
 | `i2c`                         | `I2cBlocking::new(p.I2c0, &clocks, scl, sda, &config)`                                   | `I2c`                    |
 | `i2c` with an Embassy feature | `I2c::new(p.I2c0, Irqs, &clocks, scl, sda, &config)`                                     | `I2c`, async `I2c`       |
 | `i2c::dma`                    | the same, then `.with_dma(tx_channel, rx_channel)`                                       | `I2c`, async `I2c`       |
@@ -204,11 +207,11 @@ be bound. Features which start with `_` are private.
 | `emu`                         | `Config::deep_sleep`, `WakeGuard::new()` to stay in EM1, and `Config::supply`            |                          |
 
 The UART drivers implement `Read` and `Write` of `embedded-io` 0.7, and of `embedded-io-async` 0.7 with an Embassy feature. They also
-work with the UARTs of the Giant Geckos. The baud rate is a value which the clock can reach: `Baud::new(&clocks, 115_200)`.
+work with the UARTs of the Giant Geckos. The baud rate is a value which the clock can reach: `Baud::new(&clocks, 115_200)`. The LEUART
+has the same API, but works up to 9600 baud, also in deep sleep, and has its own `leuart::Baud` and `leuart::Config`.
 
-There are no drivers yet for LEUART, ADC, IDAC, PCNT, WDOG, CRYOTIMER and CRYPTO, nor for the peripherals which the
-EFM32PG1B doesn't have, such as WTIMER, USB, ETH or QSPI. Their singletons exist, but do nothing. The EM4 sleep mode isn't
-supported yet either.
+There are no drivers yet for ADC, IDAC, PCNT, WDOG, CRYOTIMER and CRYPTO, nor for the peripherals which the EFM32PG1B doesn't have,
+such as WTIMER, USB, ETH or QSPI. Their singletons exist, but do nothing. The EM4 sleep mode isn't supported yet either.
 
 ### Pitfalls
 
@@ -232,7 +235,11 @@ supported yet either.
   while the DMA also copies memory.
 - UART: `read` returns what has arrived, at least one byte. For a pause between two messages, use `with_timeout` with `read`.
 - UART: each byte wakes up a task which waits in `read`, also with the DMA. To sleep longer, wait for some time before the next `read`.
-- UART in deep sleep: a receiver keeps the chip in EM1 as long as it exists. So does `UartTxBlocking::write` without `flush`.
+- UART in deep sleep: a receiver keeps the chip in EM1 as long as it exists. So does `UartTxBlocking::write` without `flush`. The
+  LEUART works in EM2, if `lfb` is the LFXO or the LFRCO.
+- LEUART: 9600 baud needs the LFXO, since the LFRCO isn't accurate enough. There is one interrupt for both directions, with
+  `leuart::InterruptHandler`.
+- LEUART in deep sleep: use the HFRCO as the clock of the CPU. A crystal (HFXO) has to start for each byte, also with the DMA.
 - `Timer`, `Pwm` and `Delay` each take a whole timer, so PWM and delays need two timers.
 - The PWM drivers also take a frequency in Hz (`new_with_frequency`, `set_frequency`), up to half the clock of the timer. It's
   rounded to a whole number of timer ticks, which makes a difference near the upper end.
@@ -319,6 +326,8 @@ which needs it.
   the EFM32PG1B, and the EFM32JG12B the one of the EFM32PG12B
 - `src/emu/`: chooses between EM1 and EM2 or EM3. `supply.rs`: configures the DC-DC converter
 - `src/<module>/mod.rs`: driver. `efemb.rs`: its Embassy parts
+- `src/serial/`: what the drivers of the USART's UART and of the LEUART have in common: buffer, interrupts, DMA. The registers are
+  behind the trait `PortRegisters`
 - `src/profile/`: profiler. `trace.rs`: the events for `tools/live/live.py`, which also has to change if their format does
 - `examples/`: programs for the kits, a separate workspace member. A feature selects the kit
 - `testsuite/`: on-device tests (`embedded-test`), a separate workspace member
@@ -388,6 +397,7 @@ which needs it.
 - A bug fix comes with a test which fails without it.
 - Each test runs after a reset, and gets the peripherals from the `#[init]` function.
 - In the UART tests, two UARTs share a pin, so that one receives what the other one sends, with other settings. A GPIO can't drive the
-  RX pin of a USART: use the `TXINV` bit of the other UART.
-- On the EFM32PG1B, `PD10` and `PD11` must be left unconnected, and the SPI and UART tests drive `PC6`, `PC8` and `PD9`. The pins of
+  RX pin of a USART: use the `TXINV` bit of the other UART. The LEUART shares its pins with two USARTs in the same way. Its clock is
+  the LFXO, or the high frequency clock if the board isn't known.
+- On the EFM32PG1B, `PD10` and `PD11` must be left unconnected, and the SPI and UART tests also drive `PC6`, `PC8` and `PD9`. The pins of
   the EFM32GG11B are in `testsuite/src/chip/efm32gg11b.rs`.

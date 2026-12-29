@@ -81,28 +81,27 @@
 //! keeps it in EM1 while it sends. After `write` of [`UartTxBlocking`], this lasts until `flush`. See [`crate::emu`].
 
 #[cfg(feature = "_efemb")]
-mod dma;
-#[cfg(feature = "_efemb")]
 mod efemb;
 
 pub use super::{Instance, RxPin, TxPin};
+pub use crate::serial::{BaudError, Error, Parity};
 #[cfg(feature = "_efemb")]
 pub use efemb::{RxInterruptHandler, TxInterruptHandler, Uart, UartRx, UartTx};
 
 use crate::{
     SingleCycleRMW,
     cmu::{Clocks, PeripheralClock},
-    emu::{HfUser, WakeGuard},
+    emu::WakeGuard,
     gpio::{Drive, Flex, Pin, Pull},
     pac::usart::{
         Usart,
-        regs::{Routeloc0, Routeloc1, Routepen},
+        regs::{Ien, Routeloc0, Routeloc1, Routepen},
         vals::{self, Ctsloc, Databits, Ovs, Rtsloc, Rxloc, Txloc},
     },
+    serial::{Frame, PortRegisters, RxBlocking, TxBlocking, div_round, impl_blocking},
     usart,
 };
 use embassy_hal_internal::Peri;
-use embedded_io::{ErrorKind, ErrorType, Read, ReadReady, Write, WriteReady};
 
 /// Baud rate of a UART, which its clock can reach
 ///
@@ -168,24 +167,6 @@ impl Baud {
     }
 }
 
-/// The clock of the UART can't reach the baud rate, see [`Baud::new`]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct BaudError;
-
-impl core::fmt::Display for BaudError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("the clock can't reach the baud rate")
-    }
-}
-
-impl core::error::Error for BaudError {}
-
-/// Division, rounded to the nearest number
-fn div_round(dividend: u64, divisor: u64) -> u64 {
-    (dividend + divisor / 2) / divisor
-}
-
 /// Number of data bits in each byte
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -195,19 +176,6 @@ pub enum DataBits {
     /// 8 data bits
     #[default]
     Eight,
-}
-
-/// Bit after the data bits which reveals some transmission errors
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum Parity {
-    /// No parity bit
-    #[default]
-    None,
-    /// The number of ones is even, including the parity bit
-    Even,
-    /// The number of ones is odd, including the parity bit
-    Odd,
 }
 
 /// Shortest pause after each byte which the transmitter makes. The receiver always accepts one bit
@@ -273,44 +241,6 @@ impl Config {
         match self.pull_up {
             true => Pull::Up,
             false => Pull::None,
-        }
-    }
-}
-
-/// Errors of the receiver
-///
-/// The byte which had the error is dropped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum Error {
-    /// At least one byte got lost, since the program, the interrupt handler or the DMA didn't take the earlier ones in time
-    Overrun,
-    /// The parity bit was wrong
-    Parity,
-    /// The stop bit was missing. The other device may have another baud rate or number of bits
-    Framing,
-    /// The line was low during a whole byte and its stop bit: the other device has sent a break, or is off
-    Break,
-}
-
-impl core::fmt::Display for Error {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(match self {
-            Self::Overrun => "receiver overrun",
-            Self::Parity => "parity error",
-            Self::Framing => "framing error",
-            Self::Break => "break condition",
-        })
-    }
-}
-
-impl core::error::Error for Error {}
-
-impl embedded_io::Error for Error {
-    fn kind(&self) -> ErrorKind {
-        match self {
-            Self::Parity | Self::Framing => ErrorKind::InvalidData,
-            Self::Overrun | Self::Break => ErrorKind::Other,
         }
     }
 }
@@ -410,9 +340,6 @@ struct Transmitter<'d, T: Instance> {
 }
 
 impl<'d, T: Instance> Transmitter<'d, T> {
-    /// Number of bytes which fit in the TX buffer, without the shift register (RM 16.3.2.6)
-    const CAPACITY: usize = 2;
-
     /// The UART must be enabled
     fn new(peri: Peri<'d, T>, tx: Peri<'d, impl TxPin<T>>) -> Self {
         let regs = peri.regs();
@@ -453,21 +380,6 @@ impl<'d, T: Instance> Transmitter<'d, T> {
         // Only the transmitter uses this register
         regs.ctrlx().modify(|w| w.set_ctsen(true));
     }
-
-    /// Whether the TX buffer is empty
-    fn is_ready(&self) -> bool {
-        self.peri.regs().status().read().txbl()
-    }
-
-    /// Send the first bytes, at least one, and return how many. The TX buffer must be empty.
-    fn send(&mut self, bytes: &[u8]) -> usize {
-        HfUser::Usart(T::INDEX).start();
-        let count = bytes.len().min(Self::CAPACITY);
-        for &byte in &bytes[..count] {
-            self.peri.regs().txdata().write(|w| w.set_txdata(byte));
-        }
-        count
-    }
 }
 
 impl<T: Instance> Drop for Transmitter<'_, T> {
@@ -491,7 +403,7 @@ impl<T: Instance> Drop for Transmitter<'_, T> {
         regs.routeloc1().sc_clear(CTSLOC_MASK);
         regs.ctrlx().write(|_| {});
         disable_if_unused(&self.peri);
-        HfUser::Usart(T::INDEX).stop();
+        T::stop_sending();
     }
 }
 
@@ -587,76 +499,117 @@ impl<T: Instance> Drop for Receiver<'_, T> {
     }
 }
 
-/// What the receiver has got next
-enum Next {
-    Byte(u8),
-    Error(Error),
-    /// The next one is an error, which can't be taken yet
-    Blocked,
-    Nothing,
-}
+impl PortRegisters for Usart {
+    const CAPACITY: usize = 2;
 
-/// Takes the bytes and the errors from the receiver, in the right order
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-struct Reception {
-    /// A byte got lost after the last one which was taken
-    overrun: bool,
-    /// A byte got lost after the next one
-    overrun_after_next: bool,
-}
+    const TX_READY: u32 = {
+        let mut ien = Ien(0);
+        ien.set_txbl(true);
+        ien.0
+    };
+    const TX_COMPLETE: u32 = {
+        let mut ien = Ien(0);
+        ien.set_txc(true);
+        ien.0
+    };
+    const RX_READY: u32 = {
+        let mut ien = Ien(0);
+        ien.set_rxdatav(true);
+        ien.0
+    };
+    const RX_FULL: u32 = {
+        let mut ien = Ien(0);
+        ien.set_rxfull(true);
+        ien.0
+    };
+    const RX_OVERRUN: u32 = {
+        let mut ien = Ien(0);
+        ien.set_rxof(true);
+        ien.0
+    };
+    const RX_ERRORS: u32 = {
+        let mut ien = Ien(0);
+        ien.set_perr(true);
+        ien.set_ferr(true);
+        ien.0
+    };
 
-impl Reception {
-    const fn new() -> Self {
-        Self {
-            overrun: false,
-            overrun_after_next: false,
+    #[inline]
+    fn enabled(self) -> u32 {
+        self.ien().read().0
+    }
+
+    #[inline]
+    fn enable(self, events: u32) {
+        self.ien().sc_set(events);
+    }
+
+    #[inline]
+    fn disable(self, events: u32) {
+        self.ien().sc_clear(events);
+    }
+
+    #[inline]
+    fn flags(self) -> u32 {
+        self.if_().read().0
+    }
+
+    #[inline]
+    fn clear_flags(self, flags: u32) {
+        self.ifc().write(|w| w.0 = flags);
+    }
+
+    #[inline]
+    fn is_tx_ready(self) -> bool {
+        self.status().read().txbl()
+    }
+
+    #[inline]
+    fn is_tx_complete(self) -> bool {
+        self.status().read().txc()
+    }
+
+    #[inline]
+    fn write(self, byte: u8) {
+        self.txdata().write(|w| w.set_txdata(byte));
+    }
+
+    #[inline]
+    fn is_rx_ready(self) -> bool {
+        self.status().read().rxdatav()
+    }
+
+    #[inline]
+    fn is_rx_full(self) -> bool {
+        self.status().read().rxfull()
+    }
+
+    #[inline]
+    fn read(self) -> Frame {
+        let frame = self.rxdatax().read();
+        Frame {
+            byte: frame.rxdata() as u8,
+            has_parity_error: frame.perr(),
+            has_framing_error: frame.ferr(),
         }
     }
 
-    /// Take the next byte, or the next error if `take_error` is set
-    fn next(&mut self, regs: Usart, take_error: bool) -> Next {
-        if self.overrun {
-            if !take_error {
-                return Next::Blocked;
-            }
-            self.overrun = false;
-            return Next::Error(Error::Overrun);
-        }
-        if !regs.status().read().rxdatav() {
-            return Next::Nothing;
-        }
-        if !take_error {
-            let next = regs.rxdataxp().read();
-            if next.perrp() || next.ferrp() {
-                return Next::Blocked;
-            }
-        }
-        let frame = regs.rxdatax().read();
-
-        // The receiver overwrites the byte in its shift register if the buffer is full (RM 16.3.2.8). At that moment, the buffer had
-        // the byte which was just taken, and another one, so the lost byte came after that one.
-        self.overrun = self.overrun_after_next;
-        self.overrun_after_next = regs.if_().read().rxof();
-        if self.overrun_after_next {
-            regs.ifc().write(|w| w.set_rxof(true));
-        }
-
-        let byte = frame.rxdata() as u8;
-        if frame.ferr() && byte == 0 {
-            Next::Error(Error::Break)
-        } else if frame.ferr() {
-            Next::Error(Error::Framing)
-        } else if frame.perr() {
-            Next::Error(Error::Parity)
-        } else {
-            Next::Byte(byte)
-        }
+    #[inline]
+    fn has_error(self) -> bool {
+        let next = self.rxdataxp().read();
+        next.perrp() || next.ferrp()
     }
 
-    /// Whether there is a byte or an error
-    fn is_ready(&self, regs: Usart) -> bool {
-        self.overrun || regs.status().read().rxdatav()
+    fn clear_rx(self) {
+        self.cmd().write(|w| w.set_clearrx(true));
+    }
+
+    fn tx_address(self) -> usize {
+        self.txdata().as_ptr().addr()
+    }
+
+    fn rx_address(self) -> usize {
+        self.rxdata().as_ptr().addr()
     }
 }
 
@@ -686,14 +639,8 @@ impl<'d, T: Instance> UartBlocking<'d, T> {
         // SAFETY: each half only changes its own bits
         let tx_peri = unsafe { peri.clone_unchecked() };
         Self {
-            tx: UartTxBlocking {
-                transmitter: Transmitter::new(tx_peri, tx),
-                is_sending: false,
-            },
-            rx: UartRxBlocking {
-                receiver: Receiver::new(peri, rx, config),
-                reception: Reception::new(),
-            },
+            tx: UartTxBlocking::new_enabled(tx_peri, tx),
+            rx: UartRxBlocking::new_enabled(peri, rx, config),
         }
     }
 
@@ -737,9 +684,8 @@ impl<'d, T: Instance> UartBlocking<'d, T> {
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct UartTxBlocking<'d, T: Instance> {
+    io: TxBlocking<'d, T>,
     transmitter: Transmitter<'d, T>,
-    /// There was a `write` after the last `flush`
-    is_sending: bool,
 }
 
 impl<'d, T: Instance> UartTxBlocking<'d, T> {
@@ -751,9 +697,15 @@ impl<'d, T: Instance> UartTxBlocking<'d, T> {
         config: &Config,
     ) -> Self {
         enable(&peri, baud, config);
+        Self::new_enabled(peri, tx)
+    }
+
+    fn new_enabled(peri: Peri<'d, T>, tx: Peri<'d, impl TxPin<T>>) -> Self {
+        // SAFETY: this copy only sends the bytes
+        let io = TxBlocking::new(unsafe { peri.clone_unchecked() });
         Self {
+            io,
             transmitter: Transmitter::new(peri, tx),
-            is_sending: false,
         }
     }
 
@@ -783,8 +735,8 @@ impl<'d, T: Instance> UartTxBlocking<'d, T> {
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct UartRxBlocking<'d, T: Instance> {
+    io: RxBlocking<'d, T>,
     receiver: Receiver<'d, T>,
-    reception: Reception,
 }
 
 impl<'d, T: Instance> UartRxBlocking<'d, T> {
@@ -796,9 +748,15 @@ impl<'d, T: Instance> UartRxBlocking<'d, T> {
         config: &Config,
     ) -> Self {
         enable(&peri, baud, config);
+        Self::new_enabled(peri, rx, config)
+    }
+
+    fn new_enabled(peri: Peri<'d, T>, rx: Peri<'d, impl RxPin<T>>, config: &Config) -> Self {
+        // SAFETY: this copy only takes the bytes
+        let io = RxBlocking::new(unsafe { peri.clone_unchecked() });
         Self {
+            io,
             receiver: Receiver::new(peri, rx, config),
-            reception: Reception::new(),
         }
     }
 
@@ -820,103 +778,4 @@ impl<'d, T: Instance> UartRxBlocking<'d, T> {
     }
 }
 
-impl<T: Instance> ErrorType for UartTxBlocking<'_, T> {
-    type Error = Error;
-}
-
-impl<T: Instance> Write for UartTxBlocking<'_, T> {
-    fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        while !self.transmitter.is_ready() {}
-        self.is_sending = true;
-        Ok(self.transmitter.send(buf))
-    }
-
-    fn flush(&mut self) -> Result<(), Self::Error> {
-        // `TXC` is only set once something was sent
-        if self.is_sending {
-            while !self.transmitter.peri.regs().status().read().txc() {}
-            self.is_sending = false;
-            HfUser::Usart(T::INDEX).stop();
-        }
-        Ok(())
-    }
-}
-
-impl<T: Instance> WriteReady for UartTxBlocking<'_, T> {
-    fn write_ready(&mut self) -> Result<bool, Self::Error> {
-        Ok(self.transmitter.is_ready())
-    }
-}
-
-impl<T: Instance> ErrorType for UartRxBlocking<'_, T> {
-    type Error = Error;
-}
-
-impl<T: Instance> Read for UartRxBlocking<'_, T> {
-    fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
-        let mut count = 0;
-        while count < buf.len() {
-            // An error waits until the bytes from before it are returned
-            match self.reception.next(self.receiver.peri.regs(), count == 0) {
-                Next::Byte(byte) => {
-                    buf[count] = byte;
-                    count += 1;
-                }
-                Next::Error(error) => return Err(error),
-                Next::Blocked | Next::Nothing if count > 0 => break,
-                Next::Blocked | Next::Nothing => {}
-            }
-        }
-        Ok(count)
-    }
-}
-
-impl<T: Instance> ReadReady for UartRxBlocking<'_, T> {
-    fn read_ready(&mut self) -> Result<bool, Self::Error> {
-        Ok(self.reception.is_ready(self.receiver.peri.regs()))
-    }
-}
-
-/// Implement the blocking traits for a driver which has both halves, `tx` and `rx`
-macro_rules! impl_both_halves {
-    ($uart:ident) => {
-        impl<T: Instance> embedded_io::ErrorType for $uart<'_, T> {
-            type Error = Error;
-        }
-
-        impl<T: Instance> embedded_io::Write for $uart<'_, T> {
-            fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
-                embedded_io::Write::write(&mut self.tx, buf)
-            }
-
-            fn flush(&mut self) -> Result<(), Self::Error> {
-                embedded_io::Write::flush(&mut self.tx)
-            }
-        }
-
-        impl<T: Instance> embedded_io::WriteReady for $uart<'_, T> {
-            fn write_ready(&mut self) -> Result<bool, Self::Error> {
-                embedded_io::WriteReady::write_ready(&mut self.tx)
-            }
-        }
-
-        impl<T: Instance> embedded_io::Read for $uart<'_, T> {
-            fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
-                embedded_io::Read::read(&mut self.rx, buf)
-            }
-        }
-
-        impl<T: Instance> embedded_io::ReadReady for $uart<'_, T> {
-            fn read_ready(&mut self) -> Result<bool, Self::Error> {
-                embedded_io::ReadReady::read_ready(&mut self.rx)
-            }
-        }
-    };
-}
-#[cfg(feature = "_efemb")]
-use impl_both_halves;
-
-impl_both_halves!(UartBlocking);
+impl_blocking!(Instance: UartBlocking, UartTxBlocking, UartRxBlocking);

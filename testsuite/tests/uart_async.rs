@@ -30,6 +30,7 @@ mod tests {
     use testsuite::{
         block::{block_on, block_on_for, polls},
         chip::{self, Uart0, Uart1},
+        counter::{check_counter, wait_cycles, COUNTER},
         peri,
         uart::{
             baud, check_received, checked, expect, loopback, pulled_up, send, steal, transmitter,
@@ -180,8 +181,9 @@ mod tests {
                 let written = DWT::cycle_count().wrapping_sub(start) / bit;
                 unwrap!(tx.flush().await);
                 let flushed = DWT::cycle_count().wrapping_sub(start) / bit;
-                assert!(written < 485, "{} of 500 bits", written);
-                // It takes about 2000 cycles to start the DMA
+                // It takes about 2000 cycles to start the DMA, and as many until the task continues
+                let latest = 475 + 3000 / bit;
+                assert!(written < latest, "{} of 500 bits", written);
                 let latest = 508 + 3000 / bit;
                 assert!((499..latest).contains(&flushed), "{} of 500 bits", flushed);
             }
@@ -520,16 +522,10 @@ mod tests {
         }
     }
 
-    /// 0 to 255, over and over
-    static COUNTER: [u8; 3000] = {
-        let mut bytes = [0; _];
-        let mut i = 0;
-        while i < bytes.len() {
-            bytes[i] = i as u8;
-            i += 1;
-        }
-        bytes
-    };
+    /// Number of bytes for [`check_counter`]
+    const ROUND: usize = 2816;
+    /// Much longer than a byte
+    const SILENCE: Duration = Duration::from_millis(1);
 
     /// Baud rate as a fraction of the peripheral clock
     fn fast_baud(clocks: &Clocks, divider: u32) -> Baud {
@@ -587,62 +583,6 @@ mod tests {
         assert_eq!(rx.read_ready(), Ok(false));
     }
 
-    /// What a receiver got from a transmitter which sends [`COUNTER`]
-    #[derive(Default, defmt::Format)]
-    struct Statistics {
-        reads: usize,
-        bytes: usize,
-        overruns: usize,
-        /// Number of times when something is missing without an error in its place
-        gaps: usize,
-    }
-
-    /// Send [`COUNTER`] a few times without a pause, and check what the receiver gets
-    async fn check_counter<T: Instance>(
-        tx: &mut UartTx<'_, Uart0>,
-        rx: &mut UartRx<'_, T>,
-        rounds: usize,
-        mut pause: impl AsyncFnMut(usize),
-    ) -> Statistics {
-        let mut statistics = Statistics::default();
-        join(
-            async {
-                for _ in 0..rounds {
-                    // The next round continues at 0
-                    unwrap!(tx.write_all(&COUNTER[..COUNTER.len() / 256 * 256]).await);
-                }
-            },
-            async {
-                let mut next = Some(0);
-                loop {
-                    let mut bytes = [0; 300];
-                    let read = with_timeout(Duration::from_millis(1), rx.read(&mut bytes));
-                    match read.await {
-                        Ok(Ok(count)) => {
-                            let expected = &COUNTER[usize::from(bytes[0])..][..count];
-                            let is_missing = next.is_some_and(|next| next != bytes[0]);
-                            if is_missing || bytes[..count] != *expected {
-                                statistics.gaps += 1;
-                            }
-                            next = Some(bytes[count - 1].wrapping_add(1));
-                            statistics.bytes += count;
-                        }
-                        Ok(Err(Error::Overrun)) => {
-                            next = None;
-                            statistics.overruns += 1;
-                        }
-                        Ok(Err(error)) => defmt::panic!("{} after {}", error, statistics),
-                        Err(_) => break,
-                    }
-                    statistics.reads += 1;
-                    pause(statistics.reads).await;
-                }
-            },
-        )
-        .await;
-        statistics
-    }
-
     /// The DMA keeps up at each rate, in both directions
     #[test]
     #[timeout(5)]
@@ -654,10 +594,10 @@ mod tests {
             let (tx, rx) = uart.split_ref();
             // More bytes per read, which need less time
             let pause = async |_| wait_cycles(300 * divider).await;
-            let statistics = check_counter(tx, rx, 3, pause).await;
+            let statistics = check_counter(tx, rx, 3 * ROUND, SILENCE, pause).await;
             info!("clock / {}: {}", divider, statistics);
             assert_eq!((statistics.overruns, statistics.gaps), (0, 0));
-            assert_eq!(statistics.bytes, 3 * 2816);
+            assert_eq!(statistics.bytes, 3 * ROUND);
         }
     }
 
@@ -676,7 +616,7 @@ mod tests {
                         wait_cycles(reads as u32 * 977 % 5000 * divider).await;
                     }
                 };
-                let statistics = check_counter(tx, rx, 2, pause).await;
+                let statistics = check_counter(tx, rx, 2 * ROUND, SILENCE, pause).await;
                 info!("clock / {}: {}", divider, statistics);
                 assert!(statistics.overruns > 3 && statistics.bytes > 50);
                 assert_eq!(statistics.gaps, 0);
@@ -703,10 +643,10 @@ mod tests {
                         wait_cycles(reads as u32 * 977 % 500 * divider).await;
                     }
                 };
-                let statistics = check_counter(&mut tx, &mut rx, 1, pause).await;
+                let statistics = check_counter(&mut tx, &mut rx, ROUND, SILENCE, pause).await;
                 info!("clock / {}: {}", divider, statistics);
                 assert_eq!((statistics.overruns, statistics.gaps), (0, 0));
-                assert_eq!(statistics.bytes, 2816);
+                assert_eq!(statistics.bytes, ROUND);
             }
         }
     }
@@ -730,10 +670,10 @@ mod tests {
                         .await
                 );
             };
-            let statistics = check_counter(tx, rx, 3, pause).await;
+            let statistics = check_counter(tx, rx, 3 * ROUND, SILENCE, pause).await;
             info!("clock / {}: {}", divider, statistics);
             assert!(statistics.bytes > 1000 && statistics.gaps <= statistics.overruns);
-            assert!(divider < 16 || statistics.bytes == 3 * 2816);
+            assert!(divider < 16 || statistics.bytes == 3 * ROUND);
             check_next(tx, rx).await;
         }
     }
@@ -783,18 +723,10 @@ mod tests {
                 wait_cycles(5000 * 40).await;
             }
         };
-        let statistics = check_counter(tx, rx, 10, pause).await;
+        let statistics = check_counter(tx, rx, 10 * ROUND, SILENCE, pause).await;
         info!("{}", statistics);
         assert_eq!((statistics.overruns, statistics.gaps), (0, 0));
-        assert_eq!(statistics.bytes, 10 * 2816);
-    }
-
-    /// Wait for some core clock cycles, while other tasks run
-    async fn wait_cycles(cycles: u32) {
-        let start = DWT::cycle_count();
-        while DWT::cycle_count().wrapping_sub(start) < cycles {
-            embassy_futures::yield_now().await;
-        }
+        assert_eq!(statistics.bytes, 10 * ROUND);
     }
 
     /// Errors in the middle of bytes which arrive without a pause

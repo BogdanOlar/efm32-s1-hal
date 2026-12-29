@@ -30,6 +30,10 @@ efm32_s1_hal::bind_interrupts!(struct Irqs {
     I2C0 => efm32_s1_hal::i2c::InterruptHandler<testsuite::chip::I2c>;
     #[cfg(all(feature = "efemb", feature = "efm32gg11b"))]
     I2C1 => efm32_s1_hal::i2c::InterruptHandler<testsuite::chip::I2c>;
+    #[cfg(all(feature = "efemb", feature = "efm32pg1b"))]
+    LEUART0 => efm32_s1_hal::leuart::InterruptHandler<testsuite::chip::LeUart>;
+    #[cfg(all(feature = "efemb", feature = "efm32gg11b"))]
+    LEUART1 => efm32_s1_hal::leuart::InterruptHandler<testsuite::chip::LeUart>;
     #[cfg(feature = "efemb")]
     USART0_TX => efm32_s1_hal::usart::uart::TxInterruptHandler<efm32_s1_hal::peripherals::Usart0>;
     #[cfg(feature = "efemb")]
@@ -43,7 +47,7 @@ mod tests {
     use cortex_m::peripheral::SCB;
     use defmt::{assert, unwrap};
     use efm32_s1_hal::{
-        cmu::{ClockConfig, Clocks, Cmu, LfClockSource},
+        cmu::{ClockConfig, Clocks, Cmu, LfBClockSource, LfClockSource},
         dma::Dma,
         emu::WakeGuard,
         pac::EMU,
@@ -57,7 +61,6 @@ mod tests {
         Config, Peripherals,
     };
     use embedded_hal::spi::SpiBus;
-    use embedded_io::Write;
     use testsuite::{peri, spi};
 
     /// Length of a sleep, in ticks of the RTCC: about 5 ms
@@ -66,12 +69,15 @@ mod tests {
     struct State {
         p: Peripherals,
         rtc: RtTimer<'static>,
+        /// How often the CPU woke up during the last sleep
+        wake_ups: u32,
     }
 
     fn init(deep_sleep: bool) -> State {
         let p = efm32_s1_hal::init(Config {
             clocks: ClockConfig {
                 lfe: Some(LfClockSource::LfRco),
+                lfb: Some(LfBClockSource::LfRco),
                 ..testsuite::clock_config()
             },
             deep_sleep,
@@ -88,7 +94,11 @@ mod tests {
         // It would match right after the start otherwise, during the first sleep
         rtc.set_compare(ChannelId::Ch0, u32::MAX);
         rtc.start();
-        State { p, rtc }
+        State {
+            p,
+            rtc,
+            wake_ups: 0,
+        }
     }
 
     impl State {
@@ -100,6 +110,7 @@ mod tests {
         fn sleep(&mut self) -> bool {
             was_in_deep_sleep();
             IS_DONE.store(false, Relaxed);
+            self.wake_ups = 0;
             self.rtc
                 .set_compare(ChannelId::Ch0, self.rtc.count() + SLEEP);
             // The interrupt still wakes up the CPU during the critical section, but only runs after it
@@ -107,6 +118,7 @@ mod tests {
                 let is_done = IS_DONE.load(Relaxed);
                 if !is_done {
                     cortex_m::asm::wfi();
+                    self.wake_ups += 1;
                 }
                 is_done
             }) {}
@@ -389,6 +401,7 @@ mod tests {
     #[test]
     #[timeout(5)]
     fn uart_blocking() {
+        use embedded_io::Write;
         use testsuite::uart;
 
         let mut state = init(true);
@@ -415,6 +428,7 @@ mod tests {
     #[timeout(5)]
     fn uart() {
         use efm32_s1_hal::usart::uart::UartTx;
+        use embedded_io::Write;
         use testsuite::uart;
 
         let mut state = init(true);
@@ -439,6 +453,117 @@ mod tests {
         }
         unwrap!(tx.write(&[1]));
         drop(tx);
+        assert!(state.sleep());
+    }
+
+    /// The LEUART also sends and receives in EM2, unless its clock stops there
+    #[test]
+    #[timeout(5)]
+    fn leuart_blocking() {
+        use efm32_s1_hal::leuart::{Baud, LeUartBlocking};
+        use embedded_io::Write;
+        use testsuite::{leuart, uart::check_received};
+
+        let mut state = init(true);
+        let mut uart = leuart::blocking(&state.clocks(), &leuart::loopback());
+        for byte in 0..5 {
+            assert!(state.sleep());
+            unwrap!(uart.write_all(&[byte, 0x55]));
+            // The two bytes take about 2 ms
+            assert!(state.sleep());
+            unwrap!(uart.flush());
+            check_received(&mut uart, [Ok(byte), Ok(0x55)]);
+        }
+        drop(uart);
+        assert!(state.sleep());
+
+        for source in [LfBClockSource::HfClkLe(true), LfBClockSource::UlfRco] {
+            let clocks = Cmu::new(unsafe { state.p.Cmu.clone_unchecked() })
+                .with_lfb_clk(source)
+                .freeze();
+            let baud = unwrap!(Baud::new(&clocks, unwrap!(clocks.lfb_clk()) / 3));
+            // SAFETY: `state` doesn't use the LEUART and its pins
+            let p = unsafe { Peripherals::steal() };
+            let uart = LeUartBlocking::new(
+                peri!(p, LEUART),
+                peri!(p, LEUART_TX),
+                peri!(p, LEUART_RX),
+                baud,
+                &leuart::loopback(),
+            );
+            assert!(!state.sleep());
+            let (tx, rx) = uart.split();
+            drop(tx);
+            assert!(!state.sleep());
+            drop(rx);
+            assert!(state.sleep());
+        }
+    }
+
+    /// The CPU sleeps in EM2 while the DMA sends and receives. Without the DMA, it wakes up for each byte
+    #[cfg(feature = "efemb")]
+    #[test]
+    #[timeout(5)]
+    async fn leuart() {
+        use efm32_s1_hal::leuart::LeUart;
+        use embassy_futures::poll_once;
+        use embedded_io_async::{Read, Write};
+        use testsuite::{leuart, uart::PATTERN};
+
+        const COUNT: usize = 20;
+
+        let mut state = init(true);
+        let clocks = state.clocks();
+        // SAFETY: `state` doesn't use the LEUART, its pins, and the DMA
+        let p = unsafe { Peripherals::steal() };
+        let mut buffer = [0; 32];
+        let mut uart = LeUart::new(
+            peri!(p, LEUART),
+            Irqs,
+            peri!(p, LEUART_TX),
+            peri!(p, LEUART_RX),
+            &mut buffer,
+            leuart::baud(&clocks),
+            &leuart::loopback(),
+        );
+        assert!(state.sleep());
+        for byte in 0..3 {
+            unwrap!(uart.write_all(&[byte]).await);
+            assert!(state.sleep());
+            assert!(state.wake_ups >= 3);
+            let mut received = [0; 2];
+            defmt::assert_eq!(uart.read(&mut received).await, Ok(1));
+            assert!(received[0] == byte);
+        }
+
+        let dma = Dma::init(p.Ldma, Irqs);
+        let mut uart = uart.with_dma(dma.ch1, dma.ch0);
+        for _ in 0..3 {
+            let (tx, rx) = uart.split_ref();
+            {
+                let mut write = core::pin::pin!(tx.write(&PATTERN[..COUNT]));
+                assert!(poll_once(write.as_mut()).is_pending());
+                let mut wake_ups = 0;
+                for _ in 0..5 {
+                    assert!(state.sleep());
+                    wake_ups += state.wake_ups;
+                }
+                // The first and the last byte, and the alarms
+                assert!(wake_ups < 15, "{}", wake_ups);
+                defmt::assert_eq!(write.await, Ok(COUNT));
+            }
+            let mut received = [0; COUNT];
+            unwrap!(rx.read_exact(&mut received).await);
+            defmt::assert_eq!(received, PATTERN[..COUNT]);
+        }
+
+        // Drop it in the middle of a transfer
+        {
+            let mut write = core::pin::pin!(uart.write(&PATTERN[..COUNT]));
+            assert!(poll_once(write.as_mut()).is_pending());
+            assert!(state.sleep());
+        }
+        drop(uart);
         assert!(state.sleep());
     }
 

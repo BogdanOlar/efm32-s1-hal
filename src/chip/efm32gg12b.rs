@@ -5,6 +5,7 @@ use crate::{
     cmu::{ClkOut0Pin, ClkOut1Pin},
     emu::supply,
     i2c::{self, SclPin, SdaPin},
+    leuart,
     pac::emu::vals::Dcdcmode,
     timer::{self, ChannelPin},
     timer_le::{self, OutPin},
@@ -405,6 +406,10 @@ timer_le::impl_instances!(
     LeTimer0: LETIMER0, 0;
     LeTimer1: LETIMER1, 1;
 );
+leuart::impl_instances!(
+    LeUart0: LEUART0, 0, LeUart0TxBl, LeUart0RxDataAvl;
+    LeUart1: LEUART1, 1, LeUart1TxBl, LeUart1RxDataAvl;
+);
 
 usart::impl_instances!(
     Usart0: USART0, 0, USART0_TX, USART0_RX, Usart0TxBl, Usart0RxDataAvl, Irda;
@@ -804,6 +809,18 @@ impl_locations!(OutPin<LeTimer1, 0> => [
 ]);
 impl_locations!(OutPin<LeTimer1, 1> => [
     0 PA6, 1 PA13, 2 PA14, 3 PC3, 4 PB6, 5 PB1,
+]);
+impl_locations!(leuart::TxPin<LeUart0> => [
+    0 PD4, 1 PB13, 2 PE14, 3 PF0, 4 PF2, 5 PC14,
+]);
+impl_locations!(leuart::TxPin<LeUart1> => [
+    0 PC6, 1 PA5, 2 PD2, 3 PB0, 4 PB4,
+]);
+impl_locations!(leuart::RxPin<LeUart0> => [
+    0 PD5, 1 PB14, 2 PE15, 3 PF1, 4 PA0, 5 PC15,
+]);
+impl_locations!(leuart::RxPin<LeUart1> => [
+    0 PC7, 1 PA6, 2 PD3, 3 PB1, 4 PB5,
 ]);
 impl_locations!(ClkPin<Usart0> => [
     0 PE12, 1 PE5, 2 PC9, 3 PC15, 4 PB13, 5 PA12,

@@ -19,7 +19,10 @@ pub mod chip;
 #[cfg(feature = "efemb")]
 pub mod block;
 pub mod buf;
+#[cfg(feature = "efemb")]
+pub mod counter;
 pub mod i2c;
+pub mod leuart;
 pub mod pin;
 pub mod race;
 pub mod spi;
