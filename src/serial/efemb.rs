@@ -353,7 +353,7 @@ const fn dma_events<R: PortRegisters>() -> u32 {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub(crate) struct Tx<'d, T: Port> {
     peri: Peri<'d, T>,
-    dma: Option<Channel>,
+    dma: Option<Channel<'d>>,
 }
 
 impl<'d, T: Port> Tx<'d, T> {
@@ -362,7 +362,7 @@ impl<'d, T: Port> Tx<'d, T> {
         Self { peri, dma: None }
     }
 
-    pub(crate) fn set_dma(&mut self, mut channel: Channel) {
+    pub(crate) fn set_dma(&mut self, mut channel: Channel<'d>) {
         channel.reset();
         channel.set_peripheral_req(T::TX_REQUEST);
         self.dma = Some(channel);
@@ -444,7 +444,7 @@ impl<'d, T: Port> Tx<'d, T> {
         let Some(mut transfer) = self
             .dma
             .as_mut()
-            .and_then(|channel| TxTransfer::<T>::start(channel, bytes))
+            .and_then(|channel| TxTransfer::<T>::start(channel.reborrow(), bytes))
         else {
             return 0;
         };
@@ -482,8 +482,10 @@ impl<'d, T: Port> Rx<'d, T> {
         Self { peri }
     }
 
-    pub(crate) fn set_dma(&mut self, channel: Channel) {
+    pub(crate) fn set_dma(&mut self, channel: Channel<'d>) {
         let regs = self.peri.regs();
+        // SAFETY: `drop` removes the channel from the state, and with it everything else which this driver has borrowed
+        let channel = unsafe { channel.extend_lifetime() };
         T::state().with_received(|received| {
             // In case it already had another channel
             received.stop_dma();

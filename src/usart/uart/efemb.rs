@@ -125,8 +125,10 @@ impl<'d, T: Instance> Uart<'d, T> {
     /// let uart = Uart::new(p.Usart0, Irqs, p.PA0, p.PA1, &mut rx_buffer, baud, &Config::default())
     ///     .with_dma(dma.ch1, dma.ch0);
     /// ```
+    ///
+    /// Pass `dma.ch0.reborrow()` to get a channel back when the driver is dropped.
     #[must_use]
-    pub fn with_dma(self, tx: Channel, rx: Channel) -> Self {
+    pub fn with_dma(self, tx: Channel<'d>, rx: Channel<'d>) -> Self {
         Self {
             tx: self.tx.with_dma(tx),
             rx: self.rx.with_dma(rx),
@@ -202,7 +204,7 @@ impl<'d, T: Instance> UartTx<'d, T> {
     /// The functions of [`embedded_io::Write`] and a `write` of less than 7 bytes don't use the DMA, since it would take longer to
     /// set it up.
     #[must_use]
-    pub fn with_dma(mut self, channel: Channel) -> Self {
+    pub fn with_dma(mut self, channel: Channel<'d>) -> Self {
         self.io.set_dma(channel);
         self
     }
@@ -287,7 +289,7 @@ impl<'d, T: Instance> UartRx<'d, T> {
     /// On the EFM32GG11B, EFM32PG12B and EFM32JG12B, keep the prescaler of the peripheral clock at 1: according to the errata
     /// USART_E201, transfers over DMA can fail with a slower one. This never happened in the tests on an EFM32GG11B.
     #[must_use]
-    pub fn with_dma(mut self, channel: Channel) -> Self {
+    pub fn with_dma(mut self, channel: Channel<'d>) -> Self {
         let regs = self.receiver.peri.regs();
         regs.ctrl().sc_set(RX_DMA_STOPS_ON_ERROR);
         self.io.set_dma(channel);

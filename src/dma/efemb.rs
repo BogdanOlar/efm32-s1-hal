@@ -12,7 +12,7 @@ use embassy_sync::waitqueue::AtomicWaker;
 /// Embassy task wakers for each DMA channel
 pub(super) static DMA_WAKERS: [AtomicWaker; CHANNEL_COUNT] = [const { AtomicWaker::new() }; _];
 
-impl Channel {
+impl Channel<'_> {
     /// Async memory-to-memory DMA transfer.
     ///
     /// Async version of [`Channel::memory_transfer()`]: the task is woken up by the DMA interrupt when the transfer
@@ -81,7 +81,7 @@ impl Channel {
 
         unsafe { self.start(desc, with_sw_trigger) };
 
-        TransferFuture::new(ChannelTransfer::new(self, params)).await
+        TransferFuture::new(ChannelTransfer::new(self.reborrow(), params)).await
     }
 }
 

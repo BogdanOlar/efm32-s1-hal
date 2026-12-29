@@ -89,7 +89,7 @@ mod tests {
     }
 
     /// Copy [`PATTERN`] with all the [`LENGTHS`], as elements of type `W`
-    fn check<W: Word>(ch: &mut dma::Channel, buf: &mut Buf<MAX_LENGTH>) {
+    fn check<W: Word>(ch: &mut dma::Channel<'_>, buf: &mut Buf<MAX_LENGTH>) {
         for len in lengths::<W>() {
             let src = as_words::<W>(&PATTERN[..len]);
             let dst = as_words_mut::<W>(&mut buf.clear()[..len]);
@@ -99,14 +99,14 @@ mod tests {
     }
 
     #[init]
-    fn init() -> Dma {
+    fn init() -> Dma<'static> {
         let p = testsuite::init();
         Dma::init(p.Ldma, Irqs)
     }
 
     #[test]
     #[timeout(5)]
-    fn integers(mut dma: Dma) {
+    fn integers(mut dma: Dma<'static>) {
         let buf = static_buf();
         check::<u8>(&mut dma.ch0, buf);
         check::<u16>(&mut dma.ch0, buf);
@@ -119,7 +119,7 @@ mod tests {
     /// The alignment of the buffers also decides which units are used, and where the descriptors are stored
     #[test]
     #[timeout(10)]
-    fn unaligned(mut dma: Dma) {
+    fn unaligned(mut dma: Dma<'static>) {
         let buf = static_buf();
         for (src_offset, dst_offset) in [(0, 1), (1, 0), (2, 2), (2, 1), (3, 3)] {
             for len in LENGTHS {
@@ -139,7 +139,7 @@ mod tests {
     /// The first and the last channel at the same time
     #[test]
     #[timeout(5)]
-    fn parallel(mut dma: Dma) {
+    fn parallel(mut dma: Dma<'static>) {
         const LEN: usize = 2 * BLOCK + 1;
         let mut buf = Buf::<{ 2 * LEN }>::new();
 
@@ -157,7 +157,7 @@ mod tests {
     /// A transfer also ends where the interrupt handler can't run, and the handler leaves the channels without an interrupt alone
     #[test]
     #[timeout(5)]
-    fn without_interrupt(mut dma: Dma) {
+    fn without_interrupt(mut dma: Dma<'static>) {
         use efm32_s1_hal::pac::LDMA;
         const LEN: usize = 64;
         let buf = static_buf();
@@ -187,7 +187,7 @@ mod tests {
     /// The peripheral request of a channel can be read back
     #[test]
     #[timeout(5)]
-    fn peripheral_request(mut dma: Dma) {
+    fn peripheral_request(mut dma: Dma<'static>) {
         for request in [
             ChReqSel::PrsReq0,
             ChReqSel::PrsReq1,
@@ -205,7 +205,7 @@ mod tests {
     /// A bus error ends the transfer (RM 7.3.5)
     #[test]
     #[timeout(5)]
-    fn error(mut dma: Dma) {
+    fn error(mut dma: Dma<'static>) {
         let mut dst = [0u8; 4];
         // SAFETY: only the DMA accesses the slice, which is what the test is for
         let src = unsafe { core::slice::from_raw_parts(chip::UNMAPPED as *const u8, dst.len()) };
@@ -220,7 +220,7 @@ mod tests {
     #[cfg(feature = "efemb")]
     #[test]
     #[timeout(5)]
-    async fn integers_async(mut dma: Dma) {
+    async fn integers_async(mut dma: Dma<'static>) {
         let buf = static_buf();
         for len in LENGTHS {
             let dst = &mut buf.clear()[..len];

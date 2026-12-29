@@ -114,8 +114,10 @@ impl<'d, T: Instance> LeUart<'d, T> {
     /// let uart = LeUart::new(p.LeUart0, Irqs, p.PD10, p.PD11, &mut rx_buffer, baud, &Config::default())
     ///     .with_dma(dma.ch1, dma.ch0);
     /// ```
+    ///
+    /// Pass `dma.ch0.reborrow()` to get a channel back when the driver is dropped.
     #[must_use]
-    pub fn with_dma(self, tx: Channel, rx: Channel) -> Self {
+    pub fn with_dma(self, tx: Channel<'d>, rx: Channel<'d>) -> Self {
         Self {
             tx: self.tx.with_dma(tx),
             rx: self.rx.with_dma(rx),
@@ -190,7 +192,7 @@ impl<'d, T: Instance> LeUartTx<'d, T> {
     /// The functions of [`embedded_io::Write`] and a `write` of less than 7 bytes don't use the DMA, since it would take longer to
     /// set it up.
     #[must_use]
-    pub fn with_dma(mut self, channel: Channel) -> Self {
+    pub fn with_dma(mut self, channel: Channel<'d>) -> Self {
         self.io.set_dma(channel);
         self.transmitter.uses_dma = true;
         self
@@ -265,7 +267,7 @@ impl<'d, T: Instance> LeUartRx<'d, T> {
     /// A byte which the DMA can't take keeps its request (RM 17.3.10), which can keep the chip out of EM2 until the program
     /// reads: while the buffer is full, or while a second error waits behind one which wasn't read yet.
     #[must_use]
-    pub fn with_dma(mut self, channel: Channel) -> Self {
+    pub fn with_dma(mut self, channel: Channel<'d>) -> Self {
         self.receiver.turn_off(true);
         self.io.set_dma(channel);
         self.receiver.turn_on();

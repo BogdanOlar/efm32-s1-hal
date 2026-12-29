@@ -11,13 +11,13 @@ use crate::dma::{Channel, ChannelId, Error, Word, irq};
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct ChannelTransfer<'tl, P: TransferParams<'tl>> {
     /// DMA channel
-    pub(crate) ch: &'tl mut Channel,
+    pub(crate) ch: Channel<'tl>,
     /// DMA Channel transfer parameters.
     _params: P,
 }
 
 impl<'tl, P: TransferParams<'tl>> ChannelTransfer<'tl, P> {
-    pub(crate) fn new(ch: &'tl mut Channel, _params: P) -> Self {
+    pub(crate) fn new(ch: Channel<'tl>, _params: P) -> Self {
         Self { ch, _params }
     }
 

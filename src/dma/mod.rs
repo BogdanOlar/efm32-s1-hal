@@ -40,18 +40,19 @@ macro_rules! define_channels {
 
         /// DMA driver
         ///
-        /// Exposes the DMA channels
+        /// Exposes the DMA channels. A driver takes its channels by value: pass `dma.ch0.reborrow()` instead of `dma.ch0`
+        /// to get the channel back when the driver is dropped.
         #[derive(Debug)]
         #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-        pub struct Dma {
+        pub struct Dma<'d> {
             $(
                 #[doc = concat!("DMA channel ", $number)]
-                pub $field: Channel,
+                pub $field: Channel<'d>,
             )+
         }
 
-        impl Dma {
-            fn new(peri: &Peri<'static, peripherals::Ldma>) -> Self {
+        impl<'d> Dma<'d> {
+            fn new(peri: &Peri<'d, peripherals::Ldma>) -> Self {
                 Self {
                     $($field: Channel::new(ChannelId::$id, peri),)+
                 }
@@ -91,7 +92,7 @@ impl ChannelId {
     }
 }
 
-impl Dma {
+impl<'d> Dma<'d> {
     /// Initialize DMA, consuming the LDMA peripheral singleton.
     ///
     /// The singleton ([`peripherals::Ldma`], from [`crate::init`]) is consumed so a
@@ -101,7 +102,7 @@ impl Dma {
     /// The `LDMA` interrupt must be bound to [`InterruptHandler`] with [`crate::bind_interrupts!`], which resolves the
     /// transfers. It is enabled in the NVIC.
     pub fn init(
-        peri: Peri<'static, peripherals::Ldma>,
+        peri: Peri<'d, peripherals::Ldma>,
         _irq: impl interrupt::typelevel::Binding<interrupt::typelevel::LDMA, InterruptHandler> + 'static,
     ) -> Self {
         // Enable DMA clock
@@ -125,16 +126,19 @@ impl Dma {
 /// DMA channel singleton
 ///
 /// Each channel holds a copy of the LDMA peripheral singleton, which has no size.
+///
+/// A driver takes its channels by value. Like a [`Peri`], a channel can be lent instead, with [`Channel::reborrow`]: it can
+/// be used again when the driver is dropped.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Channel {
-    peri: Peri<'static, peripherals::Ldma>,
+pub struct Channel<'d> {
+    peri: Peri<'d, peripherals::Ldma>,
     /// Channel ID
     id: ChannelId,
 }
 
-impl Channel {
-    fn new(id: ChannelId, peri: &Peri<'static, peripherals::Ldma>) -> Self {
+impl<'d> Channel<'d> {
+    fn new(id: ChannelId, peri: &Peri<'d, peripherals::Ldma>) -> Self {
         Self {
             // SAFETY: each channel only uses its own registers, and its own bit in the shared ones
             peri: unsafe { peri.clone_unchecked() },
@@ -142,6 +146,37 @@ impl Channel {
         }
     }
 
+    /// Lend the channel: the returned one borrows this one, which can be used again afterwards
+    ///
+    /// ```rust,no_run
+    ///     let mut spi = Spi::new(parts, &config, dma.ch0.reborrow(), dma.ch1.reborrow());
+    ///     // ..
+    ///     drop(spi);
+    ///     let transfer = dma.ch0.memory_transfer(src, dst)?;
+    /// ```
+    pub fn reborrow(&mut self) -> Channel<'_> {
+        Channel {
+            peri: self.peri.reborrow(),
+            id: self.id,
+        }
+    }
+
+    /// The same channel, without its lifetime
+    ///
+    /// # Safety
+    ///
+    /// The returned channel must not be used any more when `'d` ends.
+    #[cfg(feature = "_efemb")]
+    pub(crate) unsafe fn extend_lifetime(self) -> Channel<'static> {
+        Channel {
+            // SAFETY: see `Channel::new`. The caller keeps to the lifetime
+            peri: unsafe { peripherals::Ldma::steal() },
+            id: self.id,
+        }
+    }
+}
+
+impl Channel<'_> {
     /// Registers of this channel. The ones which all the channels share are in `self.peri.regs()`.
     pub(crate) fn regs(&self) -> pac::ldma::Channel {
         self.peri.regs().ch(self.id as usize)
@@ -351,7 +386,7 @@ impl Channel {
 
         unsafe { self.start(desc, with_sw_trigger) };
 
-        Ok(ChannelTransfer::new(self, params))
+        Ok(ChannelTransfer::new(self.reborrow(), params))
     }
 
     /// Method used by DMA-compatible peripherals to do zero-sized transfers.
@@ -371,7 +406,7 @@ impl Channel {
             irq::irq_ch_set(cs, self.id, Some(Ok(())));
         });
 
-        Ok(ChannelTransfer::new(self, params))
+        Ok(ChannelTransfer::new(self.reborrow(), params))
     }
 
     /// Start a memory-to-memory DMA transfer.
@@ -439,7 +474,7 @@ impl Channel {
         }
 
         Ok(ChannelTransfer::new(
-            self,
+            self.reborrow(),
             MemoryTransferParams { src, dst },
         ))
     }

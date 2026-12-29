@@ -147,7 +147,7 @@ be bound. Features which start with `_` are private.
 
 - **Ownership:** `init()` returns the `Peripherals` singletons (`Peri<'static, T>`), once. Drivers take theirs by value.
   Pass `p.PF4.reborrow()` instead of `p.PF4` to get it back when the driver is dropped. Dropping a driver
-  disconnects its pins.
+  disconnects its pins. The DMA channels work the same way: `dma.ch0.reborrow()`.
 - **Interrupts:** drivers which use an interrupt take a proof that it is bound, made with `bind_interrupts!`. A missing
   binding is a compile error. Your own `Handler` can be bound to the same interrupt, but list it **before** the HAL's
   handler, which clears the flags of the enabled interrupts. Flags of disabled interrupts are left alone, for polling.
@@ -192,7 +192,7 @@ be bound. Features which start with `_` are private.
 | `acmp`                        | `Acmp::new(p.Acmp0, Irqs, &config)`                                                      |                          |
 | `dma`                         | `Dma::init(p.Ldma, Irqs)`, then `ch0`..`ch7` (EFM32GG11B: `ch23`, EFM32GG12B: `ch11`)    |                          |
 | `usart::spi`                  | `SpiBlocking::new(Parts::new(p.Usart0, clk, tx, rx), &config)`                           | `SpiBus`                 |
-| `usart::spi::dma`             | `Spi::new(parts, &config, tx_channel, rx_channel)`                                       | `SpiBus`, async `SpiBus` |
+| `usart::spi::dma`             | `Spi::new(parts, &config, channel_a, channel_b)`                                         | `SpiBus`, async `SpiBus` |
 | `usart::uart`                 | `UartBlocking::new(p.Usart0, tx, rx, baud, &config)`, or only one half of it             | `embedded-io`, see below |
 | the same, with Embassy        | `Uart::new(p.Usart0, Irqs, tx, rx, &mut rx_buffer, baud, &config)`                       | the same, and async      |
 | the same, over DMA            | the same, then `.with_dma(tx_channel, rx_channel)`                                       | the same                 |
@@ -217,8 +217,8 @@ such as WTIMER, USB, ETH or QSPI. Their singletons exist, but do nothing. The EM
 
 ### Pitfalls
 
-- SPI over DMA: the RX channel must have a **lower number** than the TX channel (`dma.ch1` for TX, `dma.ch0` for RX),
-  otherwise transfers can hang (errata USART_E203).
+- SPI over DMA: the driver receives with the one of its two channels which has the lower number, whatever their order is
+  (errata USART_E203).
 - SPI and UART over DMA on the EFM32GG11B, EFM32PG12B and EFM32JG12B: keep `hf_per_prescaler` at 1. With a slower peripheral
   clock the transfers can fail, according to the errata USART_E201, which has no workaround.
 - DMA on the EFM32PG12B and EFM32JG12B of revision A: the buffers have to be in the first 64 KB of the RAM (errata RAM_E201).

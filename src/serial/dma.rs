@@ -18,7 +18,7 @@ const TX_MIN: usize = 7;
 
 /// The DMA is sending bytes, until this is dropped
 pub(super) struct TxTransfer<'t, T: Port> {
-    channel: &'t mut Channel,
+    channel: Channel<'t>,
     bytes: &'t [u8],
     /// Some bytes of an earlier `write` weren't sent yet
     was_sending: bool,
@@ -28,7 +28,7 @@ pub(super) struct TxTransfer<'t, T: Port> {
 
 impl<'t, T: Port> TxTransfer<'t, T> {
     /// Send the first bytes, or `None` if there are too few for the DMA
-    pub(super) fn start(channel: &'t mut Channel, bytes: &'t [u8]) -> Option<Self> {
+    pub(super) fn start(mut channel: Channel<'t>, bytes: &'t [u8]) -> Option<Self> {
         let count = bytes.len().min(Descriptor::MAX_TRANSFER_UNITS);
         if count < TX_MIN {
             return None;
@@ -168,7 +168,7 @@ impl<T: Port> OnDone for RxDone<T> {
 /// that link by then, so each link works only once. It's only set while the next part is free. Without it, the channel stops at the
 /// end of the part, no matter how late the program notices.
 pub(super) struct RxDma {
-    channel: Channel,
+    channel: Channel<'static>,
     descriptors: NonNull<Descriptor>,
     buffer: NonNull<u8>,
     /// Size of the buffer, without what the DMA can't use
@@ -186,9 +186,9 @@ pub(super) struct RxDma {
 unsafe impl Send for RxDma {}
 
 impl RxDma {
-    /// `None` if the buffer is too small. It must be valid until [`RxDma::stop`]
+    /// `None` if the buffer is too small. It must be valid until [`RxDma::stop`], and the channel until this is dropped
     pub(super) fn new<T: Port>(
-        mut channel: Channel,
+        mut channel: Channel<'static>,
         buffer: NonNull<u8>,
         size: usize,
     ) -> Option<Self> {

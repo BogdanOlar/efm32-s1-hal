@@ -311,7 +311,7 @@ pub(crate) const MAX_UNITS: usize = MAX_TRANSFER_COUNT * Descriptor::MAX_TRANSFE
 /// USART RX FIFO to overflow and received data to be dropped. Callers should set
 /// `ignore_sreq = true` for TX descriptors and `false` for RX descriptors.
 pub(crate) fn reduced(
-    channel: &Channel,
+    channel: &Channel<'_>,
     src: TargetAddr,
     dst: TargetAddr,
     unit: UnitSize,
@@ -421,7 +421,7 @@ pub(crate) fn reduced(
 /// USART RX FIFO to overflow and received data to be dropped. Callers should set
 /// `ignore_sreq = true` for TX descriptors and `false` for RX descriptors.
 pub(crate) fn extended(
-    channel: &Channel,
+    channel: &Channel<'_>,
     src: TargetAddr,
     dst: TargetAddr,
     unit: UnitSize,

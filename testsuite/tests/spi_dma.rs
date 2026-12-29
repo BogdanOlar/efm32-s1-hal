@@ -124,6 +124,53 @@ mod tests {
         assert!(buf == start, "the buffer changed after the drop");
     }
 
+    /// The driver receives with the lower one of its channels (errata USART_E203), and gives borrowed channels back
+    #[test]
+    #[timeout(5)]
+    fn channels(spis: Spis) {
+        static SRC: [u32; 4] = [0x0123_4567, 0x89AB_CDEF, 0x0F1E_2D3C, 0x4B5A_6978];
+
+        drop(spis);
+        // SAFETY: the drivers which used the peripherals are dropped
+        let mut p = unsafe { Peripherals::steal() };
+        let mut dma = Dma::init(p.Ldma.reborrow(), Irqs);
+        let mut requests = [None; 2];
+        for (requests, swapped) in requests.iter_mut().zip([false, true]) {
+            let parts = Parts::new(
+                peri!(p, SPI0).reborrow(),
+                peri!(p, SPI0_CLK).reborrow(),
+                peri!(p, SPI0_TX).reborrow(),
+                peri!(p, SPI0_RX).reborrow(),
+            );
+            let (a, b) = (dma.ch0.reborrow(), dma.ch1.reborrow());
+            let (a, b) = if swapped { (b, a) } else { (a, b) };
+            let mut spi = Spi::new(parts, &spi::config(), a, b);
+            spi::check_write_read(&mut spi);
+            drop(spi);
+
+            *requests = Some((dma.ch0.peripheral_req(), dma.ch1.peripheral_req()));
+            for channel in [&mut dma.ch0, &mut dma.ch1] {
+                let mut dst = [0; 4];
+                let mut transfer = unwrap!(channel.memory_transfer(&SRC, &mut dst));
+                let result = loop {
+                    if let Some(result) = transfer.try_resolve() {
+                        break result;
+                    }
+                };
+                drop(transfer);
+                assert_eq!(result, Ok(()));
+                assert_eq!(dst, SRC);
+            }
+        }
+        let [first, second] = requests;
+        assert!(
+            first == second,
+            "the order of the channels changed their roles"
+        );
+        let (rx, tx) = unwrap!(first);
+        assert!(rx != tx);
+    }
+
     /// Each USART has its own registers, clock and DMA requests
     #[test]
     #[timeout(5)]

@@ -57,7 +57,7 @@ mod tests {
     const WITH_DMA: [bool; 2] = [false, true];
 
     /// The channels, again and again. Only one driver uses each of them at a time
-    fn dma() -> Dma {
+    fn dma() -> Dma<'static> {
         Dma::init(steal().Ldma, Irqs)
     }
 
@@ -675,6 +675,36 @@ mod tests {
             assert!(statistics.bytes > 1000 && statistics.gaps <= statistics.overruns);
             assert!(divider < 16 || statistics.bytes == 3 * ROUND);
             check_next(tx, rx).await;
+        }
+    }
+
+    /// A dropped driver gives the channels back which it has borrowed
+    #[test]
+    #[timeout(5)]
+    async fn borrowed_channels(clocks: Clocks) {
+        const LENGTH: usize = 40;
+
+        let buffer = buffer!(100);
+        let mut dma = dma();
+        for round in 0..3 {
+            let mut uart =
+                new_uart(&clocks, buffer, false).with_dma(dma.ch1.reborrow(), dma.ch0.reborrow());
+            let mut bytes = [0; LENGTH];
+            unwrap!(uart.write_all(&PATTERN[round..][..LENGTH]).await);
+            unwrap!(uart.read_exact(&mut bytes).await);
+            assert_eq!(bytes, PATTERN[round..][..LENGTH]);
+            // The DMA still waits for the next byte
+            drop(uart);
+
+            for channel in [&mut dma.ch0, &mut dma.ch1] {
+                let mut copy = [0; LENGTH];
+                unwrap!(
+                    channel
+                        .memory_transfer_async(&PATTERN[..LENGTH], &mut copy)
+                        .await
+                );
+                assert_eq!(copy, PATTERN[..LENGTH]);
+            }
         }
     }
 

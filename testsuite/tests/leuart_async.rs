@@ -62,7 +62,7 @@ mod tests {
     const WITH_DMA: [bool; 2] = [false, true];
 
     /// The channels, again and again. Only one driver uses each of them at a time
-    fn dma() -> Dma {
+    fn dma() -> Dma<'static> {
         Dma::init(steal().Ldma, Irqs)
     }
 

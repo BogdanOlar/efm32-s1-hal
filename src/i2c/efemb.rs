@@ -102,8 +102,8 @@ impl<'d, T: Instance> I2c<'d, T> {
 
     /// Have the DMA move the bytes, so that the task wakes up less often
     ///
-    /// The channels can have any numbers.
-    pub fn with_dma(self, tx: Channel, rx: Channel) -> dma::I2c<'d, T> {
+    /// The channels can have any numbers. Pass `dma.ch0.reborrow()` to get a channel back when the driver is dropped.
+    pub fn with_dma(self, tx: Channel<'d>, rx: Channel<'d>) -> dma::I2c<'d, T> {
         dma::I2c::new(self.low_level, tx, rx)
     }
 

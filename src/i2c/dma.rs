@@ -29,13 +29,17 @@ use embedded_hal::i2c::{ErrorType, Operation, SevenBitAddress};
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct I2c<'d, T: Instance> {
     low_level: LowLevel<'d, T>,
-    tx: Channel,
-    rx: Channel,
+    tx: Channel<'d>,
+    rx: Channel<'d>,
     descriptors: [Descriptor; 1],
 }
 
 impl<'d, T: Instance> I2c<'d, T> {
-    pub(super) fn new(low_level: LowLevel<'d, T>, mut tx: Channel, mut rx: Channel) -> Self {
+    pub(super) fn new(
+        low_level: LowLevel<'d, T>,
+        mut tx: Channel<'d>,
+        mut rx: Channel<'d>,
+    ) -> Self {
         tx.reset();
         rx.reset();
         tx.set_peripheral_req(T::TX_REQUEST);
@@ -81,8 +85,8 @@ impl<T: Instance> embedded_hal_async::i2c::I2c for I2c<'_, T> {
     ) -> Result<(), Self::Error> {
         let channels = Channels {
             rx_address: self.rx.regs().dst().read(),
-            tx: &mut self.tx,
-            rx: &mut self.rx,
+            tx: self.tx.reborrow(),
+            rx: self.rx.reborrow(),
             descriptors: &mut self.descriptors,
             active: None,
             error: None,
@@ -105,8 +109,8 @@ enum Active {
 
 /// The DMA channels, during a transfer
 struct Channels<'t> {
-    tx: &'t mut Channel,
-    rx: &'t mut Channel,
+    tx: Channel<'t>,
+    rx: Channel<'t>,
     descriptors: &'t mut [Descriptor; 1],
     active: Option<Active>,
     /// Where the DMA writes the next byte to, when it was last checked
@@ -183,8 +187,8 @@ impl Bulk for Channels<'_> {
 
     fn is_busy(&mut self) -> Result<bool, Error> {
         let channel = match self.active {
-            Some(Active::Tx) => &*self.tx,
-            Some(Active::Rx) => &*self.rx,
+            Some(Active::Tx) => &self.tx,
+            Some(Active::Rx) => &self.rx,
             None => return Ok(false),
         };
         if let Some(Err(error)) = channel.take_result() {

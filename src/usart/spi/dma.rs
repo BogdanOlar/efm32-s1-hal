@@ -24,8 +24,8 @@ const DESC_COUNT: usize = 6;
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Spi<'d, T: Instance> {
     low_level: SpiLowLevel<'d, T>,
-    tx: dma::Channel,
-    rx: dma::Channel,
+    tx: dma::Channel<'d>,
+    rx: dma::Channel<'d>,
     tx_descriptors: [Descriptor; DESC_COUNT],
     rx_descriptors: [Descriptor; DESC_COUNT],
 }
@@ -36,19 +36,23 @@ impl<'d, T: Instance> Spi<'d, T> {
     /// Implements both [`embedded_hal::spi::SpiBus`], as well as `embedded_hal_async::spi::SpiBus` (if one of the
     /// `efemb-timdrv-*` crate features is enabled).
     ///
-    /// # DMA Channel Priority (Errata USART_E203)
+    /// The two DMA channels can be given in any order: the driver receives with the one which has the lower number, and
+    /// sends with the other one. The DMA then serves the receiver first, as the errata USART_E203 requires, since
+    /// received bytes could get lost otherwise, and the transfer would never end.
     ///
-    /// The `rx` channel should have a **lower channel number** (higher LDMA arbitration priority) than the `tx`
-    /// channel. This ensures the RX DMA is serviced before the TX DMA, preventing RX FIFO overflow that can cause
-    /// received data to be dropped and the transfer to hang indefinitely.
-    ///
-    /// For example, pass `dma.ch1` as `tx` and `dma.ch0` as `rx`, not the other way round.
+    /// Pass `dma.ch0.reborrow()` to get a channel back when the driver is dropped.
     pub fn new(
         pins: Parts<'d, T>,
         config: &Config,
-        mut tx: dma::Channel,
-        mut rx: dma::Channel,
+        channel_a: dma::Channel<'d>,
+        channel_b: dma::Channel<'d>,
     ) -> Self {
+        // The lower number has the higher priority
+        let (mut rx, mut tx) = if (channel_a.id() as u8) < channel_b.id() as u8 {
+            (channel_a, channel_b)
+        } else {
+            (channel_b, channel_a)
+        };
         let low_level = SpiLowLevel::new(pins, config);
         tx.reset();
         rx.reset();
