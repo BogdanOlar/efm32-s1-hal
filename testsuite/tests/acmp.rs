@@ -122,6 +122,74 @@ mod tests {
         }
     }
 
+    /// Turning the comparator on and off isn't an edge, and a dropped one is off
+    #[test]
+    #[timeout(5)]
+    fn enable_and_drop(mut p: Peripherals) {
+        let cmu = efm32_s1_hal::pac::CMU;
+        let edges = || EDGES[0].load(Ordering::Relaxed);
+        for high in [false, true] {
+            let config = acmp::Config {
+                hist_0: inputs(high),
+                hist_1: inputs(high),
+                interrupts: InterruptsConfig {
+                    edge: Some(EdgeSelect::Both),
+                    ..Default::default()
+                },
+                ..config()
+            };
+            let before = edges();
+            let mut acmp = Acmp::new(p.Acmp0.reborrow(), Irqs, &config);
+            settle();
+            assert_eq!(acmp.output(), high);
+            for enabled in [false, true, true, false, true] {
+                acmp.set_enabled(enabled);
+                settle();
+                assert_eq!(acmp.output(), high && enabled);
+            }
+            assert_eq!(edges(), before);
+
+            // The edges still arrive
+            set_output(&mut acmp, !high);
+            assert_eq!(acmp.output(), !high);
+            assert_eq!(edges(), before + 1);
+
+            drop(acmp);
+            assert!(!cmu.hfperclken0().read().acmp(0));
+            cmu.hfperclken0().modify(|w| w.set_acmp(0, true));
+            assert!(!efm32_s1_hal::pac::ACMP0.ctrl().read().en());
+            assert_eq!(efm32_s1_hal::pac::ACMP0.ien().read().0, 0);
+            cmu.hfperclken0().modify(|w| w.set_acmp(0, false));
+        }
+    }
+
+    /// An edge which nobody has waited for is forgotten when the flags are cleared, and by the next driver
+    #[cfg(feature = "efemb")]
+    #[test]
+    #[timeout(5)]
+    async fn no_old_interrupts(mut p: Peripherals) {
+        use efm32_s1_hal::acmp::{Interrupt, Interrupts};
+        use embassy_futures::poll_once;
+
+        let mut acmp = Acmp::new(p.Acmp0.reborrow(), Irqs, &config());
+        settle();
+        set_output(&mut acmp, true);
+        assert_eq!(EDGES[0].load(Ordering::Relaxed), 1);
+        acmp.clear_interrupts(Interrupts::ALL);
+        assert!(poll_once(acmp.interrupt()).is_pending());
+
+        set_output(&mut acmp, false);
+        set_output(&mut acmp, true);
+        assert_eq!(EDGES[0].load(Ordering::Relaxed), 2);
+        drop(acmp);
+        let mut acmp = Acmp::new(p.Acmp0.reborrow(), Irqs, &config());
+        settle();
+        assert!(poll_once(acmp.interrupt()).is_pending());
+
+        set_output(&mut acmp, true);
+        assert!(acmp.interrupt().await.is_set(Interrupt::Edge));
+    }
+
     /// Each of the two tasks gets the interrupt of its own comparator
     #[cfg(feature = "efemb")]
     #[test]
@@ -137,19 +205,19 @@ mod tests {
         let mut first = Acmp::new(p.Acmp0, Irqs, &config());
         settle();
         set_output(&mut first, true);
-        assert!(first.interrupts().await.is_set(Interrupt::Edge));
+        assert!(first.interrupt().await.is_set(Interrupt::Edge));
         set_output(&mut first, false);
 
         let mut second = Acmp::new(p.Acmp1, Irqs, &config());
         settle();
-        assert!(poll_once(second.interrupts()).is_pending());
+        assert!(poll_once(second.interrupt()).is_pending());
 
         for _ in 0..3 {
             set_output(&mut first, true);
-            let edge = select(first.interrupts(), second.interrupts()).await;
+            let edge = select(first.interrupt(), second.interrupt()).await;
             assert!(matches!(edge, Either::First(i) if i.is_set(Interrupt::Edge)));
             set_output(&mut second, true);
-            let edge = select(first.interrupts(), second.interrupts()).await;
+            let edge = select(first.interrupt(), second.interrupt()).await;
             assert!(matches!(edge, Either::Second(i) if i.is_set(Interrupt::Edge)));
             set_output(&mut first, false);
             set_output(&mut second, false);

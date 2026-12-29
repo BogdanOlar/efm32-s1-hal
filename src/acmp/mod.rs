@@ -59,7 +59,7 @@ pub(crate) use impl_instances;
 ///
 /// In the same way, ACMP2 and ACMP3 share the interrupt `ACMP2`.
 ///
-/// It clears the raised flags of the enabled interrupts, and passes them to the task awaiting `Acmp::interrupts`
+/// It clears the raised flags of the enabled interrupts, and passes them to the task awaiting `Acmp::interrupt`
 /// (with one of the `efemb-timdrv-*` features).
 /// The flags of the disabled interrupts are left untouched, so that they can be polled.
 pub struct InterruptHandler<T: Instance> {
@@ -88,6 +88,8 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
 }
 
 /// Analog Comparator
+///
+/// It works in all the sleep modes. Dropping it turns the comparator off.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Acmp<'d, T: Instance> {
@@ -152,11 +154,30 @@ impl<'d, T: Instance> Acmp<'d, T> {
     /// Set Acmp enabled/disabled
     ///
     /// Enabling it waits until it has warmed up, which takes up to 5 µs.
+    ///
+    /// The output is low while the comparator is off. Turning it on or off with a higher voltage at the positive input
+    /// isn't reported as an edge: read [`Acmp::output`] for the level afterwards.
     pub fn set_enabled(&mut self, enabled: bool) {
         let p = self.peri.regs();
+        if p.ctrl().read().en() == enabled {
+            return;
+        }
+
+        // The output changes between its inactive value and the real one, which the hardware takes for an edge (RM 21.3.2)
+        let edge = p.ien().read().edge();
+        p.ien().modify(|w| w.set_edge(false));
         p.ctrl().modify(|w| w.set_en(enabled));
         // Without this, it wouldn't detect any edges in EM2 and EM3 if the chip enters them during the warm-up (RM 21.3.2)
-        while enabled && !p.status().read().acmpact() {}
+        while p.status().read().acmpact() != enabled {}
+        self.clear_interrupts(Interrupts::new(Interrupt::Edge));
+        p.ien().modify(|w| w.set_edge(edge));
+    }
+
+    /// Output of the comparator: whether the voltage at the positive input is the higher one
+    ///
+    /// It's low while the comparator is off.
+    pub fn output(&self) -> bool {
+        self.peri.regs().status().read().acmpout()
     }
 
     /// Configure Capacitive Sense internal resistor
@@ -228,7 +249,7 @@ impl<'d, T: Instance> Acmp<'d, T> {
         });
     }
 
-    /// Set single interrupt flag
+    /// Get single interrupt flag
     pub fn get_interrupt(&self, flag: Interrupt) -> bool {
         (self.peri.regs().if_().read().0 & (1u32 << flag as u8)) != 0
     }
@@ -271,7 +292,7 @@ impl<'d, T: Instance> Acmp<'d, T> {
     }
 
     /// Get all interrupt flags
-    pub fn get_interrupts(&mut self) -> Interrupts {
+    pub fn get_interrupts(&self) -> Interrupts {
         Interrupts::new_unchecked(self.peri.regs().if_().read().0)
     }
 
@@ -280,15 +301,32 @@ impl<'d, T: Instance> Acmp<'d, T> {
         self.peri.regs().ifs().write_value(Ifs(flags.into()));
     }
 
-    /// Clear multiple interrupt flags
+    /// Clear multiple interrupt flags, also the ones which [`Acmp::interrupt`] hasn't returned yet
     pub fn clear_interrupts(&mut self, flags: Interrupts) {
-        self.peri.regs().ifc().write_value(Ifs(flags.into()));
+        // The interrupt handler doesn't store a new one in between
+        critical_section::with(|_| {
+            self.peri.regs().ifc().write_value(Ifs(flags.into()));
+            #[cfg(feature = "_efemb")]
+            efemb::clear(T::INDEX, flags);
+        });
     }
 
     /// Async await for any enabled interrupt(s)
+    ///
+    /// Returns the flags of the enabled interrupts which were raised since the last call, or since they were cleared.
     #[cfg(feature = "_efemb")]
-    pub async fn interrupts(&self) -> Interrupts {
+    pub async fn interrupt(&mut self) -> Interrupts {
         efemb::InterruptsFuture::<T>::new().await
+    }
+}
+
+impl<T: Instance> Drop for Acmp<'_, T> {
+    fn drop(&mut self) {
+        let p = self.peri.regs();
+        p.ien().write_value(Default::default());
+        p.ctrl().modify(|w| w.set_en(false));
+        // The handler of the shared interrupt ignores a comparator without a clock
+        PeripheralClock::Acmp(T::INDEX).disable();
     }
 }
 
@@ -1067,9 +1105,9 @@ pub enum InputSelect {
     /// Dedicated APORT4Y CHannel 28
     Aport4YCh28,
     /// Dedicated APORT4X CHannel 29
-    Aport4YCh29,
+    Aport4XCh29,
     /// Dedicated APORT4Y CHannel 30
-    Aport4XCh30,
+    Aport4YCh30,
     /// Dedicated APORT4X CHannel 31
     Aport4XCh31,
     /// Low-Power Sampled Voltage
