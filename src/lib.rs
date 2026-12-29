@@ -124,6 +124,8 @@ macro_rules! impl_locations {
 #[cfg_attr(any(efm32pg12b, efm32jg12b), path = "chip/efm32pg12b.rs")]
 #[cfg_attr(efm32gg11b, path = "chip/efm32gg11b.rs")]
 #[cfg_attr(efm32gg12b, path = "chip/efm32gg12b.rs")]
+// The unsafe traits of `interrupt_mod!` come without a `# Safety` section
+#[allow(clippy::missing_safety_doc)]
 mod chip;
 
 pub use chip::{Peripherals, interrupt, peripherals};
