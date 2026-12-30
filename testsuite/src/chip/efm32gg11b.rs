@@ -159,6 +159,8 @@ pub const CSEN_SENSE_BUS: acmp::InputSelect = acmp::InputSelect::Aport2YCh0;
 pub type I2c = peripherals::I2c1;
 /// Interrupt of `peri!(p, I2C)`
 pub type I2cInterrupt = interrupt::typelevel::I2C1;
+/// Registers of `peri!(p, I2C)`
+pub const I2C_REGS: pac::i2c::I2c = pac::I2C1;
 /// Registers of `peri!(p, TIMER_3CH)`
 pub const TIMER_3CH_REGS: pac::timer::Timer = pac::TIMER0;
 

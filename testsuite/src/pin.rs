@@ -71,27 +71,34 @@ impl PinId {
         1 << self.pin
     }
 
-    /// Enable the external interrupt with the number of the pin, on both edges
-    ///
-    /// The interrupt handler has to clear the flags itself.
-    pub fn enable_external_interrupt(self) {
+    /// Select the pin for the external interrupt with its number, which stays off. The level of the pin is then also the
+    /// PRS signal of that interrupt.
+    pub fn select_external_interrupt(self) {
         let gpio = pac::GPIO;
         let shift = (self.pin % 8) * 4;
         let set = |register: &mut u32, value: u32| {
             *register = *register & !(0xF << shift) | value << shift;
         };
         let (port, pin) = (self.port as u32, u32::from(self.pin % 4));
-        critical_section::with(|_| {
-            match self.pin {
-                ..8 => {
-                    gpio.extipsell().modify(|w| set(&mut w.0, port));
-                    gpio.extipinsell().modify(|w| set(&mut w.0, pin));
-                }
-                8.. => {
-                    gpio.extipselh().modify(|w| set(&mut w.0, port));
-                    gpio.extipinselh().modify(|w| set(&mut w.0, pin));
-                }
+        critical_section::with(|_| match self.pin {
+            ..8 => {
+                gpio.extipsell().modify(|w| set(&mut w.0, port));
+                gpio.extipinsell().modify(|w| set(&mut w.0, pin));
             }
+            8.. => {
+                gpio.extipselh().modify(|w| set(&mut w.0, port));
+                gpio.extipinselh().modify(|w| set(&mut w.0, pin));
+            }
+        });
+    }
+
+    /// Enable the external interrupt with the number of the pin, on both edges
+    ///
+    /// The interrupt handler has to clear the flags itself.
+    pub fn enable_external_interrupt(self) {
+        let gpio = pac::GPIO;
+        critical_section::with(|_| {
+            self.select_external_interrupt();
             gpio.extirise()
                 .modify(|w| w.set_extirise(w.extirise() | self.mask()));
             gpio.extifall()

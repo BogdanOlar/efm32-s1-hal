@@ -25,6 +25,18 @@ use embedded_hal::i2c::{ErrorType, Operation, SevenBitAddress};
 ///
 /// If a future is dropped before it's done, the transfer stops right away, in the middle of a byte. The next transfer frees the
 /// bus.
+///
+/// # Other DMA channels
+///
+/// The DMA serves the channel with the lowest number first, see [`crate::dma`]. While it's busy with another channel, the
+/// bus waits, and no byte gets lost. Only a transfer in the memory ([`Channel::memory_transfer`]) keeps the others waiting
+/// for long.
+///
+/// A read can then fail with [`Error::Dma`]: if its channel is served in the very cycle in which the next byte arrives, the
+/// hardware stores a byte twice (errata I2C_E207), which the driver can only report. This needs a copy on a channel with a
+/// lower number than the RX channel, which then waits until the end of the copy. A copy on a channel with a higher number
+/// lets the RX channel in after 32 units, long before the next byte. So give the channels of the I2C lower numbers than
+/// the ones which copy memory, or repeat a read which fails with this error.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct I2c<'d, T: Instance> {
@@ -146,11 +158,13 @@ impl Bulk for Channels<'_> {
     }
 
     fn read(&mut self, regs: Regs, bytes: &mut [u8]) -> usize {
-        // The driver acknowledges the last byte itself, or not. It also reads the byte before that one, since the DMA needs some
-        // time to switch the automatic acknowledges off.
+        // The driver acknowledges the last byte itself, or not, so the automatic acknowledges have to be off before it arrives.
+        // The descriptor which does that can be late, like the whole channel, if the DMA is busy with another one. Until then,
+        // the I2C acknowledges each byte which enters its RX buffer: at most the two after the last one of the DMA, since the
+        // third one waits in the shift register as long as the buffer is full. So the driver reads the last three bytes.
         let count = bytes
             .len()
-            .saturating_sub(2)
+            .saturating_sub(3)
             .min(Descriptor::MAX_TRANSFER_UNITS);
         let Ok(units) = count.try_into() else {
             return 0;

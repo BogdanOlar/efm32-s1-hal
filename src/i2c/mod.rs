@@ -39,7 +39,8 @@
 //! # DMA
 //!
 //! `I2c` wakes its task for each byte or two. `I2c::with_dma` turns it into a `dma::I2c`, whose task only wakes up a few
-//! times for each operation. The bus isn't faster with it, and operations with less than 8 bytes don't use the DMA.
+//! times for each operation. The bus isn't faster with it, and operations with less than 8 bytes don't use the DMA. The
+//! bus waits while the DMA is busy with other channels: the documentation of `dma::I2c` tells what that means for a read.
 
 mod bulk;
 #[cfg(feature = "_efemb")]
@@ -255,7 +256,8 @@ pub enum Error {
     AddressOutOfRange,
     /// Nothing to read. The device would already send its first byte, and prevent the end of the transfer.
     EmptyRead,
-    /// The DMA can't access the bytes. This only comes from `dma::I2c`.
+    /// The DMA can't access the bytes, or it has stored a byte twice: its channel was served late, in the very cycle in which the
+    /// next byte arrived (errata I2C_E207). This only comes from `dma::I2c`, whose documentation tells how to avoid it.
     Dma(crate::dma::Error),
 }
 
@@ -789,10 +791,8 @@ impl<'t, 'd, 'o, T: Instance, B: Bulk> Transaction<'t, 'd, 'o, T, B> {
             Phase::Transfer(direction) => {
                 ien.set_sstop(true);
                 ien.set_bushold(true);
-                match direction {
-                    Direction::Write => ien.set_txbl(!is_busy && self.next_byte(direction)),
-                    // See the errata I2C_E207 in `step`
-                    Direction::Read => ien.set_rxfull(is_busy),
+                if direction == Direction::Write {
+                    ien.set_txbl(!is_busy && self.next_byte(direction));
                 }
             }
             Phase::Stop(_) | Phase::Done => ien.set_mstop(true),
@@ -806,12 +806,16 @@ impl<'t, 'd, 'o, T: Instance, B: Bulk> Transaction<'t, 'd, 'o, T, B> {
             return Ok(Step::Done(Ok(())));
         }
 
+        // Ask the DMA before reading the registers of the I2C, which are then never older than its answer. A channel which is
+        // served late can move its last bytes at any moment. Registers from before that moment, together with a DMA which has
+        // nothing left, would look like the end of a write whose last bytes are still on their way, or like a byte to read which
+        // the DMA has already taken. `TXC` and `RXDATAV` change with the access to the buffer itself, and `STATE` one access
+        // later (measured with peripheral clocks of 1/1 to 1/16 of the core clock), so it isn't the first register here.
+        let is_busy = self.bulk.is_busy();
+
         let p = self.bus.peri.regs();
-        // Clear these flags before looking at the state which they announce, so that no change gets lost
-        p.ifc().write(|w| {
-            w.set_bushold(true);
-            w.set_rxfull(true);
-        });
+        // Clear this flag before looking at the state which it announces, so that no change gets lost
+        p.ifc().write(|w| w.set_bushold(true));
         let flags = p.if_().read();
         let state = p.state().read();
         let status = p.status().read();
@@ -822,6 +826,12 @@ impl<'t, 'd, 'o, T: Instance, B: Bulk> Transaction<'t, 'd, 'o, T, B> {
         // `CLERR`: SCL went low in the middle of a START or STOP condition
         if flags.buserr() || flags.clerr() {
             return Err(Error::Bus);
+        }
+        // The RX buffer was read while it was empty. The driver only reads a byte which is there, so it was the DMA: it has
+        // read in the cycle in which a byte arrived, and then the byte before once more, which it has stored too (errata
+        // I2C_E207). Its other bytes are one place too far, and the device has sent one byte less than the caller gets.
+        if flags.rxuf() {
+            return Err(Error::Dma(crate::dma::Error::Transfer));
         }
         self.count_timeouts(flags.clto(), flags.bito());
 
@@ -849,7 +859,7 @@ impl<'t, 'd, 'o, T: Instance, B: Bulk> Transaction<'t, 'd, 'o, T, B> {
             return Ok(Step::Moved);
         }
 
-        let is_busy = self.bulk.is_busy()?;
+        let is_busy = is_busy?;
         match direction {
             Direction::Write => {
                 if is_busy {
@@ -883,14 +893,19 @@ impl<'t, 'd, 'o, T: Instance, B: Bulk> Transaction<'t, 'd, 'o, T, B> {
                 }
             }
             Direction::Read => {
+                // Only the DMA reads the RX buffer until it's done: a read of the CPU in between would take one of its bytes
+                if is_busy {
+                    return Ok(Step::Waiting);
+                }
                 // Reading the RX buffer at the wrong moment makes it full and empty at the same time, until it's read once
-                // more (errata I2C_E207)
+                // more (errata I2C_E207). That read finds no byte, hence the flag.
                 if status.rxfull() && !status.rxdatav() {
                     p.rxdata().read();
+                    p.ifc().write(|w| w.set_rxuf(true));
                     return Ok(Step::Moved);
                 }
                 // Each byte is acknowledged after it was read, except the ones which are read without the CPU
-                if is_busy || !(hold && status.rxdatav()) {
+                if !(hold && status.rxdatav()) {
                     return Ok(Step::Waiting);
                 }
                 let received = p.rxdata().read().rxdata();

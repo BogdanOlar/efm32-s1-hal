@@ -33,7 +33,16 @@ pub fn block_on_for<F: Future>(future: F, cycles: u32) -> Option<F::Output> {
     run_while(future, || DWT::cycle_count().wrapping_sub(start) < cycles)
 }
 
-fn run_while<F: Future>(future: F, condition: impl Fn() -> bool) -> Option<F::Output> {
+/// Same as [`block_on`], and call `idle` again and again while the future waits, for something which has to happen at a
+/// chosen moment of a transfer
+pub fn block_on_with<F: Future>(future: F, mut idle: impl FnMut()) -> F::Output {
+    unwrap!(run_while(future, || {
+        idle();
+        true
+    }))
+}
+
+fn run_while<F: Future>(future: F, mut condition: impl FnMut() -> bool) -> Option<F::Output> {
     const VTABLE: RawWakerVTable = RawWakerVTable::new(|_| RAW, wake, wake, |_| {});
     const RAW: RawWaker = RawWaker::new(core::ptr::null(), &VTABLE);
     fn wake(_: *const ()) {

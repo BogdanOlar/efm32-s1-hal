@@ -130,6 +130,8 @@ pub type LeUartReceiver = peripherals::Usart1;
 pub type I2c = peripherals::I2c0;
 /// Interrupt of `peri!(p, I2C)`
 pub type I2cInterrupt = interrupt::typelevel::I2C0;
+/// Registers of `peri!(p, I2C)`
+pub const I2C_REGS: pac::i2c::I2c = pac::I2C0;
 /// Registers of `peri!(p, TIMER_3CH)`
 pub const TIMER_3CH_REGS: pac::timer::Timer = pac::TIMER0;
 

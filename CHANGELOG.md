@@ -5,6 +5,12 @@
 * Live view: no events are lost any more with a program which writes them all the time, such as 3000 per second into a
   `TraceBuffer<1024>`. The script sometimes waited for half a second until its next read, after one which found next to
   nothing new a few milliseconds after the one before.
+* I2C over DMA: transfers no longer go wrong without an error while the DMA is busy with another channel, such as one which
+  copies memory (`Channel::memory_transfer`). A write could end before its last one or two bytes, one of which was then sent
+  in place of the address of the next transfer, or return `Ok` although the device hadn't acknowledged the last byte. A read
+  could acknowledge its last byte, so that the device sent one more, or return a byte twice.
+* I2C over DMA: a read now fails with `Error::Dma` if the hardware has stored a byte twice (errata I2C_E207). This needs a
+  copy on a channel with a lower number than the RX channel of the I2C, see the documentation of `i2c::dma::I2c`.
 * DMA: `Channel::memory_transfer` moves blocks of 32 units. A channel with a lower number is served after the current block,
   about 150 core clock cycles at most, and no longer after a whole descriptor of up to 2048 units. A UART receiver on such a
   channel then loses no bytes during a copy, up to 1/8 of its clock. A copy takes 2 to 4 % longer.

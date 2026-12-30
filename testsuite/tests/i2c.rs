@@ -315,23 +315,24 @@ mod tests {
         i2c::check_faults(&mut i2c, &slave);
     }
 
-    /// The task doesn't wake up for each byte
+    /// The task doesn't wake up for each byte: only when the transfer starts, when the DMA is done, when the I2C has sent the
+    /// bytes of a write or has received one of the last three bytes of a read, and after the STOP condition
     #[cfg(all(feature = "efemb", not(feature = "profile")))]
     #[test]
     #[timeout(5)]
     fn dma_wakes(State { p, clocks, pins }: State) {
         let mut i2c = efemb::BlockOn(efemb::dma_driver(p, &clocks));
         let slave = i2c::Slave::new(pins, &clocks);
-        for direction in [i2c::Direction::Write, i2c::Direction::Read] {
+        let transfers: [(i2c::Sizes, u32); 2] = [
+            (&[(i2c::Direction::Write, 40)], 4),
+            (&[(i2c::Direction::Read, 40)], 6),
+        ];
+        for (sizes, limit) in transfers {
             efemb::polls();
-            let sizes = match direction {
-                i2c::Direction::Write => &[(i2c::Direction::Write, 40)],
-                i2c::Direction::Read => &[(i2c::Direction::Read, 40)],
-            };
             i2c::check_transfers(&mut i2c, &slave, &[sizes]);
             let polls = efemb::polls();
             info!("{}: {} polls", sizes, polls);
-            assert!(polls <= 5);
+            assert!(polls <= limit);
         }
     }
 

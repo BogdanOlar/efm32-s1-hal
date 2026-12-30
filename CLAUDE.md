@@ -296,6 +296,8 @@ have, such as WTIMER, LESENSE, USB, ETH or QSPI. Their singletons exist, but do 
   chip (`Config::with_pull_ups`) are only enough for short wires at 100 kHz.
 - I2C: a transfer fails with `Error::Timeout` if a device holds a line low for longer than `Config::with_timeout`, by default
   1 s. Some sensors stretch the clock during a whole measurement.
+- I2C over DMA: while a channel with a lower number copies memory, the bus waits, and a read can fail with `Error::Dma` (errata
+  I2C_E207). Repeat it, or give the channels of the I2C lower numbers than the ones which copy memory.
 - UART: the RX and TX interrupts have their own handlers, `uart::RxInterruptHandler` and `uart::TxInterruptHandler`.
 - UART: `UartRxBlocking` only has the 3 bytes of the hardware as its buffer. A program which does something else meanwhile needs the
   async `UartRx`, or flow control.
