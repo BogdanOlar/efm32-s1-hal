@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+* Live view: no events are lost any more with a program which writes them all the time, such as 3000 per second into a
+  `TraceBuffer<1024>`. The script sometimes waited for half a second until its next read, after one which found next to
+  nothing new a few milliseconds after the one before.
+
 ## v0.1.0 - 2026-12-29
 
 * The first release. Until now the crate could only be used as a git dependency.

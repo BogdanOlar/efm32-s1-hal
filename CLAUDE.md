@@ -368,6 +368,7 @@ cargo test-pg1 --features profile                          # the async tests wit
 # Tests on the computer: these need no board
 cargo test --target $(rustc --print host-tuple) --features efm32pg1b200f256gm48
 cargo test --target $(rustc --print host-tuple) --features efm32gg11b820f2048gl192,efemb-timdrv-letim0-hz-32_768,crc-lib-compat
+tools/live/test_live.py                                    # what the script of the live view calculates
 
 # The build for a browser, which has no tests. Needs `rustup target add wasm32-unknown-unknown`
 cargo check --target wasm32-unknown-unknown --features efm32pg1b200f256gm48
@@ -462,7 +463,7 @@ Actions page of the repository, with the tag.
 - `testsuite/`: on-device tests (`embedded-test`), a separate workspace member
   - `tests/`: chip tests, one file per driver. `tests/board/`: board tests
   - `src/chip/`, `src/board/`: what differs between the chips and between the boards. The rest of `src/`: shared checks
-- `tools/`: scripts for the computer. `live/` has its own `README.md`
+- `tools/`: scripts for the computer. `live/` has its own `README.md`, and `test_live.py` for what `live.py` calculates
 - `.github/`: the workflow which makes the releases on GitHub, and its script for the text
 - `*.svd`: register descriptions for debuggers. The datasheets, reference manuals (RM) and errata of the vendor aren't in the
   repository: `README.md` has the links to them

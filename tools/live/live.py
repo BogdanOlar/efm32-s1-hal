@@ -499,6 +499,8 @@ class Trace:
     # Time between two reads, if the CPU doesn't sleep longer. The first ones are faster, to find out how fast the clock
     # of the chip is
     PERIOD, FIRST_PERIOD = 500_000, 100_000
+    # How fast the program writes its words is measured over at least this time, if there were reads that long ago
+    RATE_TIME = PERIOD
     # Time between two attempts to read while the CPU sleeps. The program waits for up to 50 ms until the script comes
     RETRY, SLOW_RETRY = 5_000, 30_000
     # Time in which a task usually finishes its work
@@ -593,8 +595,8 @@ class Trace:
         self.errors, self.best_read = collections.deque(maxlen=15), 0
         # From this tick on, the program waits to be read
         self.due = 0
-        # Moment and number of the last event at the end of the last read
-        self.last_read = 0, 0
+        # Moment and number of the last event at the end of each read, as far back as the rate of the events is measured
+        self.reads = collections.deque()
         # How long to wait for the CPU to finish its work
         self.is_asleep, self.patience = False, self.WORK
         # Whether the last read was at an alarm which was soon after the one before
@@ -808,7 +810,7 @@ class Trace:
 
     def lose(self, written):
         """The program has overwritten words which weren't read yet"""
-        moment, position = self.last_read
+        moment, position = self.reads[-1] if self.reads else (0, 0)
         # Whether there are more of them than the probe can read. A larger buffer doesn't help then
         is_fast = bool(moment) and (written - position & 0xFFFFFFFF) * self.word_time > 0.8 * (host_time() - moment)
         self.cut()
@@ -818,14 +820,7 @@ class Trace:
 
     def schedule(self, now, alarm, is_behind=False):
         """Tell the program when to wait the next time. The alarm is the tick at which the CPU wakes up, if that's known"""
-        period = self.PERIOD if self.is_aligned else self.FIRST_PERIOD
-        moment, position = self.last_read
-        if moment and self.read != position:
-            # The buffer should only be half full, and a program which sleeps doesn't wait for more than 50 ms
-            events = min(self.capacity / 2, self.AT_ONCE if self.patience else math.inf)
-            period = min(period, max(20_000, (now - moment) * events / (self.read - position & 0xFFFFFFFF)))
-        self.last_read = now, self.read
-
+        period = self.period(now)
         tick = self.ticks[-1][1]
         if is_behind:
             # The program writes faster than the probe has read: go on at once, and it waits if it ever sleeps
@@ -876,6 +871,23 @@ class Trace:
         self.next_read = self.best_read = self.expected + min(error, 5_000, 45_000 - error)
         if self.current.is_available and self.patience and self.expected - self.last_pulse > self.PULSE_PERIOD:
             self.next_read = self.expected - error - self.PULSE
+
+    def period(self, now):
+        """Time until the next read, from how fast the program wrote its words up to this one"""
+        # Nothing is known about the program before the second read
+        period = self.PERIOD if self.is_aligned and self.reads else self.FIRST_PERIOD
+        # The time since the last read alone doesn't tell: that can be a few ms with hardly a word, after a read which didn't get
+        # them all, or one which came before a wake-up. So the words also count since the last read which is long enough ago
+        while len(self.reads) > 1 and now - self.reads[1][0] >= self.RATE_TIME:
+            self.reads.popleft()
+        windows = (self.reads[0], self.reads[-1]) if self.reads else ()
+        rate = max(((self.read - position & 0xFFFFFFFF) / max(now - moment, 1) for moment, position in windows), default=0)
+        self.reads.append((now, self.read))
+        if rate:
+            # The buffer should only be half full, and a program which sleeps doesn't wait for more than 50 ms
+            events = min(self.capacity / 2, self.AT_ONCE if self.patience else math.inf)
+            period = min(period, max(20_000, events / rate))
+        return period
 
     def decode(self, word):
         """Get the event from a word of the buffer, see `src/profile/trace.rs`"""
