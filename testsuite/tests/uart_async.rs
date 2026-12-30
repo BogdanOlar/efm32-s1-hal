@@ -708,7 +708,11 @@ mod tests {
         }
     }
 
-    /// There is also an error if the interrupt handler only runs when the DMA has taken all the other bytes
+    /// While a channel with a higher priority copies memory, the DMA of the receiver is too late for some bytes. There is
+    /// also an error then if the interrupt handler only runs when the DMA has taken all the other bytes. A copy on a channel
+    /// with a lower priority lets the receiver in after each of its blocks, and no byte gets lost.
+    ///
+    /// Before such a copy had blocks, it kept the receiver waiting whatever its priority was.
     #[test]
     #[timeout(5)]
     fn late_dma(clocks: Clocks) {
@@ -720,23 +724,29 @@ mod tests {
         let mut tx = transmitter(&clocks, &Config::default());
         rx.set_baud(fast_baud(&clocks, 8));
         tx.set_baud(fast_baud(&clocks, 8));
-        for _ in 0..10 {
-            critical_section::with(|_| {
-                let _transfer = unwrap!(dma.ch0.memory_transfer(&COUNTER, destination));
-                unwrap!(blocking::Write::write_all(&mut tx, &PATTERN[..COUNT]));
-                unwrap!(blocking::Write::flush(&mut tx));
-            });
-            let (mut count, mut errors) = (0, 0);
-            while rx.read_ready() == Ok(true) {
-                match blocking::Read::read(&mut rx, &mut [0; 10]) {
-                    Ok(new) => count += new,
-                    Err(error) => {
-                        assert_eq!(error, Error::Overrun);
-                        errors += 1;
+        for is_late in [true, false] {
+            for _ in 0..10 {
+                critical_section::with(|_| {
+                    let channel = if is_late { &mut dma.ch0 } else { &mut dma.ch2 };
+                    let _transfer = unwrap!(channel.memory_transfer(&COUNTER, destination));
+                    unwrap!(blocking::Write::write_all(&mut tx, &PATTERN[..COUNT]));
+                    unwrap!(blocking::Write::flush(&mut tx));
+                });
+                let (mut count, mut errors) = (0, 0);
+                while rx.read_ready() == Ok(true) {
+                    match blocking::Read::read(&mut rx, &mut [0; 10]) {
+                        Ok(new) => count += new,
+                        Err(error) => {
+                            assert_eq!(error, Error::Overrun);
+                            errors += 1;
+                        }
                     }
                 }
+                match is_late {
+                    true => assert!(errors == 1 && (COUNT / 2..COUNT).contains(&count)),
+                    false => assert_eq!((errors, count), (0, COUNT)),
+                }
             }
-            assert!(errors == 1 && (COUNT / 2..COUNT).contains(&count));
         }
     }
 

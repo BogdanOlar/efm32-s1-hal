@@ -154,6 +154,49 @@ mod tests {
         });
     }
 
+    /// A transfer in the memory lets a channel with a higher priority in after each of its blocks, and goes on afterwards. A
+    /// channel with a lower priority waits until the whole transfer is over.
+    ///
+    /// Before such a transfer had blocks, the other channel waited for a whole descriptor, whatever its priority was.
+    #[test]
+    #[timeout(5)]
+    fn priorities(mut dma: Dma<'static>) {
+        /// Words for one descriptor
+        const ONE: usize = 4 * BLOCK;
+        let buf = static_buf();
+        let mut small = Buf::<4>::new();
+
+        // The length of the long transfer, and whether the short one has the higher priority
+        for (len, is_higher) in [(ONE, true), (ONE, false), (MAX_LENGTH, false)] {
+            let (high, low) = (&mut dma.ch0, &mut peri!(dma, DMA_LAST));
+            let (long, short) = match is_higher {
+                true => (low, high),
+                false => (high, low),
+            };
+            let (dst, short_dst) = (&mut buf.clear()[..len], small.clear());
+            // Without interrupts, so that the long transfer isn't over before the CPU has started the short one
+            let is_running = critical_section::with(|_| {
+                let mut long = unwrap!(long.memory_transfer(&PATTERN[..len], dst));
+                unwrap!(wait(unwrap!(
+                    short.memory_transfer(&PATTERN[..4], short_dst)
+                )));
+                match long.try_resolve() {
+                    Some(result) => {
+                        unwrap!(result);
+                        false
+                    }
+                    None => {
+                        unwrap!(wait(long));
+                        true
+                    }
+                }
+            });
+            assert_eq!(is_running, is_higher, "{} bytes", len);
+            buf.check(("long", len, is_higher), 0..len, |i| PATTERN[i]);
+            small.check(("short", len, is_higher), 0..4, |i| PATTERN[i]);
+        }
+    }
+
     /// A transfer also ends where the interrupt handler can't run, and the handler leaves the channels without an interrupt alone
     #[test]
     #[timeout(5)]

@@ -289,6 +289,8 @@ have, such as WTIMER, LESENSE, USB, ETH or QSPI. Their singletons exist, but do 
 - SPI and UART over DMA on the EFM32GG11B, EFM32PG12B and EFM32JG12B: keep `hf_per_prescaler` at 1. With a slower peripheral
   clock the transfers can fail, according to the errata USART_E201, which has no workaround.
 - DMA on the EFM32PG12B and EFM32JG12B of revision A: the buffers have to be in the first 64 KB of the RAM (errata RAM_E201).
+- DMA: the channel with the lowest number is served first. One which copies memory (`memory_transfer`) lets the channels with
+  lower numbers in after every 32 units, and keeps the ones with higher numbers waiting until it's done.
 - The SPI drivers don't control the chip select: use an `Output`, for example with `embedded-hal-bus`.
 - I2C: only as the master, and as the only one on the bus (errata I2C_E203). Both lines need pull-up resistors. The ones of the
   chip (`Config::with_pull_ups`) are only enough for short wires at 100 kHz.
@@ -300,8 +302,9 @@ have, such as WTIMER, LESENSE, USB, ETH or QSPI. Their singletons exist, but do 
 - UART: its interrupt handler must not be delayed for longer than two bytes take, which is 170 µs at 115200 baud. Otherwise bytes
   get lost, and `read` returns `Error::Overrun` in their place. `with_dma` removes this limit.
 - UART over DMA: the buffer should be twice as large as what arrives until the program reads it, since the DMA alone only fills 3/4 of
-  it. For the rest, the interrupt handler only has as long as one byte takes. Above 1/16 of the UART's clock, bytes can get lost
-  while the DMA also copies memory.
+  it. For the rest, the interrupt handler only has as long as one byte takes. Bytes can get lost while a DMA channel with a lower
+  number than the receiver's copies memory for longer than two bytes take, and above 1/8 of the UART's clock also while one with a
+  higher number does.
 - UART: `read` returns what has arrived, at least one byte. For a pause between two messages, use `with_timeout` with `read`.
 - UART: each byte wakes up a task which waits in `read`, also with the DMA. To sleep longer, wait for some time before the next `read`.
 - UART in deep sleep: a receiver keeps the chip in EM1 as long as it exists. So does `UartTxBlocking::write` without `flush`. The

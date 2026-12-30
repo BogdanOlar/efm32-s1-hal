@@ -5,6 +5,9 @@
 * Live view: no events are lost any more with a program which writes them all the time, such as 3000 per second into a
   `TraceBuffer<1024>`. The script sometimes waited for half a second until its next read, after one which found next to
   nothing new a few milliseconds after the one before.
+* DMA: `Channel::memory_transfer` moves blocks of 32 units. A channel with a lower number is served after the current block,
+  about 150 core clock cycles at most, and no longer after a whole descriptor of up to 2048 units. A UART receiver on such a
+  channel then loses no bytes during a copy, up to 1/8 of its clock. A copy takes 2 to 4 % longer.
 
 ## v0.1.0 - 2026-12-29
 

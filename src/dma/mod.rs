@@ -7,6 +7,14 @@
 //! If a `ChannelTransfer` is dropped while the DMA channel is still active, the transfer
 //! is automatically aborted and the channel is stopped.
 //!
+//! # Priorities
+//!
+//! When several channels have a request, the one with the lowest number is served first (RM 7.3.6.1). The channel of a
+//! driver moves one unit for each request of its peripheral, and then the others get their turn. A transfer in the memory
+//! ([`Channel::memory_transfer`]) moves blocks of 32 units: a channel with a lower number is served after the current
+//! block, and one with a higher number only when the whole transfer is over. So the channels of a driver which can't wait
+//! for that long, such as a UART at a high baud rate, need lower numbers than the ones which copy memory.
+//!
 
 pub mod descriptor;
 mod irq;
@@ -413,6 +421,10 @@ impl Channel<'_> {
     ///
     /// If a linked descriptor list is needed, then the `dst` is used as storage. This allows transfers of any length.
     ///
+    /// The transfer moves blocks of 32 units. A channel with a lower number, which has the higher priority, is served
+    /// between two of them, and a channel with a higher number only when the whole transfer is over, see the
+    /// [module documentation](self#priorities).
+    ///
     /// The returned [`ChannelTransfer`] token takes a mutable reference to the channel,
     /// preventing its use while the transfer is ongoing.
     ///
@@ -697,6 +709,15 @@ pub enum Error {
     BufferSizeMismatch,
 }
 
+/// Units which a memory-to-memory transfer moves before the DMA looks at the requests of the other channels again
+///
+/// A channel with a higher priority waits for one such block at most: about 150 cycles of the core clock, for a source in
+/// a flash with wait states, which takes 4.5 cycles for each unit. With [`descriptor::BlockSize::All`] it waited for a
+/// whole descriptor, up to 8400 cycles. The pauses between the blocks cost 2 to 4 % of the time, and twice as much with
+/// blocks of 16 units (measured on the EFM32PG1B and the EFM32GG11B). The blocks need the request mode `All`: one request
+/// would only move one of them otherwise.
+const M2M_BLOCK: descriptor::BlockSize = descriptor::BlockSize::Unit32;
+
 /// Build the first transfer descriptor, and any necessary linked descriptors for a memory-to-memory transfer
 fn build_m2m_descriptors(
     src_addr: usize,
@@ -724,7 +745,8 @@ fn build_m2m_descriptors(
             unit,
         )
         .with_struct_req(true)
-        .with_block_size(descriptor::BlockSize::All);
+        .with_req_mode_all(true)
+        .with_block_size(M2M_BLOCK);
 
         if remaining_units > 0 {
             descr_builder =
@@ -754,7 +776,8 @@ fn build_m2m_descriptors(
             unit,
         )
         .with_struct_req(true)
-        .with_block_size(descriptor::BlockSize::All);
+        .with_req_mode_all(true)
+        .with_block_size(M2M_BLOCK);
 
         if !is_last {
             transfer_descr = transfer_descr.with_link(Addr::Relative(1), true);
