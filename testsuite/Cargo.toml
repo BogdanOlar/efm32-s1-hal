@@ -47,7 +47,18 @@ _board = []
 _csen = []
 
 # Embassy support for the HAL, which adds the async tests, and removes the ones of LETIMER0 (used by the time driver)
-efemb = ["efemb-timdrv-letim0-hz-32_768"]
+efemb = ["efemb-timdrv-letim0-hz-32_768", "_td-letim0", "_td-32k"]
+# One of the other time drivers of the HAL, instead of `efemb`. Only for the tests of `time_driver` and `board_time_driver`:
+# the other tests don't build with them
+td-letim0-1k = ["efm32-s1-hal/efemb-timdrv-letim0-hz-1_000", "_td-letim0"]
+td-rtcc-32k = ["efm32-s1-hal/efemb-timdrv-rtcc-hz-32_768", "_td-rtcc", "_td-32k"]
+td-rtcc-1k = ["efm32-s1-hal/efemb-timdrv-rtcc-hz-1_000", "_td-rtcc"]
+# The HAL has a time driver, on this timer
+_td = []
+_td-letim0 = ["_td"]
+_td-rtcc = ["_td"]
+# It counts 32768 ticks per second, so that it can use a crystal
+_td-32k = []
 # The profiler of the HAL, which adds its tests
 profile = ["efemb", "efm32-s1-hal/profile"]
 
@@ -148,7 +159,7 @@ harness = false
 [[test]]
 name = "time_driver"
 harness = false
-required-features = ["efemb"]
+required-features = ["_td"]
 
 [[test]]
 name = "uart"
@@ -195,4 +206,4 @@ required-features = ["_board"]
 name = "board_time_driver"
 path = "tests/board/time_driver.rs"
 harness = false
-required-features = ["_board", "efemb"]
+required-features = ["_board", "_td-32k"]

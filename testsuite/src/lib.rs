@@ -28,7 +28,7 @@ pub mod leuart;
 pub mod pin;
 pub mod race;
 pub mod spi;
-#[cfg(feature = "efemb")]
+#[cfg(feature = "_td")]
 pub mod time;
 pub mod uart;
 
@@ -38,7 +38,7 @@ pub mod uart;
 pub mod board;
 
 // The time is 0 until `efm32_s1_hal::init()` starts the embassy time driver
-#[cfg(feature = "efemb")]
+#[cfg(feature = "_td")]
 defmt::timestamp!("{=u64:us}", { embassy_time::Instant::now().as_micros() });
 
 /// Initialize the HAL with [`clock_config`] and [`SUPPLY`], and with deep sleep

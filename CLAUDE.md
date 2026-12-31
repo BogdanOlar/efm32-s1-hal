@@ -369,6 +369,7 @@ cargo test-gg11                                            # same options, on th
 cargo test -p testsuite --features efm32pg1b               # only the chip tests, on any board with this chip
 cargo test -p testsuite --features efm32pg1b,efemb         # same, with the async tests
 cargo test-pg1 --features profile                          # the async tests with the profiler, and its own tests
+cargo test-pg1 --features td-rtcc-1k --test time_driver    # another time driver than the one of `efemb`, see "Tests"
 
 # Tests on the computer: these need no board
 cargo test --target $(rustc --print host-tuple) --features efm32pg1b200f256gm48
@@ -528,6 +529,9 @@ Actions page of the repository, with the tag.
   can.
 - Features select the tests: one per chip (`efm32pg1b`, `efm32gg11b`), one per board (`slstk3401a`, `slstk3701a`, which select
   their chip), `efemb` for the async ones, and `profile` for the ones of the profiler.
+- `efemb` has LETIMER0 at 32768 Hz as the time driver. `td-letim0-1k`, `td-rtcc-32k` and `td-rtcc-1k` select one of the other
+  three instead of `efemb`, for the tests of the time drivers only (`--test time_driver`, and `--test board_time_driver` at
+  32768 Hz). The other tests don't build with them. After a change to a time driver, run these tests with all four.
 - A new chip needs a file in `src/chip/` of the testsuite, and a new board one in `src/board/`, each with its feature.
 - Tests must run **unattended**: no buttons, no jumpers, no expected output for somebody to read. Use loopback modes,
   pull resistors (see `PinId::pull` in `gpio.rs`) or a second clock (see `board/clocks.rs`) as the stimulus or the

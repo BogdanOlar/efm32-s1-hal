@@ -1,22 +1,41 @@
 //! Checks for the embassy time driver
+//!
+//! `efemb` selects LETIMER0 at 32768 Hz as the time driver of the HAL. The features `td-letim0-1k`, `td-rtcc-32k` and
+//! `td-rtcc-1k` select one of the other three instead.
 
 use cortex_m::peripheral::DWT;
 use defmt::info;
 use efm32_s1_hal::cmu::{ClockConfig, Cmu, LfClockSource};
-use embassy_time::{Duration, Instant, Timer};
+use embassy_time::{Duration, Instant, Timer, TICK_HZ};
+
+/// [`crate::clock_config`], with `source` as the clock of the timer of the time driver
+pub fn clock_config(source: Option<LfClockSource>) -> ClockConfig {
+    ClockConfig {
+        #[cfg(feature = "_td-letim0")]
+        lfa: source,
+        #[cfg(feature = "_td-rtcc")]
+        lfe: source,
+        ..crate::clock_config()
+    }
+}
+
+/// An oscillator whose frequency isn't the tick rate of the time driver
+pub fn other_source() -> LfClockSource {
+    match TICK_HZ {
+        1_000 => LfClockSource::LfRco,
+        _ => LfClockSource::UlfRco,
+    }
+}
 
 /// Error of an embassy delay compared to the core clock, in parts per million
 ///
-/// Initializes the HAL, with `lfa` as the clock source of the time driver.
-pub async fn delay_error_ppm(lfa: Option<LfClockSource>) -> u32 {
+/// Initializes the HAL, with `source` as the clock of the time driver.
+pub async fn delay_error_ppm(source: Option<LfClockSource>) -> u32 {
     const DELAY_MS: u32 = 500;
 
     crate::enable_cycle_counter();
     let p = efm32_s1_hal::init(efm32_s1_hal::Config {
-        clocks: ClockConfig {
-            lfa,
-            ..crate::clock_config()
-        },
+        clocks: clock_config(source),
         deep_sleep: true,
         supply: crate::SUPPLY,
     });
