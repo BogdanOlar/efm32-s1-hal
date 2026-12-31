@@ -281,6 +281,14 @@ mod tests {
                 assert!(was_in_deep_sleep());
             }
         }
+
+        // No input reads like too much capacitance
+        assert_eq!(csen.read_bonded(&mut []).await, Ok(u16::MAX));
+        for (wake, is_there) in [(Wake::Above(60_000), true), (Wake::AtMost(60_000), false)] {
+            let wait = csen.wait(&mut [], period, wake);
+            let result = with_timeout(Duration::from_millis(100), wait).await;
+            assert_eq!(result.ok(), is_there.then_some(Ok(u16::MAX)), "{}", wake);
+        }
     }
 
     /// Wait for a value which differs from the ones before

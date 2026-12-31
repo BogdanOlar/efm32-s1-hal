@@ -124,6 +124,20 @@ mod tests {
             touch(pin, false);
         }
         assert!(is_same(unwrap!(csen.read_bonded(&mut inputs)), last));
+
+        // No input reads like too much capacitance: all the bits of the resolution
+        for (resolution, highest) in [
+            (Resolution::Bits10, 0xFFC0),
+            (Resolution::Bits12, 0xFFF0),
+            (Resolution::Bits14, 0xFFFC),
+            (Resolution::Bits16, 0xFFFF),
+        ] {
+            for gain in [Gain::X1, Gain::X8] {
+                let config = Config::new().with_resolution(resolution).with_gain(gain);
+                csen.set_config(&config);
+                assert_eq!(csen.read_bonded(&mut []), Ok(highest));
+            }
+        }
     }
 
     /// What changes the values

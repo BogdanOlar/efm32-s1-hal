@@ -92,6 +92,9 @@ impl<'d> Csen<'d> {
     ///
     /// This shows that one of several pads is touched with a single measurement. Their capacitance may need a lower
     /// [`Gain`](super::Gain): the value can't get higher than 65535.
+    ///
+    /// Without any input, the value is the highest one of the [`Resolution`](super::Resolution), as with too much
+    /// capacitance: 65520 with 12 bits.
     pub async fn read_bonded(&mut self, inputs: &mut [Input<'_>]) -> Result<u16, Error> {
         self.low_level.start_bonded(inputs);
         self.low_level.wait_async(false).await
@@ -103,7 +106,8 @@ impl<'d> Csen<'d> {
     /// for waiting until any of the pads is touched, with very little current.
     ///
     /// The first measurement comes after one period. Each call starts from scratch, so it returns after the first
-    /// measurement if the value is already there.
+    /// measurement if the value is already there. Without any input, each value is the highest one, as for
+    /// [`Self::read_bonded`].
     ///
     /// The timer needs the low frequency B clock, hence the [`Period`]. If its source isn't the LFXO or the LFRCO, the chip
     /// stays in EM1 meanwhile.
