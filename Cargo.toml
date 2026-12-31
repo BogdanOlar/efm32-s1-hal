@@ -98,12 +98,10 @@ _efm32gg12b = ["dep:efm32-s1-pac", "efm32-s1-pac/efm32gg12b"]
 
 # EFM32PG1B
 efm32pg1b100f128gm32 = ["_efm32pg1b"]
-efm32pg1b100f128im32 = ["_efm32pg1b"]
 efm32pg1b100f256gm32 = ["_efm32pg1b"]
 efm32pg1b100f256im32 = ["_efm32pg1b"]
 efm32pg1b200f128gm32 = ["_efm32pg1b"]
 efm32pg1b200f128gm48 = ["_efm32pg1b"]
-efm32pg1b200f128im32 = ["_efm32pg1b"]
 efm32pg1b200f256gm32 = ["_efm32pg1b"]
 efm32pg1b200f256gm48 = ["_efm32pg1b"]
 efm32pg1b200f256im32 = ["_efm32pg1b"]

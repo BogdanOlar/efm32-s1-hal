@@ -29,6 +29,8 @@
   unstable features.
 * The build says what's wrong with the features if `profile` is enabled without an Embassy time driver, or more than one
   time driver. The first errors were "mismatched types" and "the name `TICK_HZ` is defined multiple times" before.
+* **Breaking**: the features `efm32pg1b100f128im32` and `efm32pg1b200f128im32` are gone, since the datasheet has no such
+  parts. `efm32pg1b100f128gm32` and `efm32pg1b200f128gm32` select the same code.
 * **Breaking**, with an Embassy time driver: the `Cmu` builder no longer changes the clock of the timer of the time driver.
   With another oscillator, the time passed about 33 times slower or faster afterwards. `Cmu::with_lfa_clk` is now missing
   with the `efemb-timdrv-letim0-*` features, and `Cmu::with_lfe_clk` with the `efemb-timdrv-rtcc-*` ones, and
