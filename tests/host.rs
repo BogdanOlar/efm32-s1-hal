@@ -153,6 +153,10 @@ fn errors() {
     assert!(is_worth_a_retry(i2c::Error::Timeout));
     assert!(!is_worth_a_retry(i2c::Error::Bus));
     assert_eq!(i2c::Error::Bus.kind(), embedded_hal::i2c::ErrorKind::Bus);
+    assert_eq!(
+        i2c::Error::Overrun.kind(),
+        embedded_hal::i2c::ErrorKind::Overrun
+    );
 
     assert_eq!(
         uart::Error::Parity.kind(),

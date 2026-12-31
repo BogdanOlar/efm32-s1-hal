@@ -55,7 +55,6 @@ mod tests {
     use efm32_s1_hal::{
         cmu::{Clocks, Cmu, HfPerClockPrescaler},
         dma::{
-            self,
             descriptor::{Addr, BlockSize, Descriptor, TransferDescriptor, UnitSize},
             list::{FinMode, List},
             Channel, Dma,
@@ -474,6 +473,40 @@ mod tests {
         assert_eq!(all_wrong, 0);
     }
 
+    /// A byte which the TX buffer has no room for is lost, and the I2C only sets a flag (`TXOF`). Nothing in the driver
+    /// writes such a byte any more, so the test does. The write has to fail then, and the next one works.
+    ///
+    /// When the driver didn't look at the flag, such a write returned `Ok`, although the device got other bytes.
+    #[test]
+    #[timeout(10)]
+    fn byte_without_room(State { p, clocks, pins }: State) {
+        /// More than the TX buffer and the shift register take together
+        const BYTES: u8 = 4;
+
+        let Bench { mut i2c, slave, .. } = bench(p, &clocks, pins);
+        // So that the test gets its turn before the end of the write
+        divide_peripheral_clock(SLOW);
+        let expected = expected(&mut i2c, &slave, Kind::Write, Fault::None);
+        let regs = chip::I2C_REGS;
+        for _ in 0..4 {
+            let mut is_lost = false;
+            let seen = transfer(&mut i2c, &slave, Kind::Write, Fault::None, || {
+                if !is_lost {
+                    for byte in 0..BYTES {
+                        regs.txdata().write(|w| w.set_txdata(byte));
+                    }
+                    is_lost = regs.if_().read().txof();
+                }
+            });
+            assert!(is_lost);
+            assert_eq!(seen.result, Err(Error::Overrun));
+
+            assert_eq!(short_write(&mut i2c, &slave).result, Ok(()));
+            let again = transfer(&mut i2c, &slave, Kind::Write, Fault::None, || {});
+            assert!(again == expected[0], "after a failed write: {}", again);
+        }
+    }
+
     /// The task sleeps while the I2C holds the bus for a channel which is served late, and the transfer goes on afterwards
     ///
     /// The interrupt flag of the bus hold is set again at once as long as the bus is held, so that the task was polled
@@ -504,7 +537,7 @@ mod tests {
     /// A copy starts on a channel with a higher priority, at any moment of a transfer. It lasts for a few bytes on the bus,
     /// in which neither channel of the driver is served.
     ///
-    /// A read may fail with `Error::Dma` if the copy ends in the very cycle in which a byte arrives (errata I2C_E207), which
+    /// A read may fail with `Error::Overrun` if the copy ends in the very cycle in which a byte arrives (errata I2C_E207), which
     /// is rare. The transfers after it work again.
     #[test]
     #[timeout(60)]
@@ -598,7 +631,7 @@ mod tests {
                 let seen = [first, short_write(&mut i2c, &slave)];
                 count += 1;
 
-                let collision = Err(Error::Dma(dma::Error::Transfer));
+                let collision = Err(Error::Overrun);
                 if kind == Kind::Read && first.result == collision {
                     collisions += 1;
                     assert_eq!(seen[1].result, Ok(()));

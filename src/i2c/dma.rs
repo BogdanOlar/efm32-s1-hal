@@ -32,7 +32,7 @@ use embedded_hal::i2c::{ErrorType, Operation, SevenBitAddress};
 /// bus waits, and no byte gets lost. Only a transfer in the memory ([`Channel::memory_transfer`]) keeps the others waiting
 /// for long.
 ///
-/// A read can then fail with [`Error::Dma`]: if its channel is served in the very cycle in which the next byte arrives, the
+/// A read can then fail with [`Error::Overrun`]: if its channel is served in the very cycle in which the next byte arrives, the
 /// hardware stores a byte twice (errata I2C_E207), which the driver can only report. This needs a copy on a channel with a
 /// lower number than the RX channel, which then waits until the end of the copy. A copy on a channel with a higher number
 /// lets the RX channel in after 32 units, long before the next byte. So give the channels of the I2C lower numbers than

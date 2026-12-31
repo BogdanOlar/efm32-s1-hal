@@ -259,9 +259,13 @@ pub enum Error {
     AddressOutOfRange,
     /// Nothing to read. The device would already send its first byte, and prevent the end of the transfer.
     EmptyRead,
-    /// The DMA can't access the bytes, or it has stored a byte twice: its channel was served late, in the very cycle in which the
-    /// next byte arrived (errata I2C_E207). This only comes from `dma::I2c`, whose documentation tells how to avoid it.
+    /// The DMA can't access the bytes. This only comes from `dma::I2c`.
     Dma(crate::dma::Error),
+    /// The hardware has stored a byte of a read twice, or has dropped a byte of a write. Repeat the transfer.
+    ///
+    /// A read of `dma::I2c` can end like this if its DMA channel is served late, in the very cycle in which the next byte
+    /// arrives (errata I2C_E207): its documentation tells how to avoid that. No case of a dropped byte is known.
+    Overrun,
 }
 
 impl core::fmt::Display for Error {
@@ -276,6 +280,7 @@ impl core::fmt::Display for Error {
             Self::AddressOutOfRange => "address out of range",
             Self::EmptyRead => "empty read",
             Self::Dma(_) => "DMA error",
+            Self::Overrun => "byte stored twice or dropped",
         })
     }
 }
@@ -288,6 +293,7 @@ impl embedded_hal::i2c::Error for Error {
             Self::NoAcknowledge(source) => ErrorKind::NoAcknowledge(source),
             Self::ArbitrationLoss => ErrorKind::ArbitrationLoss,
             Self::Bus => ErrorKind::Bus,
+            Self::Overrun => ErrorKind::Overrun,
             Self::Timeout | Self::AddressOutOfRange | Self::EmptyRead | Self::Dma(_) => {
                 ErrorKind::Other
             }
@@ -839,7 +845,13 @@ impl<'t, 'd, 'o, T: Instance, B: Bulk> Transaction<'t, 'd, 'o, T, B> {
         // read in the cycle in which a byte arrived, and then the byte before once more, which it has stored too (errata
         // I2C_E207). Its other bytes are one place too far, and the device has sent one byte less than the caller gets.
         if flags.rxuf() {
-            return Err(Error::Dma(crate::dma::Error::Transfer));
+            return Err(Error::Overrun);
+        }
+        // A byte was written to the TX buffer while it was full, and is lost. The driver only writes to an empty buffer, and
+        // the DMA only when both of its places are free, so nothing is known to cause this. A DMA which also wrote when one
+        // place was free did, with a peripheral clock of a third of the core clock, and the write looked fine.
+        if flags.txof() {
+            return Err(Error::Overrun);
         }
         self.count_timeouts(flags.clto(), flags.bito());
 

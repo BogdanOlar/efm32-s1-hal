@@ -13,8 +13,8 @@
   copies memory (`Channel::memory_transfer`). A write could end before its last one or two bytes, one of which was then sent
   in place of the address of the next transfer, or return `Ok` although the device hadn't acknowledged the last byte. A read
   could acknowledge its last byte, so that the device sent one more, or return a byte twice.
-* I2C over DMA: a read now fails with `Error::Dma` if the hardware has stored a byte twice (errata I2C_E207). This needs a
-  copy on a channel with a lower number than the RX channel of the I2C, see the documentation of `i2c::dma::I2c`.
+* I2C over DMA: a read now fails with `Error::Overrun` if the hardware has stored a byte twice (errata I2C_E207). This
+  needs a copy on a channel with a lower number than the RX channel of the I2C, see the documentation of `i2c::dma::I2c`.
 * I2C over DMA: the task sleeps while the bus waits for a DMA channel which is served late. It was polled without a pause
   until then, which only cost time.
 * I2C over DMA: a write no longer loses a byte without an error if the peripheral clock is a third of the core clock
@@ -49,6 +49,10 @@
   also as `dma::Transfer`, `transfer::TransferParams` is `transfer::Params`, and `transfer::MemoryTransferParams` is
   `transfer::MemoryParams`. Only the HAL can implement `transfer::Params` now. `transfer::ChannelTransferResult` is gone,
   which nothing returned.
+* **Breaking**: `i2c::Error::Overrun` is a new variant, for a transfer in which the hardware has stored a byte twice or
+  dropped one. It's the error of a read with the errata I2C_E207, which can be repeated: `Error::Dma` only means that the
+  DMA can't access the bytes. A write also fails with it if a byte found no room in the TX buffer (`TXOF`), which no known
+  case causes any more. The driver didn't look at that flag before, and such a write returned `Ok`.
 * **Breaking**, with an Embassy time driver: the `Cmu` builder no longer changes the clock of the timer of the time driver.
   With another oscillator, the time passed about 33 times slower or faster afterwards. `Cmu::with_lfa_clk` is now missing
   with the `efemb-timdrv-letim0-*` features, and `Cmu::with_lfe_clk` with the `efemb-timdrv-rtcc-*` ones, and

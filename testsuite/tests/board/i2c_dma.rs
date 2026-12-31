@@ -228,7 +228,7 @@ mod tests {
             if seen == expected {
                 return;
             }
-            if seen.result != Err(Error::Dma(dma::Error::Transfer)) {
+            if seen.result != Err(Error::Overrun) {
                 self.wrong += 1;
                 if self.wrong <= EXAMPLES {
                     warn!("{}: {}", label, seen);
