@@ -134,30 +134,93 @@ One Cargo feature, `profile`, which needs an Embassy time driver. It takes the t
 - **`tools/sample.py`**: a sampling profiler for any program, without any feature: it asks the probe where the CPU is, many
   times. It answers "in which function", which the rest doesn't.
 
-What it costs, on the EFM32PG1B, measured on 2026-12-29 with a task which only yields and an empty interrupt handler:
+### What it costs
 
-|                         | Without `profile` | With it | With a running trace |
-|-------------------------|-------------------|---------|----------------------|
-| Cycles for each poll    | 205               | 1030    | 1250                 |
-| Cycles for an interrupt | 31                | 270     | 335                  |
+Measured on 2026-12-31 on both kits with their crystals, the EFM32PG1B at 40 MHz and the EFM32GG11B at 50 MHz. All the
+numbers are cycles of the core clock which the profiler adds to a program without the feature. At 40 MHz, 1000 cycles are
+25 µs.
 
-- Flash: about 5 KB. RAM: about 0.7 KB, plus 4 bytes for each word of the trace buffer, whose length the program chooses.
-  Estimated from the symbols of the blinky example on 2026-12-31, not measured against a build without the feature.
-- Interrupt latency: not measured. All of the work happens in critical sections.
-- Reading: the probe needs about 60 µs for each word, whatever its speed is, and the debug hardware 1 to 3 mA while it's
-  powered. On the EFM32PG1B the RAM can't be read in EM2, so the program waits for the script before it sleeps when a read is
-  due: up to 50 ms, and for as long as the read takes.
+A **round** is one turn of the executor in which one task runs: it wakes up, polls the task and goes idle, which are four
+hooks. Each further task of the same turn adds its two.
+
+|                                                         | EFM32PG1B | EFM32GG11B |
+|---------------------------------------------------------|-----------|------------|
+| A round                                                 | 890       | 980        |
+| A round, with a running trace                           | 1120      | 1260       |
+| An interrupt during a task                              | 260       | 290        |
+| The same, with a running trace                          | 340       | 380        |
+| An interrupt which wakes up the CPU                     | 360       | 430        |
+| The same, with a running trace                          | 580       | 660        |
+| A start or an end of something which keeps it in EM1    | 80        | 100        |
+| The same, with a running trace                          | 175       | 205        |
+
+- The numbers change by about 20 cycles from one build to the next, with where the code ends up in the flash. The release
+  profile, and the time drivers with the RTCC, give the same.
+- The EFM32PG1B needs 15 to 20 % fewer cycles at 19 MHz (730 and 910 for a round), where its flash has no wait state.
+- For the demo program of the [gaps](#gaps), that's about 2 % of all the cycles at 40 MHz. An estimate, from how many of each
+  event it has in a second.
+
+**The parts.** The same program, with parts of the profiler compiled out. EFM32PG1B, cycles for a round and for an interrupt
+during a task, and the flash of a release build. The EFM32GG11B needs 3 to 18 % more cycles, and as much flash:
+
+| What is compiled in                                | Round | Interrupt | Flash  |
+|----------------------------------------------------|-------|-----------|--------|
+| Only the hooks of the executor, all of them empty  | 60    | 0         |        |
+| Totals of the CPU (`stats()`)                      | 320   | 0         | 1.8 KB |
+| Time of each task (`tasks()`)                      | 525   | 0         | 2.3 KB |
+| Both                                               | 680   | 0         | 2.6 KB |
+| Totals, and the interrupts                         | 325   | 175       | 2.4 KB |
+| Both, and the interrupts                           | 685   | 215       | 3.3 KB |
+| Only the trace, running                            | 930   | 0         | 4.6 KB |
+| The trace and the interrupts, running              | 935   | 230       | 5.7 KB |
+| Everything, trace not started (today's `profile`)  | 890   | 260       | 6.1 KB |
+| Everything, trace running                          | 1120  | 340       | 6.6 KB |
+
+- Calling `stats()`, `tasks()` and `reset()` adds 2.4 KB of flash to each row, mostly for the conversions to a `Duration`.
+- RAM: 704 bytes, plus 4 bytes for each word of the trace buffer, whose length the program chooses. Of these, 384 are the
+  16 tasks, 120 the header of the trace, and 72 the executors which can interrupt each other. The switches of this
+  measurement didn't remove any of it.
+- What every hook needs at least, measured by itself: 8 cycles for an empty critical section, 11 to read the cycle counter,
+  21 to 34 for the time of the time driver, 7 for the flag of the EMU which tells a wake-up from EM2.
+
+**Interrupt latency.** The hooks run with the interrupts off, except while the program waits for the script. The longest
+of these sections, with a running trace:
+
+|                                                          | EFM32PG1B | EFM32GG11B |
+|----------------------------------------------------------|-----------|------------|
+| A hook, most of the time                                 | 220–320   | 260–350    |
+| The start of a task, with 16 tasks                       | 375       | 415        |
+| Going idle after a change of what keeps the chip in EM1  | 580       | 660        |
+| `stats()`                                                | 1770      | 1990       |
+| `tasks()`: 16 sections, each of                          | 1170      | 1300       |
+
+For comparison: the time driver with LETIMER0 has sections of up to 630 cycles (measured on 2026-12-28).
+
+**Reading.** The probe needs about 60 µs for each word, whatever its speed is, and the debug hardware 1 to 3 mA while it's
+powered. On the EFM32PG1B the RAM can't be read in EM2, so the program waits for the script before it sleeps when a read is
+due: up to 50 ms, and for as long as the read takes.
+
+The program which measured this isn't in the repository yet: a test which calls the hooks as the executor does, and switches
+in the profiler which a variable of the build sets.
 
 ## Gaps
 
 Where the code doesn't follow the principles yet:
 
-- **Principle 1, each part by itself.** There is one feature for everything. A program which only wants `stats()` also pays
-  for the time of each task, for the interrupts, and for the code of the trace. A program which only wants the timeline
-  also pays for the counters. Only the trace has a switch at runtime, and that one works: 1030 or 1250 cycles.
-- **Principle 1, the price is known.** There is one number for all of it, from one measurement by hand, on one chip. Nothing
-  checks it, and nothing tells the cost of a part.
-- **Principle 2.** RAM and flash are estimates, and the interrupt latency isn't known.
+- **Principle 1, each part by itself.** There is one feature for everything. A program which only wants `stats()` pays 890
+  cycles for a round instead of 320, and 6.1 KB instead of 1.8.
+- **Principle 1, a part which is off costs nothing.** The trace which was never started costs 200 cycles for a round, 50 for
+  an interrupt, 80 whenever something starts or stops to keep the chip in EM1, and 2.8 KB of flash.
+- **Principle 1, the timeline alone.** It's built on the counters, so it costs 930 cycles for a round without them, almost
+  as much as with them.
+- **Principle 1, the price is known.** The numbers above are from a measurement by hand. Nothing checks them, and the
+  profiler doesn't tell its own share.
+- **Principle 2, cycles.** The cost comes with the hooks, not with what they count: each of them takes 180 to 320 cycles,
+  and the operations which it can't do without take 20 to 60. The rest is what the parts share: the state behind a
+  `RefCell`, the executors which interrupt each other, checks of indexes, sums of 64 bits.
+- **Principle 2, interrupt latency.** `stats()` keeps the interrupts off for 1770 cycles, which are 44 µs at 40 MHz, and
+  `tasks()` 16 times for 1170: they convert their numbers inside of the critical section. That's almost three times as long
+  as the longest section of the time driver.
 - **Principle 3.** Tier 1 only works with a J-Link and the library of its vendor. A board with another probe gets tier 0.
   Tier 0 has no answer for the questions about the interrupts, about a section of the code, and about late tasks.
 - **Principle 4.** The timeline loses events when the computer is slow. A demo program with seven tasks, a display and touch
@@ -176,8 +239,14 @@ None of these is decided. Each has a recommendation, which is only that.
   isn't compiled. This is what principle 1 asks for.
 - A mask at runtime for the kinds of events in the timeline, which the script can change from the page: costs a check for each
   event, and lets a user look closer without flashing again.
-- Recommended: both, the features first. Before that, measure what each part costs, so that the split follows the cost and not
-  the structure of the code.
+- Recommended: both, the features first. The measurement of 2026-12-31 says where the split goes: along the hooks. The
+  totals of the CPU are the hooks of the executor (320 cycles for a round), the time of each task the hooks of the tasks
+  (360 more), the interrupts their own two (175 to 260 for each interrupt, and nothing for a round), and the trace
+  comes on top of whichever of them are there.
+- The same measurement says that splitting isn't enough: a hook takes several times as long as what it has to do. So the
+  hooks get cheaper first, with the same program measuring each step, and the trace gets its own path which needs no counters.
+  How far that goes isn't known: the floor of 60 cycles for a round and the basic operations above are all there is.
+- Whatever else is decided: `stats()` and `tasks()` convert outside of the critical section.
 
 **How the cost is reported.**
 
@@ -255,3 +324,6 @@ something to learn from:
 - 2026-12-30: the script no longer reads too late after a short read, which lost events on the EFM32GG11B.
 - 2026-12-31: this document. Decided: you don't pay for what you don't use, the parts can be selected and each one states its
   cost, it has to work without the current measurement of a kit, and no plugin for an editor. Everything else is a proposal.
+- 2026-12-31: the cost of each part, measured on both kits. The numbers of 2026-12-29 were right (1030 and 1250 cycles for
+  a poll, with the 155 of the executor in them), but they hid that a trace which isn't started costs 200 of them, and that
+  no part is cheap by itself.
