@@ -13,13 +13,13 @@ use cortex_m::asm;
 /// Descriptor list
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct DescList<'a> {
-    prev: Option<ListDescriptor>,
+pub struct List<'a> {
+    prev: Option<Item>,
     descriptors: &'a mut [Descriptor],
     index: usize,
 }
 
-impl<'a> DescList<'a> {
+impl<'a> List<'a> {
     /// Create a new Descriptor List using the given `descriptors` storage
     /// This constructor will reset `descriptors` to default
     pub fn new(descriptors: &'a mut [Descriptor]) -> Self {
@@ -31,22 +31,22 @@ impl<'a> DescList<'a> {
         }
     }
 
-    /// Convenience method to [`DescList::push()`] [`TransferDescriptor`] to the descriptor list
+    /// Convenience method to [`List::push()`] [`TransferDescriptor`] to the descriptor list
     pub fn push_transfer(&mut self, desc_bld: TransferDescriptor) -> Result<(), Error> {
         self.push(desc_bld)
     }
 
-    /// Convenience method to [`DescList::push()`] [`LoopTransferDescriptor`] to the descriptor list
+    /// Convenience method to [`List::push()`] [`LoopTransferDescriptor`] to the descriptor list
     pub fn push_loop(&mut self, desc_bld: LoopTransferDescriptor) -> Result<(), Error> {
         self.push(desc_bld)
     }
 
-    /// Convenience method to [`DescList::push()`] [`SyncDescriptor`] to the descriptor list
+    /// Convenience method to [`List::push()`] [`SyncDescriptor`] to the descriptor list
     pub fn push_sync(&mut self, desc_bld: SyncDescriptor) -> Result<(), Error> {
         self.push(desc_bld)
     }
 
-    /// Convenience method to [`DescList::push()`] [`ImmediateDescriptor`] to the descriptor list
+    /// Convenience method to [`List::push()`] [`ImmediateDescriptor`] to the descriptor list
     pub fn push_immediate(&mut self, desc_bld: ImmediateDescriptor) -> Result<(), Error> {
         self.push(desc_bld)
     }
@@ -54,7 +54,7 @@ impl<'a> DescList<'a> {
     /// Add the given descriptor to the list
     pub fn push<T>(&mut self, desc_bld: T) -> Result<(), Error>
     where
-        T: Into<ListDescriptor> + Copy,
+        T: Into<Item> + Copy,
     {
         let desc = self
             .descriptors
@@ -62,10 +62,10 @@ impl<'a> DescList<'a> {
             .ok_or(Error::DescriptorListOverflow)?;
 
         *desc = match desc_bld.into() {
-            ListDescriptor::Transfer(desc_bld) => desc_bld.into_inner(),
-            ListDescriptor::LoopTransfer(desc_bld) => desc_bld.into_inner(),
-            ListDescriptor::Sync(desc_bld) => desc_bld.into_inner(),
-            ListDescriptor::Immediate(desc_bld) => desc_bld.into_inner(),
+            Item::Transfer(desc_bld) => desc_bld.into_inner(),
+            Item::LoopTransfer(desc_bld) => desc_bld.into_inner(),
+            Item::Sync(desc_bld) => desc_bld.into_inner(),
+            Item::Immediate(desc_bld) => desc_bld.into_inner(),
         };
 
         self.index += 1;
@@ -74,22 +74,22 @@ impl<'a> DescList<'a> {
         Ok(())
     }
 
-    /// Convenience method to [`DescList::push_linked()`] [`TransferDescriptor`] to the descriptor list
+    /// Convenience method to [`List::push_linked()`] [`TransferDescriptor`] to the descriptor list
     pub fn push_transfer_linked(&mut self, desc_bld: TransferDescriptor) -> Result<(), Error> {
         self.push_linked(desc_bld)
     }
 
-    /// Convenience method to [`DescList::push_linked()`] [`LoopTransferDescriptor`] to the descriptor list
+    /// Convenience method to [`List::push_linked()`] [`LoopTransferDescriptor`] to the descriptor list
     pub fn push_loop_linked(&mut self, desc_bld: LoopTransferDescriptor) -> Result<(), Error> {
         self.push_linked(desc_bld)
     }
 
-    /// Convenience method to [`DescList::push_linked()`] [`SyncDescriptor`] to the descriptor list
+    /// Convenience method to [`List::push_linked()`] [`SyncDescriptor`] to the descriptor list
     pub fn push_sync_linked(&mut self, desc_bld: SyncDescriptor) -> Result<(), Error> {
         self.push_linked(desc_bld)
     }
 
-    /// Convenience method to [`DescList::push_linked()`] [`ImmediateDescriptor`] to the descriptor list
+    /// Convenience method to [`List::push_linked()`] [`ImmediateDescriptor`] to the descriptor list
     pub fn push_immediate_linked(&mut self, desc_bld: ImmediateDescriptor) -> Result<(), Error> {
         self.push_linked(desc_bld)
     }
@@ -97,23 +97,21 @@ impl<'a> DescList<'a> {
     /// Add the given descriptor to the list, and link it to the previous descriptor
     pub fn push_linked<T>(&mut self, desc_bld: T) -> Result<(), Error>
     where
-        T: Into<ListDescriptor> + Copy,
+        T: Into<Item> + Copy,
     {
         // Modify the previous descriptor (if it exists) to link to the current descriptor in the list
         if let Some(prev_list_desc) = self.prev.take()
             && let Some(prev_desc) = self.descriptors.get_mut(self.index - 1)
         {
             *prev_desc = match prev_list_desc {
-                ListDescriptor::Transfer(transfer_desc) => transfer_desc
+                Item::Transfer(transfer_desc) => transfer_desc
                     .with_link(Addr::Relative(1), true)
                     .into_inner(),
-                ListDescriptor::LoopTransfer(loop_transfer_desc) => {
+                Item::LoopTransfer(loop_transfer_desc) => {
                     loop_transfer_desc.with_link(true).into_inner()
                 }
-                ListDescriptor::Sync(sync_desc) => {
-                    sync_desc.with_link(Addr::Relative(1), true).into_inner()
-                }
-                ListDescriptor::Immediate(immediate_desc) => immediate_desc
+                Item::Sync(sync_desc) => sync_desc.with_link(Addr::Relative(1), true).into_inner(),
+                Item::Immediate(immediate_desc) => immediate_desc
                     .with_link(Addr::Relative(1), true)
                     .into_inner(),
             };
@@ -188,16 +186,16 @@ impl<'a> DescList<'a> {
                     FinMode::None => {}
                     FinMode::DoneIFS => {
                         *prev_desc = match prev_list_desc {
-                            ListDescriptor::Transfer(transfer_descriptor) => {
+                            Item::Transfer(transfer_descriptor) => {
                                 transfer_descriptor.with_done_ifs(true).into()
                             }
-                            ListDescriptor::LoopTransfer(loop_transfer_descriptor) => {
+                            Item::LoopTransfer(loop_transfer_descriptor) => {
                                 loop_transfer_descriptor.with_loop_done_ifs(true).into()
                             }
-                            ListDescriptor::Sync(sync_descriptor) => {
+                            Item::Sync(sync_descriptor) => {
                                 sync_descriptor.with_done_ifs(true).into()
                             }
-                            ListDescriptor::Immediate(immediate_descriptor) => {
+                            Item::Immediate(immediate_descriptor) => {
                                 immediate_descriptor.with_done_ifs(true).into()
                             }
                         };
@@ -218,10 +216,10 @@ impl<'a> DescList<'a> {
     }
 }
 
-/// Wrapper for all Descriptor types which can be pushed to a [`DescList`]
+/// Wrapper for all Descriptor types which can be pushed to a [`List`]
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum ListDescriptor {
+pub enum Item {
     /// [`TransferDescriptor`]
     Transfer(TransferDescriptor),
     /// [`LoopTransferDescriptor`]
@@ -232,25 +230,25 @@ pub enum ListDescriptor {
     Immediate(ImmediateDescriptor),
 }
 
-impl From<TransferDescriptor> for ListDescriptor {
+impl From<TransferDescriptor> for Item {
     fn from(value: TransferDescriptor) -> Self {
         Self::Transfer(value)
     }
 }
 
-impl From<LoopTransferDescriptor> for ListDescriptor {
+impl From<LoopTransferDescriptor> for Item {
     fn from(value: LoopTransferDescriptor) -> Self {
         Self::LoopTransfer(value)
     }
 }
 
-impl From<SyncDescriptor> for ListDescriptor {
+impl From<SyncDescriptor> for Item {
     fn from(value: SyncDescriptor) -> Self {
         Self::Sync(value)
     }
 }
 
-impl From<ImmediateDescriptor> for ListDescriptor {
+impl From<ImmediateDescriptor> for Item {
     fn from(value: ImmediateDescriptor) -> Self {
         Self::Immediate(value)
     }
@@ -318,7 +316,7 @@ pub(crate) fn reduced(
     unit: UnitSize,
     unit_count: usize,
     ignore_sreq: bool,
-    desc_list: &mut DescList,
+    desc_list: &mut List,
 ) -> Result<TransferDescriptor, Error> {
     let transfer_count = unit_count.div_ceil(Descriptor::MAX_TRANSFER_UNITS);
 
@@ -428,7 +426,7 @@ pub(crate) fn extended(
     unit: UnitSize,
     unit_count: usize,
     ignore_sreq: bool,
-    desc_list: &mut DescList,
+    desc_list: &mut List,
 ) -> Result<(), Error> {
     let transfer_count = unit_count.div_ceil(Descriptor::MAX_TRANSFER_UNITS);
 
@@ -536,7 +534,7 @@ mod tests {
         let mut storage = [Descriptor::default(); 3];
         let address = storage.as_ptr().addr();
 
-        let mut list = DescList::new(&mut storage);
+        let mut list = List::new(&mut storage);
         assert!(list.is_empty());
         list.push_linked(ImmediateDescriptor::new(1, 0x400E_2060))
             .unwrap();
@@ -562,7 +560,7 @@ mod tests {
     #[test]
     fn without_links() {
         let mut storage = [Descriptor::default(); 2];
-        let mut list = DescList::new(&mut storage);
+        let mut list = List::new(&mut storage);
         list.push(transfer()).unwrap();
         list.push(transfer()).unwrap();
         assert_eq!(list.push(transfer()), Err(Error::DescriptorListOverflow));
@@ -571,7 +569,7 @@ mod tests {
 
     #[test]
     fn empty_list() {
-        let list = DescList::new(&mut []);
+        let list = List::new(&mut []);
         assert_eq!(
             list.try_into_link_descriptor(FinMode::None).map(|_| ()),
             Err(Error::InvalidDescriptorList)

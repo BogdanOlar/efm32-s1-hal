@@ -8,8 +8,8 @@ use crate::{
     dma::{
         self,
         descriptor::{Descriptor, TransferDescriptor, UnitSize},
-        list::{DescList, FinMode, TargetAddr},
-        transfer::{ChannelTransfer, NoParams, TransferParams},
+        list::{self, FinMode, TargetAddr},
+        transfer::{self, NoParams},
     },
     usart::spi::{Config, Error, Instance, Parts, SpiLowLevel, TX_FILLER_BYTE, wait_idle},
 };
@@ -157,7 +157,7 @@ impl<'d, T: Instance> Spi<'d, T> {
     }
 
     /// Wait until all operations have completed and the bus is idle.
-    pub fn flush_blocking<'stl, TXP: TransferParams<'stl>, RXP: TransferParams<'stl>>(
+    pub fn flush_blocking<'stl, TXP: transfer::Params<'stl>, RXP: transfer::Params<'stl>>(
         mut transfer: Transfer<'stl, T, TXP, RXP>,
     ) -> Result<(), Error> {
         loop {
@@ -212,8 +212,8 @@ impl<'d, T: Instance> Spi<'d, T> {
         info!("UNIT {:?}", unit);
 
         let usart_p = self.low_level.peri.regs();
-        let mut tx_list = DescList::new(&mut self.tx_descriptors);
-        let mut rx_list = DescList::new(&mut self.rx_descriptors);
+        let mut tx_list = list::List::new(&mut self.tx_descriptors);
+        let mut rx_list = list::List::new(&mut self.rx_descriptors);
 
         let tx_filler_units = total_units - tx_units;
         let rx_filler_units = total_units - rx_units;
@@ -389,21 +389,21 @@ impl<'d, T: Instance> embedded_hal_async::spi::SpiBus for Spi<'d, T> {
 /// The bus is idle at the end of the transfer, whether it's complete, has failed or was canceled.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct Transfer<'stl, T: Instance, TXP: TransferParams<'stl>, RXP: TransferParams<'stl>> {
+pub struct Transfer<'stl, T: Instance, TXP: transfer::Params<'stl>, RXP: transfer::Params<'stl>> {
     peri: Peri<'stl, T>,
-    tx: ChannelTransfer<'stl, TXP>,
+    tx: dma::Transfer<'stl, TXP>,
     tx_res: Option<Result<(), dma::Error>>,
-    rx: ChannelTransfer<'stl, RXP>,
+    rx: dma::Transfer<'stl, RXP>,
     rx_res: Option<Result<(), dma::Error>>,
 }
 
-impl<'stl, T: Instance, TXP: TransferParams<'stl>, RXP: TransferParams<'stl>>
+impl<'stl, T: Instance, TXP: transfer::Params<'stl>, RXP: transfer::Params<'stl>>
     Transfer<'stl, T, TXP, RXP>
 {
     fn new(
         peri: Peri<'stl, T>,
-        tx: ChannelTransfer<'stl, TXP>,
-        rx: ChannelTransfer<'stl, RXP>,
+        tx: dma::Transfer<'stl, TXP>,
+        rx: dma::Transfer<'stl, RXP>,
     ) -> Self {
         Self {
             peri,
@@ -480,7 +480,7 @@ impl<'stl, T: Instance, TXP: TransferParams<'stl>, RXP: TransferParams<'stl>>
     }
 }
 
-impl<'stl, T: Instance, TXP: TransferParams<'stl>, RXP: TransferParams<'stl>> Drop
+impl<'stl, T: Instance, TXP: transfer::Params<'stl>, RXP: transfer::Params<'stl>> Drop
     for Transfer<'stl, T, TXP, RXP>
 {
     fn drop(&mut self) {
@@ -492,7 +492,8 @@ impl<'stl, T: Instance, TXP: TransferParams<'stl>, RXP: TransferParams<'stl>> Dr
 pub struct RxParam<'stl, W: Word> {
     pub(crate) _read: &'stl mut [W],
 }
-impl<'stl, W: Word> TransferParams<'stl> for RxParam<'stl, W> {}
+impl<W: Word> transfer::SealedParams for RxParam<'_, W> {}
+impl<'stl, W: Word> transfer::Params<'stl> for RxParam<'stl, W> {}
 
 // Only the length: the DMA is using the buffer
 impl<W: Word> core::fmt::Debug for RxParam<'_, W> {
@@ -512,7 +513,8 @@ impl<W: Word> defmt::Format for RxParam<'_, W> {
 pub struct TxParam<'stl, W: Word> {
     pub(crate) _write: &'stl [W],
 }
-impl<'stl, W: Word> TransferParams<'stl> for TxParam<'stl, W> {}
+impl<W: Word> transfer::SealedParams for TxParam<'_, W> {}
+impl<'stl, W: Word> transfer::Params<'stl> for TxParam<'stl, W> {}
 
 // Only the length: the DMA is using the buffer
 impl<W: Word> core::fmt::Debug for TxParam<'_, W> {

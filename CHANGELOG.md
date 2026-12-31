@@ -45,6 +45,11 @@
   time driver. The first errors were "mismatched types" and "the name `TICK_HZ` is defined multiple times" before.
 * **Breaking**: the features `efm32pg1b100f128im32` and `efm32pg1b200f128im32` are gone, since the datasheet has no such
   parts. `efm32pg1b100f128gm32` and `efm32pg1b200f128gm32` select the same code.
+* **Breaking**: the types of `dma::list` and `dma::transfer` no longer repeat the name of their module. `list::DescList`
+  is now `list::List`, and `list::ListDescriptor` is `list::Item`. `transfer::ChannelTransfer` is `transfer::Transfer`,
+  also as `dma::Transfer`, `transfer::TransferParams` is `transfer::Params`, and `transfer::MemoryTransferParams` is
+  `transfer::MemoryParams`. Only the HAL can implement `transfer::Params` now. `transfer::ChannelTransferResult` is gone,
+  which nothing returned.
 * **Breaking**, with an Embassy time driver: the `Cmu` builder no longer changes the clock of the timer of the time driver.
   With another oscillator, the time passed about 33 times slower or faster afterwards. `Cmu::with_lfa_clk` is now missing
   with the `efemb-timdrv-letim0-*` features, and `Cmu::with_lfe_clk` with the `efemb-timdrv-rtcc-*` ones, and

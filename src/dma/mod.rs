@@ -1,10 +1,10 @@
 //! Linked Direct Memory Access
 //!
-//! # ChannelTransfer
+//! # Transfer
 //!
 //! Memory-to-memory transfer
 //!
-//! If a `ChannelTransfer` is dropped while the DMA channel is still active, the transfer
+//! If a `Transfer` is dropped while the DMA channel is still active, the transfer
 //! is automatically aborted and the channel is stopped.
 //!
 //! # Priorities
@@ -22,6 +22,7 @@ mod irq;
 pub use irq::InterruptHandler;
 pub mod list;
 pub mod transfer;
+pub use transfer::Transfer;
 
 #[cfg(feature = "_efemb")]
 pub mod efemb;
@@ -30,7 +31,7 @@ use crate::{
     cmu::PeripheralClock,
     dma::{
         descriptor::{Addr, Descriptor, TransferDescriptor, UnitSize},
-        transfer::{ChannelTransfer, MemoryTransferParams, TransferParams},
+        transfer::{MemoryParams, Params},
     },
     emu::HfUser,
     interrupt::{self, typelevel::Interrupt as _},
@@ -390,7 +391,7 @@ impl Channel<'_> {
     /// # Safety
     ///
     /// The user must ensure that the given [`TransferDescriptor`] and the linked descriptor list it may point to is not
-    /// unsafe. The [`crate::dma::list`] module offers a descriptor list builder [`crate::dma::list::DescList`] which
+    /// unsafe. The [`crate::dma::list`] module offers a descriptor list builder [`crate::dma::list::List`] which
     /// helps with safety but it can't guarantee that the linked descriptors point to valid memory, or that the
     /// underlying list storage has appropriate lifetime relative to the DMA transfer lifetime.
     pub unsafe fn raw_transfer(&mut self, desc: &TransferDescriptor, with_sw_trigger: bool) {
@@ -404,12 +405,12 @@ impl Channel<'_> {
     }
 
     /// Method used by DMA-compatible peripherals to do transfers.
-    pub(crate) fn peripheral_transfer<'tl, P: TransferParams<'tl>>(
+    pub(crate) fn peripheral_transfer<'tl, P: Params<'tl>>(
         &'tl mut self,
         desc: &TransferDescriptor,
         with_sw_trigger: bool,
         params: P,
-    ) -> Result<ChannelTransfer<'tl, P>, Error> {
+    ) -> Result<Transfer<'tl, P>, Error> {
         // cancel any on-going transfers
         self.cancel();
 
@@ -418,18 +419,18 @@ impl Channel<'_> {
 
         unsafe { self.start(desc, with_sw_trigger) };
 
-        Ok(ChannelTransfer::new(self.reborrow(), params))
+        Ok(Transfer::new(self.reborrow(), params))
     }
 
     /// Method used by DMA-compatible peripherals to do zero-sized transfers.
     ///
     /// Compared to the `peripheral_transfer` method, this does not actually start the DMA transfer, and therefore the
     /// corresponding DMA irq will not fire. Instead it just sets the Ok transfer result of the channel, so
-    /// that the transfer will resolve successfuly on the first poll with [`ChannelTransfer::try_resolve()`]
-    pub(crate) fn dummy_peripheral_transfer<'tl, P: TransferParams<'tl>>(
+    /// that the transfer will resolve successfuly on the first poll with [`Transfer::try_resolve()`]
+    pub(crate) fn dummy_peripheral_transfer<'tl, P: Params<'tl>>(
         &'tl mut self,
         params: P,
-    ) -> Result<ChannelTransfer<'tl, P>, Error> {
+    ) -> Result<Transfer<'tl, P>, Error> {
         // cancel any on-going transfers
         self.cancel();
 
@@ -438,7 +439,7 @@ impl Channel<'_> {
             irq::irq_ch_set(cs, self.id, Some(Ok(())));
         });
 
-        Ok(ChannelTransfer::new(self.reborrow(), params))
+        Ok(Transfer::new(self.reborrow(), params))
     }
 
     /// Start a memory-to-memory DMA transfer.
@@ -449,14 +450,14 @@ impl Channel<'_> {
     /// between two of them, and a channel with a higher number only when the whole transfer is over, see the
     /// [module documentation](self#priorities).
     ///
-    /// The returned [`ChannelTransfer`] token takes a mutable reference to the channel,
+    /// The returned [`Transfer`] token takes a mutable reference to the channel,
     /// preventing its use while the transfer is ongoing.
     ///
-    /// If the `ChannelTransfer` is dropped while the DMA channel is still active, then the transfer is canceled leaving
+    /// If the `Transfer` is dropped while the DMA channel is still active, then the transfer is canceled leaving
     /// the contents of `dst` in an undefined state (it may contain parts of the linked descriptor list).
     ///
     /// Only drop the transfer _after_ resolving it.
-    /// See [`ChannelTransfer::try_resolve()`](`transfer::ChannelTransfer::try_resolve`).
+    /// See [`Transfer::try_resolve()`].
     ///
     /// # Errors
     ///
@@ -494,7 +495,7 @@ impl Channel<'_> {
         &'tl mut self,
         src: &'tl [W],
         dst: &'tl mut [W],
-    ) -> Result<ChannelTransfer<'tl, MemoryTransferParams<'tl, W>>, Error> {
+    ) -> Result<Transfer<'tl, MemoryParams<'tl, W>>, Error> {
         self.cancel();
 
         match Self::m2m_descriptors(src, dst)? {
@@ -509,10 +510,7 @@ impl Channel<'_> {
             None => critical_section::with(|cs| irq::irq_ch_set(cs, self.id(), Some(Ok(())))),
         }
 
-        Ok(ChannelTransfer::new(
-            self.reborrow(),
-            MemoryTransferParams { src, dst },
-        ))
+        Ok(Transfer::new(self.reborrow(), MemoryParams { src, dst }))
     }
 
     /// Build the descriptors of a memory-to-memory transfer.

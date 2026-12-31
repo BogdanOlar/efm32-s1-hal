@@ -57,7 +57,7 @@ mod tests {
         dma::{
             self,
             descriptor::{Addr, BlockSize, Descriptor, TransferDescriptor, UnitSize},
-            list::{DescList, FinMode},
+            list::{FinMode, List},
             Channel, Dma,
         },
         i2c::Error,
@@ -573,7 +573,7 @@ mod tests {
             let byte = last.wrapping_sub(first) / (LENGTH as u32 + 1);
 
             let parts = ((BYTES * byte).div_ceil(part_cycles) as usize).clamp(1, PARTS);
-            let mut linked = DescList::new(&mut list[..parts - 1]);
+            let mut linked = List::new(&mut list[..parts - 1]);
             for _ in 1..parts {
                 unwrap!(linked.push_transfer_linked(part));
             }

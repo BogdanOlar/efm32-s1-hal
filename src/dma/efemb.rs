@@ -5,7 +5,7 @@ use crate::dma::{
     CHANNEL_COUNT, Channel, Error, Word,
     descriptor::TransferDescriptor,
     irq,
-    transfer::{ChannelTransfer, MemoryTransferParams, TransferParams},
+    transfer::{MemoryParams, Params, Transfer},
 };
 use embassy_sync::waitqueue::AtomicWaker;
 
@@ -43,7 +43,7 @@ impl Channel<'_> {
 
         match Self::m2m_descriptors(src, dst)? {
             Some(first_descriptor) => {
-                self.transfer_async(&first_descriptor, true, MemoryTransferParams { src, dst })
+                self.transfer_async(&first_descriptor, true, MemoryParams { src, dst })
                     .await
             }
             // 0 sized transfer: nothing to do
@@ -68,7 +68,7 @@ impl Channel<'_> {
     /// Perform an async DMA transfer with the given Descriptor.
     ///
     /// If `with_sw_trigger` is set then the DMA transfer will immediatelly be software-triggered.
-    pub(crate) async fn transfer_async<'tl, P: TransferParams<'tl>>(
+    pub(crate) async fn transfer_async<'tl, P: Params<'tl>>(
         &'tl mut self,
         desc: &TransferDescriptor,
         with_sw_trigger: bool,
@@ -81,28 +81,28 @@ impl Channel<'_> {
 
         unsafe { self.start(desc, with_sw_trigger) };
 
-        TransferFuture::new(ChannelTransfer::new(self.reborrow(), params)).await
+        TransferFuture::new(Transfer::new(self.reborrow(), params)).await
     }
 }
 
-impl<'tl, P: TransferParams<'tl>> ChannelTransfer<'tl, P> {
-    /// Wake a task when the transfer is done. To be called before [`ChannelTransfer::try_resolve`], by each poll of the task.
+impl<'tl, P: Params<'tl>> Transfer<'tl, P> {
+    /// Wake a task when the transfer is done. To be called before [`Transfer::try_resolve`], by each poll of the task.
     pub(crate) fn register_waker(&self, waker: &core::task::Waker) {
         self.ch.register_waker(waker);
     }
 }
 
-struct TransferFuture<'tl, P: TransferParams<'tl>> {
-    ch_transfer: ChannelTransfer<'tl, P>,
+struct TransferFuture<'tl, P: Params<'tl>> {
+    ch_transfer: Transfer<'tl, P>,
 }
 
-impl<'tl, P: TransferParams<'tl>> TransferFuture<'tl, P> {
-    fn new(ch_transfer: ChannelTransfer<'tl, P>) -> Self {
+impl<'tl, P: Params<'tl>> TransferFuture<'tl, P> {
+    fn new(ch_transfer: Transfer<'tl, P>) -> Self {
         Self { ch_transfer }
     }
 }
 
-impl<'tl, P: TransferParams<'tl>> core::future::Future for TransferFuture<'tl, P> {
+impl<'tl, P: Params<'tl>> core::future::Future for TransferFuture<'tl, P> {
     type Output = Result<(), Error>;
 
     fn poll(

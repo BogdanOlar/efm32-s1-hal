@@ -15,7 +15,7 @@ mod tests {
         dma::{
             self,
             descriptor::Descriptor,
-            transfer::{ChannelTransfer, MemoryTransferParams, TransferParams},
+            transfer::{self, MemoryParams},
             ChReqSel, Dma, Word,
         },
         pac::LDMA,
@@ -77,7 +77,7 @@ mod tests {
     }
 
     fn wait<'t>(
-        mut transfer: ChannelTransfer<'t, impl TransferParams<'t>>,
+        mut transfer: dma::Transfer<'t, impl transfer::Params<'t>>,
     ) -> Result<(), dma::Error> {
         loop {
             if let Some(result) = transfer.try_resolve() {
@@ -268,7 +268,7 @@ mod tests {
     #[test]
     #[timeout(5)]
     fn two_errors(mut dma: Dma<'static>) {
-        type Transfer<'t> = ChannelTransfer<'t, MemoryTransferParams<'t, u8>>;
+        type Transfer<'t> = dma::Transfer<'t, MemoryParams<'t, u8>>;
 
         fn check(transfers: &mut [Transfer<'_>; 3], case: (bool, bool)) {
             // They are all over

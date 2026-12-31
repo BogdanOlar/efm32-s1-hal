@@ -28,11 +28,7 @@ mod tests {
     use defmt::{assert, assert_eq, info, unwrap, warn, Format};
     use efm32_s1_hal::{
         cmu::{Clocks, Cmu},
-        dma::{
-            self,
-            transfer::{ChannelTransfer, MemoryTransferParams},
-            Channel, Dma,
-        },
+        dma::{self, transfer::MemoryParams, Channel, Dma},
         gpio::{exti, Output},
         i2c::{Config, Error, Speed},
         peripherals,
@@ -196,7 +192,7 @@ mod tests {
     }
 
     /// Wait for the end of a copy, which can come after the one of the read
-    fn finish<'t>(copying: Option<ChannelTransfer<'t, MemoryTransferParams<'t, u8>>>) {
+    fn finish<'t>(copying: Option<dma::Transfer<'t, MemoryParams<'t, u8>>>) {
         if let Some(mut copying) = copying {
             let result = loop {
                 if let Some(result) = copying.try_resolve() {

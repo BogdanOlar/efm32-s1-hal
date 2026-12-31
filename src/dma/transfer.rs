@@ -9,14 +9,14 @@ use crate::dma::{Channel, ChannelId, Error, Word, irq};
 /// [`core::mem::forget`] unless the buffers are `'static`: the DMA would go on using them.
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct ChannelTransfer<'tl, P: TransferParams<'tl>> {
+pub struct Transfer<'tl, P: Params<'tl>> {
     /// DMA channel
     pub(crate) ch: Channel<'tl>,
     /// DMA Channel transfer parameters.
     _params: P,
 }
 
-impl<'tl, P: TransferParams<'tl>> ChannelTransfer<'tl, P> {
+impl<'tl, P: Params<'tl>> Transfer<'tl, P> {
     pub(crate) fn new(ch: Channel<'tl>, _params: P) -> Self {
         Self { ch, _params }
     }
@@ -54,10 +54,14 @@ impl<'tl, P: TransferParams<'tl>> ChannelTransfer<'tl, P> {
     }
 }
 
-/// Marker trait for the parameters of a DMA transfer
-pub trait TransferParams<'tl>: Unpin {}
+/// What a [`Transfer`] holds until it ends, such as its buffers. Only the HAL implements it
+#[allow(private_bounds)]
+pub trait Params<'tl>: SealedParams + Unpin {}
 
-impl<'tl, P: TransferParams<'tl>> Drop for ChannelTransfer<'tl, P> {
+/// Keeps other crates from implementing [`Params`]
+pub(crate) trait SealedParams {}
+
+impl<'tl, P: Params<'tl>> Drop for Transfer<'tl, P> {
     fn drop(&mut self) {
         self.cancel();
     }
@@ -66,21 +70,19 @@ impl<'tl, P: TransferParams<'tl>> Drop for ChannelTransfer<'tl, P> {
 /// Parameters used to create a DMA Transfer (both sync and async)
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct MemoryTransferParams<'a, W: Word> {
+pub struct MemoryParams<'a, W: Word> {
     /// Source buffer
     pub src: &'a [W],
     /// Destination buffer
     pub dst: &'a mut [W],
 }
 
-impl<'a, W: Word> TransferParams<'a> for MemoryTransferParams<'a, W> {}
+impl<W: Word> SealedParams for MemoryParams<'_, W> {}
+impl<'a, W: Word> Params<'a> for MemoryParams<'a, W> {}
 
 /// DMA channel transfer with no transfer params
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct NoParams {}
-impl<'tl> TransferParams<'tl> for NoParams {}
-
-/// Result type of a DMA transfer (both sync and async)
-pub type ChannelTransferResult<'a, W> =
-    Result<(MemoryTransferParams<'a, W>, usize), MemoryTransferParams<'a, W>>;
+impl SealedParams for NoParams {}
+impl<'tl> Params<'tl> for NoParams {}

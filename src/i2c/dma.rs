@@ -5,7 +5,7 @@ use crate::{
     dma::{
         self, Channel,
         descriptor::{Addr, AddrInc, Descriptor, TransferDescriptor, UnitSize},
-        list::{DescList, FinMode},
+        list::{FinMode, List},
     },
     pac::i2c::I2c as Regs,
 };
@@ -183,7 +183,7 @@ impl Bulk for Channels<'_> {
 
         let mut ctrl = regs.ctrl().read();
         ctrl.set_autoack(false);
-        let mut list = DescList::new(self.descriptors);
+        let mut list = List::new(self.descriptors);
         let last = dma::descriptor::ImmediateDescriptor::new(ctrl.0, regs.ctrl().as_ptr().addr());
         if list.push_immediate(last).is_err() {
             return 0;
