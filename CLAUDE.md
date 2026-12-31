@@ -560,7 +560,9 @@ Actions page of the repository, with the tag.
   `src/spi.rs` run on every SPI driver.
 - The device for the I2C chip tests is a program, `testsuite/src/i2c.rs`, on the same pins as the driver. It logs everything
   on the bus, and can also misbehave. It only keeps up at 100 kHz: the higher speeds need the sensor of a board. The profiler is
-  too slow for it, so with `profile` it only tests the blocking driver.
+  too slow for it, so with `profile` it only tests the blocking driver. At that speed it leaves the test a tenth of the CPU
+  during a transfer: a test which has to do something at a chosen moment of one divides the peripheral clock first, as the
+  ones in `tests/i2c_dma.rs` do.
 - Keep large buffers out of the futures of async tests, which would overflow the RAM.
 - A bug fix comes with a test which fails without it.
 - Each test runs after a reset, and gets the peripherals from the `#[init]` function.

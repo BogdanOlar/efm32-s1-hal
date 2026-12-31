@@ -56,7 +56,8 @@ mod tests {
         cmu::{Clocks, Cmu, HfPerClockPrescaler},
         dma::{
             self,
-            descriptor::{Addr, BlockSize, TransferDescriptor, UnitSize},
+            descriptor::{Addr, BlockSize, Descriptor, TransferDescriptor, UnitSize},
+            list::{DescList, FinMode},
             Channel, Dma,
         },
         i2c::Error,
@@ -87,11 +88,17 @@ mod tests {
     /// Wrong transfers of each kind which are logged
     const EXAMPLES: u32 = 4;
 
+    /// Divider of the peripheral clock for the tests which hold a DMA channel back when it has a few bytes left. With the
+    /// fastest clock at which the device keeps up, the device leaves the test a tenth of the CPU: the test first got to
+    /// look at the channel after 40 % of a transfer, at most two bytes before it had to act, and for a read none. With
+    /// this divider it's before the second byte of the DMA, and then more than 1000 times in a transfer (measured on both
+    /// kits, at 19 MHz and with their crystals).
+    const SLOW: u16 = 4;
+
     /// Bytes for the transfers in the memory, at an address which is a multiple of 4
     const MEMORY: usize = 16_384;
     #[repr(align(4))]
     struct Aligned([u8; MEMORY]);
-    static SOURCE: Aligned = Aligned([0x5A; MEMORY]);
 
     struct State {
         p: Peripherals,
@@ -115,6 +122,14 @@ mod tests {
             // SAFETY: `Cmu` isn't used again
             p: unsafe { Peripherals::steal() },
         }
+    }
+
+    /// Divide the core clock by this for the peripherals from now on, about which the driver doesn't know: the bus gets so
+    /// much slower than it thinks
+    fn divide_peripheral_clock(divider: u16) {
+        let prescaler = unwrap!(HfPerClockPrescaler::try_from_divider(divider).ok());
+        // SAFETY: nothing else changes the clocks, and the driver has its timing already
+        Cmu::new(unsafe { peripherals::Cmu::steal() }).with_hf_per_clk(prescaler);
     }
 
     #[derive(Clone, Copy, PartialEq, Eq, Format)]
@@ -358,9 +373,12 @@ mod tests {
         const STEP: usize = 8;
 
         let mut bench = bench(p, &clocks, pins);
+        divide_peripheral_clock(SLOW);
         let mut all_wrong = 0;
+        // With at most two bytes left, the DMA writes its last one while the I2C still holds the bus: the empty TX buffer
+        // takes them at once
         for (kind, fault, left) in [
-            (Kind::Write, Fault::None, 3),
+            (Kind::Write, Fault::None, 2),
             (Kind::Write, Fault::NoAcknowledge(LENGTH), 1),
             (Kind::WriteRead, Fault::NoAcknowledge(LENGTH), 2),
         ] {
@@ -398,6 +416,7 @@ mod tests {
         const LATE_US: u32 = 2_000;
 
         let mut bench = bench(p, &clocks, pins);
+        divide_peripheral_clock(SLOW);
         let cycles = clocks.hf_core_clk() / 1_000_000 * LATE_US;
         // The polls of `dma_wakes` in `i2c.rs`, and two more
         for (kind, left, limit) in [(Kind::Write, 3, 6), (Kind::Read, 3, 8)] {
@@ -421,8 +440,11 @@ mod tests {
     #[test]
     #[timeout(60)]
     fn while_the_dma_copies(State { p, clocks, pins }: State) {
-        /// Bytes which the DMA copies, one by one, since their number is odd
-        const COPIED: usize = MEMORY - 1;
+        /// Bytes which each descriptor of the copy moves, one by one, and the most descriptors
+        const PART: usize = Descriptor::MAX_TRANSFER_UNITS;
+        const PARTS: usize = 40;
+        /// The copy lasts as long as so many bytes on the bus
+        const BYTES: u32 = 6;
         /// Starts of the copy for each byte on the bus, and rounds, which start it a little later each time
         const STARTS: u32 = 8;
         const ROUNDS: u32 = 3;
@@ -434,11 +456,36 @@ mod tests {
             memory,
             ..
         } = bench(p, &clocks, pins);
-        // The bus at a quarter of its speed: the device needs more time for each edge while the DMA copies, and the copy
-        // has to last for a few bytes. The driver doesn't know about this change.
-        let slow = unwrap!(HfPerClockPrescaler::try_from_divider(4).ok());
-        // SAFETY: the clocks don't change any more after this
-        Cmu::new(unsafe { peripherals::Cmu::steal() }).with_hf_per_clk(slow);
+        // The bus at an eighth of its speed, about which the driver doesn't know: the low period of SCL then takes 40 us.
+        // The device has to hold SCL within it, for which it needs up to 21 us while the DMA copies, since that leaves the
+        // CPU little of the bus, and 9 us otherwise (measured on both kits at 19 MHz, where it takes the longest).
+        divide_peripheral_clock(8);
+
+        // The copy moves the same bytes again and again, with the settings of `Channel::memory_transfer`. That one would
+        // need more memory than a small chip has to last this long.
+        let (from, to) = memory.split_at_mut(PART);
+        for (index, byte) in from.iter_mut().enumerate() {
+            *byte = i2c::pattern(index);
+        }
+        let part = TransferDescriptor::new(
+            Addr::Absolute(from.as_ptr().addr()),
+            Addr::Absolute(to.as_mut_ptr().addr()),
+            unwrap!(PART.try_into()),
+            UnitSize::Byte,
+        )
+        .with_struct_req(true)
+        .with_req_mode_all(true)
+        .with_block_size(BlockSize::Unit32);
+        let mut list = [Descriptor::default(); PARTS - 1];
+        // How long one descriptor takes
+        let before = DWT::cycle_count();
+        // SAFETY: the memory is static, and the transfer is cancelled before the next one
+        unsafe { copy.raw_transfer(&part, true) };
+        while !copy.done() {}
+        let part_cycles = DWT::cycle_count().wrapping_sub(before);
+        copy.cancel();
+        assert!(to[..PART] == *from);
+        to[..PART].fill(0);
 
         let mut all_wrong = 0;
         for (kind, fault) in [
@@ -456,29 +503,29 @@ mod tests {
             // The address comes first
             let byte = last.wrapping_sub(first) / (LENGTH as u32 + 1);
 
+            let parts = ((BYTES * byte).div_ceil(part_cycles) as usize).clamp(1, PARTS);
+            let mut linked = DescList::new(&mut list[..parts - 1]);
+            for _ in 1..parts {
+                unwrap!(linked.push_transfer_linked(part));
+            }
+            let whole = linked.into_transfer_descriptor(part, FinMode::None);
+
             let (mut count, mut wrong, mut collisions) = (0, 0, 0);
             for step in 0..(LENGTH as u32 + 2) * STARTS * ROUNDS {
                 let delay = step * byte / (STARTS * ROUNDS);
-                let (mut channel, mut to) = (Some(&mut copy), Some(&mut memory[..COPIED]));
-                let (mut start, mut copying) = (None, None);
+                let (mut start, mut copying) = (None, false);
                 let first = transfer(&mut i2c, &slave, kind, fault, || {
                     let now = DWT::cycle_count();
-                    if now.wrapping_sub(*start.get_or_insert(now)) >= delay {
-                        if let (Some(channel), Some(to)) = (channel.take(), to.take()) {
-                            let from = &SOURCE.0[..COPIED];
-                            copying = Some(unwrap!(channel.memory_transfer(from, to)));
-                        }
+                    if !copying && now.wrapping_sub(*start.get_or_insert(now)) >= delay {
+                        // SAFETY: the memory is static, the descriptors are used for nothing else meanwhile, and the
+                        // transfer is cancelled before the next one
+                        unsafe { copy.raw_transfer(&whole, true) };
+                        copying = true;
                     }
                 });
                 // The transfer can be over before the copy
-                if let Some(mut copying) = copying {
-                    let result = loop {
-                        if let Some(result) = copying.try_resolve() {
-                            break result;
-                        }
-                    };
-                    assert_eq!(result, Ok(()));
-                }
+                while copying && !copy.done() {}
+                copy.cancel();
                 let seen = [first, short_write(&mut i2c, &slave)];
                 count += 1;
 
@@ -497,11 +544,17 @@ mod tests {
             }
             info!(
                 "{}, {}, with a copy of {} bytes: {} of {} transfers were wrong, and {} reads failed. A byte takes {} cycles",
-                kind, fault, COPIED, wrong, count, collisions, byte
+                kind,
+                fault,
+                parts * PART,
+                wrong,
+                count,
+                collisions,
+                byte
             );
             all_wrong += wrong;
         }
-        assert!(memory[..COPIED] == SOURCE.0[..COPIED]);
+        assert!(to[..PART] == *from);
         assert_eq!(all_wrong, 0);
     }
 }
