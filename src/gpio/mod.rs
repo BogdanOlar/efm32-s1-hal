@@ -44,6 +44,8 @@
 //! let led0 = Output::new(p.PF4, Level::Low, Drive::Primary); // strong
 //! let led1 = Output::new(p.PF5, Level::Low, Drive::Alternate); // weak
 //! ```
+//!
+//! The other drivers of the HAL, such as the SPI and the PWM, always use the primary settings for their pins.
 
 #[cfg(feature = "use_debug_pins_as_gpio")]
 pub mod debug;

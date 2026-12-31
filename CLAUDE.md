@@ -349,6 +349,11 @@ have, such as WTIMER, LESENSE, USB, ETH or QSPI. Their singletons exist, but do 
   are missing with the `efemb-timdrv-*` features.
 - With an Embassy feature, the binary needs `embassy-time`'s `defmt-timestamp-uptime-us` feature, or its own
   `defmt::timestamp!`, to get timestamps in the logs.
+- The first revisions of the chips: the HAL has none of the fixes which the vendor's `CHIP_Init` has for them. Revision B of
+  the EFM32PG1B and EFM32JG1B needs a slew rate of 5 or less for its ports (errata GPIO_E201), which `gpio::Gpio` sets, and
+  its crystal may not start when the chip is hot. The first two production revisions of the EFM32PG12B and EFM32JG12B need
+  more current in EM2. Revision A of the EFM32GG11B has other reset values for its crystal, which only matter for one with
+  a very high resistance (errata CMU_E203, CMU_E204).
 
 ## Working on the crate
 
