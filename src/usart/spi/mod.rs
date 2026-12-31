@@ -265,16 +265,15 @@ impl<'d, T: Instance> SpiLowLevel<'d, T> {
 
     /// Set the SPI clock [`Divider`]
     ///
-    /// The driver programs it directly into the `USARTn_CLKDIV.DIV` field (the register value is `N << 5`, since the
-    /// field starts at bit 3).
+    /// The driver programs it directly into the `USARTn_CLKDIV.DIV` field: the value of the field is `N << 5`, and the one
+    /// of the register `N << 8`, since the field starts at bit 3.
     ///
     /// See [Reference Manual - 16.5.6](https://www.silabs.com/documents/public/reference-manuals/EFM32PG1-ReferenceManual.pdf#page=506).
     pub fn set_divider(&mut self, divider: Divider) {
         let usart_p = self.peri.regs();
 
-        // The `div` field starts at bit 3, so the register value is `divider << 5`
-        // (equivalent to `256 * (fHFPERCLK/(2 * fbr) - 1)` per the reference manual, since the
-        // field value is CLKDIV/8 and 256 = 2^8 -> shift by 8 - 3 = 5).
+        // The register value is `256 * (fHFPERCLK/(2 * fbr) - 1)` per the reference manual, which is `divider << 8`. The
+        // `div` field starts at bit 3, so its value is `divider << 5`
         let clk_div = u32::from(divider.get()) << 5;
 
         usart_p.clkdiv().write(|w| w.set_div(clk_div));

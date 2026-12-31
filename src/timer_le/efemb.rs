@@ -241,9 +241,11 @@ pub(crate) mod time_driver {
         /// The `counter` is **not** the `CNT` value from the timer register, since LeTimer counts _down_.
         /// It's `CNT.wrapping_neg()`, i.e. the up-counter `u16::MAX - CNT` offset by `1`.
         ///
-        /// The offset is needed because `UF` is set when `CNT` _reaches_ `0` (RM 19.3.3): it makes the tick count
-        /// wrap `0xFFFF -> 0` exactly when `UF` is set. Without it, `UF` would be set one tick _before_ the wrap,
-        /// and `now()` would jump ahead by almost a full period for that tick.
+        /// The offset makes the tick count wrap `0xFFFF -> 0` when `CNT` shows `0`. The CPU sees `UF` one tick later, and
+        /// `COMP0` and `COMP1` one tick after `CNT` shows their values too (measured on both kits: RM 19.3.3 only says
+        /// that `UF` is set when `CNT` reaches `0`). So no flag comes before its tick count, and one which comes later is
+        /// what the correction below is for. Without the offset, `UF` would come in the same tick as the wrap: if it
+        /// was ever seen first, `now()` would jump ahead by a full period until the tick count follows.
         ///
         /// If the counter is in the "wrong" half for the `period` parity, the corresponding interrupt hasn't been
         /// handled yet, and XOR-ing the top bit compensates for it:
@@ -283,8 +285,8 @@ pub(crate) mod time_driver {
             // Convert a `CNT` register value to the driver's tick count (low 16 bits).
             //
             // LeTimer counts _down_, so ticks are counted from `CNT = 0`: the logical up-counter is `u16::MAX - CNT`,
-            // offset by `1` because the underflow flag is set when `CNT` _reaches_ `0` (RM 19.3.3). This aligns the
-            // underflow interrupt with the tick count wrapping `0xFFFF -> 0`
+            // offset by `1`. The tick count then wraps `0xFFFF -> 0` when `CNT` shows `0`, one tick before the CPU sees
+            // the underflow flag, and never after it, see [`calc_now()`]
             let counter = self.timer().count().wrapping_neg();
 
             Self::calc_now(period, counter)
