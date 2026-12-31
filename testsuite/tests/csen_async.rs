@@ -17,7 +17,8 @@ mod tests {
     use efm32_s1_hal::{
         cmu::{Clocks, Cmu, HfClkLePrescaler, LfBClockSource},
         csen::{
-            Average, Config, Csen, CsenBlocking, Gain, Period, Resolution, Wake, Weight, Window,
+            Average, Config, Csen, CsenBlocking, Error, Gain, Period, Resolution, Wake, Weight,
+            Window,
         },
         emu::{blockers, Blocker},
         pac::{CMU, EMU},
@@ -282,12 +283,12 @@ mod tests {
             }
         }
 
-        // No input reads like too much capacitance
-        assert_eq!(csen.read_bonded(&mut []).await, Ok(u16::MAX));
-        for (wake, is_there) in [(Wake::Above(60_000), true), (Wake::AtMost(60_000), false)] {
+        // No input would read like too much capacitance, which looks like a touch
+        assert_eq!(csen.read_bonded(&mut []).await, Err(Error::NoInput));
+        for wake in [Wake::Above(60_000), Wake::AtMost(60_000)] {
             let wait = csen.wait(&mut [], period, wake);
             let result = with_timeout(Duration::from_millis(100), wait).await;
-            assert_eq!(result.ok(), is_there.then_some(Ok(u16::MAX)), "{}", wake);
+            assert_eq!(result.ok(), Some(Err(Error::NoInput)), "{}", wake);
         }
     }
 

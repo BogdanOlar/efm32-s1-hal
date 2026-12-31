@@ -357,12 +357,15 @@ impl Config {
 pub enum Error {
     /// Another analog peripheral uses a bus of the input (APORT)
     Conflict,
+    /// The list of inputs which are measured together is empty
+    NoInput,
 }
 
 impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Conflict => f.write_str("another peripheral uses the analog bus of the input"),
+            Self::NoInput => f.write_str("no input to measure"),
         }
     }
 }
@@ -414,9 +417,13 @@ impl<'d> CsenBlocking<'d> {
     /// This shows that one of several pads is touched with a single measurement. Their capacitance may need a lower
     /// [`Gain`]: the value can't get higher than 65535.
     ///
-    /// Without any input, the value is the highest one of the [`Resolution`], as with too much capacitance: 65520 with
-    /// 12 bits.
+    /// # Errors
+    ///
+    /// [`Error::NoInput`] if `inputs` is empty: the module would measure the highest value, as with too much capacitance.
     pub fn read_bonded(&mut self, inputs: &mut [Input]) -> Result<u16, Error> {
+        if inputs.is_empty() {
+            return Err(Error::NoInput);
+        }
         self.low_level.start_bonded(inputs);
         self.low_level.wait()
     }

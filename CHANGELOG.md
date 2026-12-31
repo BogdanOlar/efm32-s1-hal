@@ -53,6 +53,8 @@
   dropped one. It's the error of a read with the errata I2C_E207, which can be repeated: `Error::Dma` only means that the
   DMA can't access the bytes. A write also fails with it if a byte found no room in the TX buffer (`TXOF`), which no known
   case causes any more. The driver didn't look at that flag before, and such a write returned `Ok`.
+* CSEN: `read_bonded` and `wait` fail with the new `Error::NoInput` if the list of inputs is empty. They returned the
+  highest value before, which is what a touch looks like.
 * **Breaking**, with an Embassy time driver: the `Cmu` builder no longer changes the clock of the timer of the time driver.
   With another oscillator, the time passed about 33 times slower or faster afterwards. `Cmu::with_lfa_clk` is now missing
   with the `efemb-timdrv-letim0-*` features, and `Cmu::with_lfe_clk` with the `efemb-timdrv-rtcc-*` ones, and

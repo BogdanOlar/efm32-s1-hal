@@ -93,9 +93,13 @@ impl<'d> Csen<'d> {
     /// This shows that one of several pads is touched with a single measurement. Their capacitance may need a lower
     /// [`Gain`](super::Gain): the value can't get higher than 65535.
     ///
-    /// Without any input, the value is the highest one of the [`Resolution`](super::Resolution), as with too much
-    /// capacitance: 65520 with 12 bits.
+    /// # Errors
+    ///
+    /// [`Error::NoInput`] if `inputs` is empty: the module would measure the highest value, as with too much capacitance.
     pub async fn read_bonded(&mut self, inputs: &mut [Input<'_>]) -> Result<u16, Error> {
+        if inputs.is_empty() {
+            return Err(Error::NoInput);
+        }
         self.low_level.start_bonded(inputs);
         self.low_level.wait_async(false).await
     }
@@ -106,11 +110,14 @@ impl<'d> Csen<'d> {
     /// for waiting until any of the pads is touched, with very little current.
     ///
     /// The first measurement comes after one period. Each call starts from scratch, so it returns after the first
-    /// measurement if the value is already there. Without any input, each value is the highest one, as for
-    /// [`Self::read_bonded`].
+    /// measurement if the value is already there.
     ///
     /// The timer needs the low frequency B clock, hence the [`Period`]. If its source isn't the LFXO or the LFRCO, the chip
     /// stays in EM1 meanwhile.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NoInput`] if `inputs` is empty, as for [`Self::read_bonded`].
     ///
     /// ```rust,ignore
     /// let period = Period::new(clocks.lfb_clk()?, Duration::from_millis(100));
@@ -127,6 +134,9 @@ impl<'d> Csen<'d> {
         period: Period,
         wake: Wake,
     ) -> Result<u16, Error> {
+        if inputs.is_empty() {
+            return Err(Error::NoInput);
+        }
         let low_level = &mut self.low_level;
         let regs = low_level.peri.regs();
 
