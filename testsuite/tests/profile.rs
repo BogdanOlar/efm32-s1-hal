@@ -40,6 +40,12 @@ bind_interrupts!(struct Irqs {
     TIMER0 => WorkHandler, timer::InterruptHandler<peripherals::Timer0>;
 });
 
+/// Runs once, so that the profiler knows it
+#[embassy_executor::task(pool_size = 16)]
+async fn idler() {
+    core::future::pending().await
+}
+
 /// Work for some time, in each period
 #[embassy_executor::task(pool_size = 20)]
 async fn worker(period_ms: u64, work_ms: u64) {
@@ -456,6 +462,34 @@ mod tests {
             let stamps = trace::words().filter(|word| word.0 == trace::STAMP).count();
             assert_eq!(stamps, 1);
         }
+    }
+
+    /// Reading the results keeps the interrupts off for no longer than the profiler does anyway: the numbers are
+    /// converted after the critical section
+    #[test]
+    #[timeout(30)]
+    async fn latency(_p: Peripherals) {
+        /// Cycles of the core clock. The profiler itself takes up to 660 of them at once, with a trace
+        const LIMIT: u32 = 500;
+
+        // All the tasks which the profiler can tell apart
+        while let Ok(token) = idler() {
+            spawner().await.spawn(token);
+        }
+        Timer::after_millis(1).await;
+        assert_eq!(profile::tasks().count(), profile::MAX_TASKS);
+
+        let stats = testsuite::race::longest_delay(|| {
+            core::hint::black_box(profile::stats());
+        });
+        let tasks = testsuite::race::longest_delay(|| {
+            core::hint::black_box(profile::tasks().count());
+        });
+        let reset = testsuite::race::longest_delay(profile::reset);
+        info!("stats {}, tasks {}, reset {} cycles", stats, tasks, reset);
+        assert!(stats < LIMIT);
+        assert!(tasks < LIMIT);
+        assert!(reset < LIMIT);
     }
 
     /// The oldest words are overwritten. The rest can be read from the next time on

@@ -88,43 +88,62 @@ pub struct Task {
 
 /// How the CPU spent its time so far
 pub fn stats() -> Stats {
-    with(|profiler| {
+    // Only the numbers are copied with the interrupts off: converting them takes ten times as long
+    let (total, active, deep_sleep, wakeups, deep_sleeps) = with(|profiler| {
         profiler.account();
+        (
+            now().saturating_sub(profiler.start),
+            profiler.active,
+            profiler.deep_sleep,
+            profiler.wakeups,
+            profiler.deep_sleeps,
+        )
+    });
 
-        let total = duration(now().saturating_sub(profiler.start), TICK_HZ);
-        let active = duration(profiler.active, core_clock());
-        let deep_sleep = duration(profiler.deep_sleep, TICK_HZ);
-        Stats {
-            total,
-            active,
-            sleep: total.saturating_sub(active).saturating_sub(deep_sleep),
-            deep_sleep,
-            wakeups: profiler.wakeups,
-            deep_sleeps: profiler.deep_sleeps,
-        }
-    })
+    let total = duration(total, TICK_HZ);
+    let active = duration(active, core_clock());
+    let deep_sleep = duration(deep_sleep, TICK_HZ);
+    Stats {
+        total,
+        active,
+        sleep: total.saturating_sub(active).saturating_sub(deep_sleep),
+        deep_sleep,
+        wakeups,
+        deep_sleeps,
+    }
 }
 
 /// The tasks which ran so far, up to [`MAX_TASKS`]
 pub fn tasks() -> impl Iterator<Item = Task> {
-    (0..MAX_TASKS).filter_map(|n| {
-        with(|profiler| {
+    let core_clock = core_clock();
+    (0..MAX_TASKS).filter_map(move |n| {
+        // As in `stats`
+        let (id, active, longest_poll, polls) = with(|profiler| {
             profiler.account();
 
-            let core_clock = core_clock();
             let task = &profiler.tasks[n];
-            (task.polls > 0).then(|| Task {
-                id: task.id,
-                active: duration(task.active + task.poll as u64, core_clock),
-                longest_poll: duration(task.longest_poll.max(task.poll) as u64, core_clock),
-                polls: task.polls,
-            })
+            let active = task.active + task.poll as u64;
+            (
+                task.id,
+                active,
+                task.longest_poll.max(task.poll),
+                task.polls,
+            )
+        });
+
+        (polls > 0).then(|| Task {
+            id,
+            active: duration(active, core_clock),
+            longest_poll: duration(longest_poll as u64, core_clock),
+            polls,
         })
     })
 }
 
 /// Start again from zero
 pub fn reset() {
+    // Reading the clocks from their registers takes long, so not with the interrupts off
+    let core_clock = core_clock();
     with(|profiler| {
         profiler.account();
 
@@ -139,7 +158,7 @@ pub fn reset() {
                 ..Slot::FREE
             };
         }
-        profiler.update_trace_clock();
+        trace::set_core_clock(core_clock);
         // The polls which aren't done yet start again now
         for task in profiler.executors.iter().take(profiler.running).flatten() {
             profiler.tasks[*task].polls = 1;

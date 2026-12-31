@@ -81,13 +81,14 @@ impl<const N: usize> defmt::Format for TraceBuffer<N> {
 /// long as it reads, and 2 ms more, until the probe is off. It stops waiting when a task is ready.
 /// Without the script, it never waits, except for a few more times after the script was stopped.
 pub fn start_trace<const N: usize>(buffer: &'static TraceBuffer<N>) {
+    let core_clock = super::core_clock();
     super::with(|profiler| {
         let capacity = profiler.restart_trace(&buffer.0);
         HEADER.events.store(buffer.0.as_ptr().cast_mut(), Relaxed);
         HEADER.capacity.store(capacity as u32, Relaxed);
         HEADER.written.store(0, Relaxed);
         HEADER.tick_hz.store(TICK_HZ as u32, Relaxed);
-        HEADER.core_clock.store(super::core_clock() as u32, Relaxed);
+        set_core_clock(core_clock);
         let (counter, direction) = counter();
         HEADER.counter.store(counter, Relaxed);
         HEADER.direction.store(direction, Relaxed);
@@ -202,6 +203,11 @@ fn counter() -> (*mut u32, u32) {
 /// The time driver has a new alarm
 pub(crate) fn set_next_alarm(tick: u64) {
     HEADER.next_alarm.store(tick as u32, Relaxed);
+}
+
+/// The frequency of the core clock, with which the script converts the cycles
+pub(super) fn set_core_clock(frequency: u64) {
+    HEADER.core_clock.store(frequency as u32, Relaxed);
 }
 
 /// A task has the index of its time in the profiler from now on
@@ -466,10 +472,5 @@ impl Profiler {
         self.trace = buffer.get(..length).unwrap_or(&[]);
         self.state = State::NEW;
         length
-    }
-
-    /// After a change of the frequency
-    pub(super) fn update_trace_clock(&self) {
-        HEADER.core_clock.store(super::core_clock() as u32, Relaxed);
     }
 }

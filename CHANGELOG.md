@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+* Profiler: `profile::stats()` and `profile::tasks()` keep the interrupts off for about 120 cycles of the core clock at
+  once, and no longer for 1200 to 2000, which were up to 44 µs at 40 MHz. They converted their numbers in the critical
+  section. `profile::reset()` and `profile::start_trace()` read the clocks before theirs.
 * Live view: no events are lost any more with a program which writes them all the time, such as 3000 per second into a
   `TraceBuffer<1024>`. The script sometimes waited for half a second until its next read, after one which found next to
   nothing new a few milliseconds after the one before.

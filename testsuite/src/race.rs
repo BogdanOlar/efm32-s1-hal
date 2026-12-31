@@ -6,9 +6,12 @@ use core::{
     future::Future,
     marker::PhantomData,
     mem::transmute,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, Ordering},
 };
-use cortex_m::{asm, peripheral::syst::SystClkSource};
+use cortex_m::{
+    asm,
+    peripheral::{syst::SystClkSource, DWT},
+};
 use critical_section::Mutex;
 use defmt::assert_eq;
 use efm32_s1_hal::gpio::Level;
@@ -77,6 +80,60 @@ impl Drop for Interrupting<'_> {
         syst.disable_interrupt();
         critical_section::with(|cs| HANDLER.take(cs));
     }
+}
+
+/// The longest time for which `f` keeps an interrupt from running, in cycles of the core clock
+///
+/// The interrupt comes at every moment of `f`, in steps of a few cycles. No other interrupt handler of the test may take
+/// longer than `f` is allowed to.
+pub fn longest_delay(mut f: impl FnMut()) -> u32 {
+    /// Fewer cycles than the shortest critical section which matters
+    const STEP: usize = 13;
+    /// The interrupt needs a few cycles before the first instruction of `f`, and may come after its last one
+    const MARGIN: u32 = 64;
+
+    crate::enable_cycle_counter();
+    let entered = AtomicU32::new(0);
+    let is_done = AtomicBool::new(false);
+    let mut handler = || {
+        if !is_done.swap(true, Ordering::Relaxed) {
+            entered.store(DWT::cycle_count(), Ordering::Relaxed);
+        }
+        // Only once
+        // SAFETY: nothing else uses this timer
+        unsafe { cortex_m::Peripherals::steal() }
+            .SYST
+            .disable_interrupt();
+    };
+    // How much later than `after` cycles the handler runs
+    let mut delay_at = |after: u32, f: &mut dyn FnMut()| {
+        is_done.store(false, Ordering::Relaxed);
+        let stop = Interrupting::start(after, &mut handler);
+        let start = DWT::cycle_count();
+        f();
+        while !is_done.load(Ordering::Relaxed) {
+            core::hint::spin_loop();
+        }
+        drop(stop);
+        // The first ones come before `f` starts
+        let cycles = entered.load(Ordering::Relaxed).wrapping_sub(start) as i32;
+        (cycles.max(0) as u32).saturating_sub(after)
+    };
+    // The lowest of a few tries: another interrupt handler of the test can run at the same moment
+    let mut lowest_at = |after: u32, f: &mut dyn FnMut()| {
+        let tries = (0..3).map(|_| delay_at(after, f));
+        tries.min().unwrap_or(0)
+    };
+
+    // What an interrupt takes by itself
+    let own = lowest_at(MARGIN, &mut || ());
+
+    let start = DWT::cycle_count();
+    f();
+    let length = DWT::cycle_count().wrapping_sub(start);
+    let moments = (MARGIN / 4..length + MARGIN).step_by(STEP);
+    let longest = moments.map(|after| lowest_at(after, &mut f)).max();
+    longest.unwrap_or(0).saturating_sub(own)
 }
 
 /// Check that the pin is never low while it's an output, no matter how it was used before. `f` creates a driver, and drops it

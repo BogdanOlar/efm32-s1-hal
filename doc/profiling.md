@@ -191,10 +191,13 @@ of these sections, with a running trace:
 | A hook, most of the time                                 | 220–320   | 260–350    |
 | The start of a task, with 16 tasks                       | 375       | 415        |
 | Going idle after a change of what keeps the chip in EM1  | 580       | 660        |
-| `stats()`                                                | 1770      | 1990       |
-| `tasks()`: 16 sections, each of                          | 1170      | 1300       |
+| `reset()`                                                | 330       | 335        |
+| `stats()`                                                | 120       | 125        |
+| `tasks()`: 16 sections, each of                          | 100       | 110        |
 
-For comparison: the time driver with LETIMER0 has sections of up to 630 cycles (measured on 2026-12-28).
+For comparison: the time driver with LETIMER0 has sections of up to 630 cycles (measured on 2026-12-28). Until 2026-12-31,
+`stats()` took 1770 cycles (EFM32PG1B) or 1990 (EFM32GG11B), and each section of `tasks()` 1170 or 1300: they converted
+their numbers in the critical section. The test `latency` in `testsuite/tests/profile.rs` checks the three.
 
 **Reading.** The probe needs about 60 µs for each word, whatever its speed is, and the debug hardware 1 to 3 mA while it's
 powered. On the EFM32PG1B the RAM can't be read in EM2, so the program waits for the script before it sleeps when a read is
@@ -218,9 +221,8 @@ Where the code doesn't follow the principles yet:
 - **Principle 2, cycles.** The cost comes with the hooks, not with what they count: each of them takes 180 to 320 cycles,
   and the operations which it can't do without take 20 to 60. The rest is what the parts share: the state behind a
   `RefCell`, the executors which interrupt each other, checks of indexes, sums of 64 bits.
-- **Principle 2, interrupt latency.** `stats()` keeps the interrupts off for 1770 cycles, which are 44 µs at 40 MHz, and
-  `tasks()` 16 times for 1170: they convert their numbers inside of the critical section. That's almost three times as long
-  as the longest section of the time driver.
+- **Principle 2, interrupt latency.** The hooks keep the interrupts off for up to 580 cycles (660 on the EFM32GG11B), which
+  are 15 µs at 40 MHz. Only the sections of the three functions above have a test.
 - **Principle 3.** Tier 1 only works with a J-Link and the library of its vendor. A board with another probe gets tier 0.
   Tier 0 has no answer for the questions about the interrupts, about a section of the code, and about late tasks.
 - **Principle 4.** The timeline loses events when the computer is slow. A demo program with seven tasks, a display and touch
@@ -246,7 +248,6 @@ None of these is decided. Each has a recommendation, which is only that.
 - The same measurement says that splitting isn't enough: a hook takes several times as long as what it has to do. So the
   hooks get cheaper first, with the same program measuring each step, and the trace gets its own path which needs no counters.
   How far that goes isn't known: the floor of 60 cycles for a round and the basic operations above are all there is.
-- Whatever else is decided: `stats()` and `tasks()` convert outside of the critical section.
 
 **How the cost is reported.**
 
@@ -327,3 +328,5 @@ something to learn from:
 - 2026-12-31: the cost of each part, measured on both kits. The numbers of 2026-12-29 were right (1030 and 1250 cycles for
   a poll, with the 155 of the executor in them), but they hid that a trace which isn't started costs 200 of them, and that
   no part is cheap by itself.
+- 2026-12-31: `stats()`, `tasks()` and `reset()` no longer convert numbers or read the clocks with the interrupts off: 120,
+  100 and 330 cycles instead of 1770, 1170 and 520.
