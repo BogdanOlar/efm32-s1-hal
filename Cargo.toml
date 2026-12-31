@@ -311,15 +311,19 @@ efemb-timdrv-rtcc-hz-1_000 = ["_timdrv-rtcc", "embassy-time-driver/tick-hz-1_000
 
 # What every part needs (private feature, use the ones below this one)
 _profile = ["_efemb", "dep:embassy-executor"]
+# The parts which have to know when the CPU sleeps, and the ones which have to know which task runs (private features)
+_profile-cpu = ["_profile"]
+_profile-executors = ["_profile"]
 ## Measure how long the CPU is active, asleep and in deep sleep: `profile::stats()`
-profile-stats = ["_profile"]
+profile-stats = ["_profile-cpu"]
 ## Measure how long each task runs: `profile::tasks()`
-profile-tasks = ["_profile"]
+profile-tasks = ["_profile-executors"]
 ## Record when the tasks run and when the CPU sleeps, and what keeps the chip in EM1, for `tools/live/live.py`:
 ## `profile::start_trace()`
-profile-trace = ["_profile"]
-## Tell the three parts above when the interrupt handlers of `bind_interrupts!` run: their time is then part of the active
-## time, and they are part of the trace. This delays each of these interrupts by 5 to 10 µs at 40 MHz
+profile-trace = ["_profile-cpu", "_profile-executors"]
+## Tell `profile-stats` and `profile-trace` when the interrupt handlers of `bind_interrupts!` run: their time is then part
+## of the active time, and they are part of the trace. This costs each of these interrupts 3 to 6 µs at 40 MHz. Without
+## these two it does nothing
 profile-interrupts = ["_profile"]
 ## All four of them
 profile = ["profile-stats", "profile-tasks", "profile-trace", "profile-interrupts"]

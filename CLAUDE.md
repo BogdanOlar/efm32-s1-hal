@@ -136,7 +136,7 @@ async fn main(_spawner: embassy_executor::Spawner) {
 | `profile-stats`                                                 | Measures how long the CPU is active, asleep and in deep sleep. Each `profile-*` needs one of the `efemb-timdrv-*` features                             |
 | `profile-tasks`                                                 | Measures how long each Embassy task runs                                                                                                               |
 | `profile-trace`                                                 | Records when the tasks run and the CPU sleeps, and what keeps the chip in EM1, for the live view                                                       |
-| `profile-interrupts`                                            | Tells the three above when the interrupt handlers run, which delays each of them by 5 to 10 µs                                                         |
+| `profile-interrupts`                                            | Tells `profile-stats` and `profile-trace` when the interrupt handlers run, which costs each 3 to 6 µs                                                  |
 | `profile`                                                       | All four of them                                                                                                                                       |
 | `defmt` or `log`                                                | Logging, and `defmt::Format` for the HAL types. Enable at most one                                                                                     |
 | `crc-lib-compat`                                                | Conversions from the algorithms of the `crc` crate                                                                                                     |
@@ -176,7 +176,7 @@ be bound. Features which start with `_` are private.
   to start the program first. It uses the J-Link tools.
 - A program can measure itself: with the feature `profile-stats`, `profile::stats()` returns the time awake, asleep (EM1) and
   in deep sleep (EM2 or EM3), and with `profile-tasks`, `profile::tasks()` the time of each task. Both can be logged with
-  `defmt`. `profile` has all the parts. Each has its price, from 270 to 950 cycles of the core clock whenever the executor
+  `defmt`. `profile` has all the parts. Each has its price, from 280 to 810 cycles of the core clock whenever the CPU
   wakes up for a task, and more with a wait state of the flash: the docs of `profile` have the numbers.
 - `tools/live/live.py` shows the current consumption in the browser, in real time, for any program which runs on a kit. For a
   program with the feature `profile-trace` which calls `profile::start_trace`, it also shows when each task runs, when
@@ -480,7 +480,8 @@ Actions page of the repository, with the tag.
 - `src/serial/`: what the drivers of the USART's UART and of the LEUART have in common: buffer, interrupts, DMA. The registers are
   behind the trait `PortRegisters`
 - `src/profile/`: profiler, with a feature for each part: a `cfg` for it is next to everything which only that part needs.
-  `trace.rs`: the events for `tools/live/live.py`. If their format changes, count up its version in
+  The private features `_profile-cpu` and `_profile-executors` are for what two parts share: when the CPU sleeps, and which
+  task runs. `trace.rs`: the events for `tools/live/live.py`. If their format changes, count up its version in
   the symbol `EFM32_S1_HAL_TRACE_V<n>`, and change the script and `testsuite/tests/profile.rs` too
 - `examples/`: programs for the kits, a separate workspace member. A feature selects the kit
 - `tests/host.rs`: what an application can use of the HAL in its tests on the computer. The other tests for the computer are in
@@ -565,8 +566,11 @@ Actions page of the repository, with the tag.
   change the numbers there and in the test together. It expects the cycles of the EFM32PG1B with its internal oscillator
   (`--features efm32pg1b,..`) to within 7 %. The other chip and the crystals only have a wide range, since the wait states of
   the flash make the same code slower there, by an amount which changes with the build. Without the profiler it checks its
-  own base (`TURN_CYCLES` and the constants next to it in `testsuite/src/chip/`), which the other builds subtract. After a
+  own base (`NAP_CYCLES` and the constants next to it in `testsuite/src/chip/`), which the other builds subtract. After a
   change to the hooks, run it with each of the 15 sets of the four features.
+- A test can't let the CPU sleep at a moment of its choice, nor run the executor of an interrupt in the middle of another
+  one's poll. `testsuite::executor` has the hooks of the executor for that: a test calls them as an executor would, and
+  the profiler takes the rest of the test for what they say (`nested_polls` in `tests/profile.rs`).
 - `efemb` has LETIMER0 at 32768 Hz as the time driver. `td-letim0-1k`, `td-rtcc-32k` and `td-rtcc-1k` select one of the other
   three instead of `efemb`, for the tests of the time drivers only (`--test time_driver`, and `--test board_time_driver` at
   32768 Hz). The other tests don't build with them. After a change to a time driver, run these tests with all four.

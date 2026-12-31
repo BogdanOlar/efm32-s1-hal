@@ -4,9 +4,17 @@
 
 * Profiler: a feature for each of its parts, so that a program only pays for what it uses. `profile-stats` has
   `profile::stats()`, `profile-tasks` has `profile::tasks()`, `profile-trace` has `profile::start_trace()` for the live
-  view, and `profile-interrupts` tells these three when the interrupt handlers run. `profile` still is all of it. Alone,
-  `profile-stats` costs 270 cycles of the core clock and 0.8 KB of flash instead of 770 and 6.1 KB, and no part but
-  `profile-interrupts` delays the interrupt handlers. The documentation of `profile` has the cost of each.
+  view, and `profile-interrupts` tells the first and the third when the interrupt handlers run. `profile` still is all
+  of it. Alone, `profile-stats` costs 290 cycles of the core clock for each wake-up of the CPU and 0.9 KB of flash, and
+  no part but `profile-interrupts` delays the interrupt handlers. The documentation of `profile` has the cost of each.
+* Profiler: its hooks take about half as long. With all the parts, a wake-up of the CPU for one task costs 600 cycles
+  of the core clock instead of 1150, and 810 instead of 1440 while a trace runs (EFM32PG1B at 19 MHz), and the code has
+  4.2 KB instead of 6.1. The time driver is only read for a running trace and around a sleep in EM2 or EM3.
+* Profiler: a poll in which the executor finds no task is no longer active time, nor part of the trace. And a task which
+  another task or an interrupt handler has woken up runs without a sleep before it: the time until then is active, and
+  `Stats::wakeups` only counts how often the CPU woke up for a task. It also counted each turn of the executor before,
+  so it's lower now for a program whose tasks wake up each other. The trace of such a program has a quarter to a third
+  fewer words, in the same format.
 * Profiler: `profile::stats()` and `profile::tasks()` keep the interrupts off for about 120 cycles of the core clock at
   once, and no longer for 1200 to 2000, which were up to 44 µs at 40 MHz. They converted their numbers in the critical
   section. `profile::reset()` and `profile::start_trace()` read the clocks before theirs.

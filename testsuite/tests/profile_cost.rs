@@ -4,6 +4,10 @@
 //! comes on top has to be what the documentation of `efm32_s1_hal::profile` says, for each set of its features: change both
 //! together. All the numbers are logged with `COST` in front, to compare one version of the profiler with another one.
 //!
+//! No test can let the CPU sleep and measure the cycles around that, since the cycle counter stops or goes on with the
+//! sleep mode. So a task of the test lets the executor go idle and come back at once, which is everything of a wake-up
+//! but the sleep. What only an executor does at a moment of its own, the test does itself with the hooks.
+//!
 //! The numbers are the ones of the EFM32PG1B with its internal oscillator, at 19 MHz. They are the same in every build
 //! there, since the flash has no wait state. With one, the same code takes 10 to 40 % more cycles, and some more or less
 //! with where it ends up in the flash: the other chips and clocks only have to be near.
@@ -11,13 +15,20 @@
 #![no_std]
 #![no_main]
 
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use core::{
+    future::Future,
+    pin::Pin,
+    sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
+    task::{Context, Poll},
+};
 use cortex_m::peripheral::{DWT, NVIC};
 use defmt::{assert, error, info, unwrap};
 use efm32_s1_hal::{bind_interrupts, emu::WakeGuard, interrupt, pac};
-use embassy_executor::Spawner;
+use embassy_executor::{raw, Spawner};
 use embassy_futures::yield_now;
 use testsuite::chip;
+#[cfg(feature = "_profile")]
+use testsuite::executor;
 
 static INTERRUPTS: AtomicU32 = AtomicU32::new(0);
 
@@ -66,15 +77,54 @@ fn fewest(mut f: impl FnMut()) -> u32 {
     fewest
 }
 
-/// A turn of the executor, in which it wakes up, polls all the tasks of the test and goes idle
-async fn turn() -> u32 {
+/// Lets the executor go idle while no task is ready, and poll this task again at once. For the profiler, that's the CPU
+/// which falls asleep, and wakes up for a task: all of it except the time asleep, which nothing here could measure
+struct Nap {
+    /// As after EM2 or EM3, and not EM1
+    is_deep: bool,
+    is_done: bool,
+}
+
+impl Nap {
+    fn new(is_deep: bool) -> Self {
+        Self {
+            is_deep,
+            is_done: false,
+        }
+    }
+}
+
+impl Future for Nap {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if self.is_done {
+            return Poll::Ready(());
+        }
+        self.is_done = true;
+        // The executor has the task again, but neither the profiler knows nor the executor's `wfe`, which needs an event
+        // to come back at once
+        raw::wake_task_no_pend(raw::task_from_waker(cx.waker()));
+        cortex_m::asm::sev();
+        // The flag by which the profiler tells a wake-up from EM2 or EM3. Both take the same time
+        match self.is_deep {
+            true => pac::EMU.ifs().write(|w| w.set_em23wakeup(true)),
+            false => pac::EMU.ifc().write(|w| w.set_em23wakeup(true)),
+        }
+        Poll::Pending
+    }
+}
+
+/// A turn of the executor, in which it polls all the tasks of the test and goes idle: the fewest cycles from one `turn`
+/// to the next
+async fn turns<F: Future<Output = ()>>(turn: impl Fn() -> F) -> u32 {
     const TURNS: u32 = 64;
 
     let mut fewest = u32::MAX;
     for _ in 0..8 {
         let start = DWT::cycle_count();
         for _ in 0..TURNS {
-            yield_now().await;
+            turn().await;
         }
         fewest = fewest.min(DWT::cycle_count().wrapping_sub(start) / TURNS);
     }
@@ -93,7 +143,11 @@ fn interrupt() {
 /// What a program does all the time, in cycles
 #[derive(Clone, Copy)]
 struct Cycles {
-    /// A turn of the executor with one task
+    /// A turn of the executor before which the CPU slept in EM1, and after which it sleeps again, with one task
+    nap: u32,
+    /// The same with EM2 or EM3
+    deep_nap: u32,
+    /// A turn of the executor for a task which another task has woken up, so without a sleep
     turn: u32,
     /// Each further task of a turn
     task: u32,
@@ -106,6 +160,8 @@ struct Cycles {
 impl Cycles {
     /// Without the profiler
     const BASE: Self = Self {
+        nap: chip::NAP_CYCLES,
+        deep_nap: chip::DEEP_NAP_CYCLES,
         turn: chip::TURN_CYCLES,
         task: chip::TASK_CYCLES,
         interrupt: chip::INTERRUPT_CYCLES,
@@ -113,14 +169,19 @@ impl Cycles {
     };
 
     async fn measure() -> Self {
-        let one = turn().await;
+        // Nothing else keeps the chip in EM1 in this test
+        let guard = WakeGuard::new();
+        let nap = turns(|| Nap::new(false)).await;
+        drop(guard);
+        let deep_nap = turns(|| Nap::new(true)).await;
+        let one = turns(yield_now).await;
 
         // SAFETY: the test only spawns tasks on the executor which it runs on
         let spawner = unsafe { Spawner::for_current_executor().await };
         IS_YIELDING.store(true, Relaxed);
         spawner.spawn(unwrap!(yielder().ok()));
         yield_now().await;
-        let both = turn().await;
+        let both = turns(yield_now).await;
         // Until the task is over, for the next call
         IS_YIELDING.store(false, Relaxed);
         for _ in 0..2 {
@@ -128,6 +189,8 @@ impl Cycles {
         }
 
         Self {
+            nap,
+            deep_nap,
             turn: one,
             task: both.saturating_sub(one),
             interrupt: fewest(interrupt),
@@ -139,6 +202,8 @@ impl Cycles {
     #[cfg(feature = "_profile")]
     fn more_than(self, base: Self) -> Self {
         Self {
+            nap: self.nap.saturating_sub(base.nap),
+            deep_nap: self.deep_nap.saturating_sub(base.deep_nap),
             turn: self.turn.saturating_sub(base.turn),
             task: self.task.saturating_sub(base.task),
             interrupt: self.interrupt.saturating_sub(base.interrupt),
@@ -217,8 +282,8 @@ mod documented {
 
     /// A row of the table: what the features add
     pub struct Row {
-        /// To a turn of the executor with one task
-        pub turn: [u32; 2],
+        /// To a wake-up from EM1 for one task
+        pub wake_up: [u32; 2],
         /// For each further task of a turn
         pub task: [u32; 2],
         /// To an interrupt whose handler is bound, with `profile-interrupts`
@@ -227,88 +292,75 @@ mod documented {
 
     #[rustfmt::skip]
     pub const ROW: Row = match (STATS, TASKS, TRACE) {
-        // `profile-interrupts` alone
-        (false, false, false) => Row { turn: [130, 130], task: [0, 0], interrupt: [110, 110] },
-        (true, false, false) => Row { turn: [270, 270], task: [10, 10], interrupt: [170, 170] },
-        (false, true, false) => Row { turn: [410, 410], task: [260, 260], interrupt: [170, 170] },
-        (true, true, false) => Row { turn: [550, 550], task: [290, 290], interrupt: [210, 210] },
-        (false, false, true) => Row { turn: [600, 770], task: [220, 280], interrupt: [150, 210] },
-        (true, false, true) => Row { turn: [680, 850], task: [270, 330], interrupt: [190, 250] },
-        (false, true, true) => Row { turn: [700, 870], task: [300, 370], interrupt: [210, 270] },
-        (true, true, true) => Row { turn: [760, 940], task: [340, 400], interrupt: [230, 290] },
+        // `profile-interrupts` alone: the executor calls hooks which do nothing
+        (false, false, false) => Row { wake_up: [30, 30], task: [0, 0], interrupt: [0, 0] },
+        (true, false, false) => Row { wake_up: [290, 290], task: [70, 70], interrupt: [130, 130] },
+        (false, true, false) => Row { wake_up: [280, 280], task: [170, 170], interrupt: [0, 0] },
+        (true, true, false) => Row { wake_up: [430, 430], task: [200, 200], interrupt: [130, 130] },
+        (false, false, true) => Row { wake_up: [470, 670], task: [160, 220], interrupt: [120, 180] },
+        (true, false, true) => Row { wake_up: [500, 710], task: [170, 230], interrupt: [150, 210] },
+        (false, true, true) => Row { wake_up: [520, 730], task: [210, 270], interrupt: [130, 180] },
+        (true, true, true) => Row { wake_up: [550, 770], task: [220, 280], interrupt: [150, 210] },
     };
 
-    /// An interrupt which wakes up the CPU takes up to this much more than one during a task. Only with `profile-stats`
-    /// or `profile-trace`, which have something to do at a wake-up
-    pub const WAKE_UP: Option<[u32; 2]> = if STATS || TRACE {
-        Some([130, 250])
-    } else {
-        None
+    /// Whether the profiler has something to do when the CPU wakes up or falls asleep
+    pub const SLEEPS: bool = STATS || TRACE;
+    /// `profile-interrupts` adds up to this much to a wake-up
+    pub const INTERRUPTS_WAKE_UP: u32 = if INTERRUPTS && SLEEPS { 60 } else { 0 };
+    /// A wake-up from EM2 or EM3 takes up to this much more than one from EM1
+    pub const DEEP: [u32; 2] = if STATS { [135, 105] } else { [10, 10] };
+    /// A turn for a task which another task has woken up takes at least this much less than a wake-up
+    pub const TURN: [u32; 2] = match (STATS, TRACE) {
+        (_, true) => [100, 250],
+        (true, false) => [70, 70],
+        (false, false) => [20, 20],
     };
+    /// An interrupt which wakes up the CPU takes up to this much more than one during a task
+    pub const INTERRUPT_ASLEEP: [u32; 2] = [150, 270];
     /// Something starts or stops to keep the chip in EM1, which only `profile-trace` wants to know: without a trace, and
     /// the range while one runs
-    pub const BLOCKER: Option<(u32, [u32; 2])> = if TRACE { Some((80, [130, 170])) } else { None };
+    pub const BLOCKER: Option<(u32, [u32; 2])> = if TRACE { Some((50, [95, 100])) } else { None };
     /// The range of the longest time with the interrupts off
     pub const INTERRUPTS_OFF: [[u32; 2]; 2] = if TASKS || TRACE {
-        [[230, 270], [400, 440]]
-    } else {
+        [[220, 305], [375, 415]]
+    } else if STATS {
         [[70, 80]; 2]
+    } else {
+        // Nothing but the test itself
+        [[70, 75]; 2]
     };
 }
 
-/// The hooks of the executor, which the profiler implements. The test calls them as an executor does, to be at a known
-/// place of a turn. The profiler then takes the rest of the test for a poll of [`TASK`]
+/// What the hooks take which no turn of the test reaches
 #[cfg(feature = "_profile")]
-mod executor {
-    unsafe extern "Rust" {
-        fn _embassy_trace_poll_start(executor: u32);
-        fn _embassy_trace_executor_idle(executor: u32);
-        fn _embassy_trace_task_exec_begin(executor: u32, task: u32);
-        fn _embassy_trace_task_exec_end(executor: u32, task: u32);
-    }
-
-    /// The profiler doesn't tell the executors apart
-    const EXECUTOR: u32 = 0;
-    /// A task which doesn't exist, as the tasks from this one on
-    pub const TASK: u32 = 0x1000_0000;
-
-    pub fn poll_start() {
-        // SAFETY: the profiler of the HAL defines the hooks, which can be called anywhere
-        unsafe { _embassy_trace_poll_start(EXECUTOR) }
-    }
-
-    pub fn idle() {
-        // SAFETY: as above
-        unsafe { _embassy_trace_executor_idle(EXECUTOR) }
-    }
-
-    pub fn task_start(task: u32) {
-        // SAFETY: as above
-        unsafe { _embassy_trace_task_exec_begin(EXECUTOR, task) }
-    }
-
-    pub fn task_end(task: u32) {
-        // SAFETY: as above
-        unsafe { _embassy_trace_task_exec_end(EXECUTOR, task) }
-    }
+struct Hooks {
+    /// The executor polls without a task, after which the CPU sleeps again
+    empty_poll: u32,
+    /// An interrupt which wakes up the CPU, and no task
+    interrupt_asleep: u32,
 }
 
-/// Each hook of a turn by itself, with an interrupt which wakes up the CPU. Returns the cycles of that one
+/// Each hook of a wake-up by itself, with an interrupt which wakes up the CPU and a poll without a task
 #[cfg(feature = "_profile")]
-fn hooks(checks: &Checks) -> u32 {
-    const NAMES: [&str; 5] = [
+fn hooks(checks: &Checks) -> Hooks {
+    const NAMES: [&str; 6] = [
         "hook_task_end",
         "hook_idle",
+        "empty_poll",
         "interrupt_asleep",
         "hook_poll_start",
         "hook_task_start",
     ];
 
-    let mut fewest = [u32::MAX; 5];
+    let mut fewest = [u32::MAX; 6];
     for _ in 0..64 {
         let turn = [
             cycles(|| executor::task_end(executor::TASK)),
             cycles(executor::idle),
+            cycles(|| {
+                executor::poll_start();
+                executor::idle();
+            }),
             cycles(interrupt),
             cycles(executor::poll_start),
             cycles(|| executor::task_start(executor::TASK)),
@@ -320,25 +372,58 @@ fn hooks(checks: &Checks) -> u32 {
     for (name, cycles) in NAMES.iter().zip(fewest) {
         checks.log(name, cycles);
     }
-    fewest[2]
+    Hooks {
+        empty_poll: fewest[2],
+        interrupt_asleep: fewest[3],
+    }
 }
 
 #[cfg(feature = "_profile")]
-async fn check(phase: &'static str, is_tracing: bool) {
+async fn check(checks: &mut Checks, phase: &'static str, is_tracing: bool) {
     use documented::*;
 
-    let mut checks = Checks::new(phase);
+    checks.phase = phase;
     let cycles = Cycles::measure().await;
     let more = cycles.more_than(Cycles::BASE);
+    let hooks = hooks(checks);
     let state = is_tracing as usize;
 
-    checks.about("turn", more.turn, ROW.turn[state]);
+    // After a wake-up for a task, the executor of the thread mode polls once more without one
+    checks.log("nap", more.nap);
+    let wake_up = more.nap + hooks.empty_poll;
+    let expected = ROW.wake_up[state];
+    checks.between(
+        "wake_up",
+        wake_up,
+        [expected, expected + INTERRUPTS_WAKE_UP],
+    );
     checks.about("task", more.task, ROW.task[state]);
+    let deep = more.deep_nap.saturating_sub(more.nap);
+    let less = wake_up.saturating_sub(more.turn);
+    match SLEEPS {
+        true => {
+            checks.between("deep", deep, [0, DEEP[state]]);
+            checks.between("turn_less", less, [TURN[state], u32::MAX / 200]);
+        }
+        false => {
+            checks.log("deep", deep);
+            checks.log("turn_less", less);
+        }
+    }
+    checks.log("turn", more.turn);
+
     // What the profiler doesn't change is only logged: these numbers differ by a few cycles from the ones of the build
     // without it anyway, since the compiler has other code around them
-    match INTERRUPTS {
-        true => checks.about("interrupt", more.interrupt, ROW.interrupt[state]),
-        false => checks.log("interrupt", more.interrupt),
+    let asleep = hooks.interrupt_asleep.saturating_sub(cycles.interrupt);
+    match INTERRUPTS && (SLEEPS) {
+        true => {
+            checks.about("interrupt", more.interrupt, ROW.interrupt[state]);
+            checks.between("interrupt_asleep", asleep, [0, INTERRUPT_ASLEEP[state]]);
+        }
+        false => {
+            checks.log("interrupt", more.interrupt);
+            checks.log("interrupt_asleep", asleep);
+        }
     }
     // The start and the stop
     let blocker = more.guard / 2;
@@ -347,13 +432,6 @@ async fn check(phase: &'static str, is_tracing: bool) {
         (Some((_, range)), true) => checks.between("blocker", blocker, range),
         (None, _) => checks.log("blocker", blocker),
     }
-
-    let wake_up = hooks(&checks).saturating_sub(cycles.interrupt);
-    match (WAKE_UP, INTERRUPTS) {
-        (Some(most), true) => checks.between("interrupt_wake_up", wake_up, [0, most[state]]),
-        _ => checks.log("interrupt_wake_up", wake_up),
-    }
-    checks.finish();
 }
 
 #[embedded_test::tests]
@@ -377,6 +455,8 @@ mod tests {
     async fn without_profiler(_p: Peripherals) {
         let mut checks = Checks::new("base");
         let (cycles, base) = (Cycles::measure().await, Cycles::BASE);
+        checks.about("nap", cycles.nap, base.nap);
+        checks.about("deep_nap", cycles.deep_nap, base.deep_nap);
         checks.about("turn", cycles.turn, base.turn);
         checks.about("task", cycles.task, base.task);
         checks.about("interrupt", cycles.interrupt, base.interrupt);
@@ -389,7 +469,8 @@ mod tests {
     #[cfg(feature = "_profile")]
     #[timeout(10)]
     async fn cost(_p: Peripherals) {
-        check("off", false).await;
+        let mut checks = Checks::new("off");
+        check(&mut checks, "off", false).await;
 
         #[cfg(feature = "profile-trace")]
         {
@@ -397,7 +478,30 @@ mod tests {
 
             static TRACE: profile::TraceBuffer<256> = profile::TraceBuffer::new();
             profile::start_trace(&TRACE);
-            check("trace", true).await;
+            check(&mut checks, "trace", true).await;
+        }
+        checks.finish();
+    }
+
+    /// The turns of [`Nap`] are what they stand for: the CPU wakes up for a task, from EM1 or from EM2
+    #[test]
+    #[cfg(feature = "profile-stats")]
+    #[timeout(10)]
+    async fn naps(_p: Peripherals) {
+        use efm32_s1_hal::profile;
+
+        for is_deep in [false, true] {
+            let guard = (!is_deep).then(WakeGuard::new);
+            Nap::new(is_deep).await;
+            profile::reset();
+            for _ in 0..10 {
+                Nap::new(is_deep).await;
+            }
+            let stats = profile::stats();
+            drop(guard);
+            info!("{}", stats);
+            defmt::assert!(stats.wakeups == 10);
+            defmt::assert!(stats.deep_sleeps == if is_deep { 10 } else { 0 });
         }
     }
 

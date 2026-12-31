@@ -141,12 +141,14 @@ pub const HFRCO: u32 = 19_000_000;
 pub const HFRCO_WAIT_STATES: Mode = Mode::Ws0;
 
 /// What the tests of `profile_cost` take without the profiler, in cycles of the core clock at [`HFRCO`]: a turn of the
-/// executor with one task, each further task of a turn, an interrupt with an empty handler, and a `WakeGuard` which is
-/// created and dropped
-pub const TURN_CYCLES: u32 = 173;
+/// executor with one task for which the CPU wakes up from EM1 or from EM2, one for a task which another one has woken
+/// up, each further task of a turn, an interrupt with an empty handler, and a `WakeGuard` which is created and dropped
+pub const NAP_CYCLES: u32 = 257;
+pub const DEEP_NAP_CYCLES: u32 = 264;
+pub const TURN_CYCLES: u32 = 177;
 pub const TASK_CYCLES: u32 = 101;
 pub const INTERRUPT_CYCLES: u32 = 50;
-pub const GUARD_CYCLES: u32 = 192;
+pub const GUARD_CYCLES: u32 = 220;
 
 /// An address without memory: an access from the DMA is a bus error
 pub const UNMAPPED: usize = 0x7000_0000;

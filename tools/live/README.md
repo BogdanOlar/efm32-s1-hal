@@ -115,7 +115,7 @@ profile::start_trace(&TRACE);
   The rows under "Keeps it in EM1" show from when to when each of them needs the clocks, also while the CPU is active. So the chip
   sleeps in EM1 wherever one of these rows has a bar, and they also tell how long a transfer takes. A program can ask for the same
   with `emu::blockers()`.
-- **Buffer:** an event takes a word of 4 bytes, and a wake-up in which one task runs takes about 6 words. The length is a power of
+- **Buffer:** an event takes a word of 4 bytes, and a wake-up in which one task runs takes about 4 words, and 2 more for each interrupt. The length is a power of
   two. The script reads the buffer at least twice per second, if the CPU wakes up that often, and more often if it fills up
   faster. If the page says that the buffer is too small, make it larger.
 - **Busy programs:** the debug probe reads about 15 000 words per second. A program which writes more than that for longer loses
@@ -179,9 +179,9 @@ which are open, and to the ones which are opened later.
 - **Programs without deep sleep:** the script reads whenever there are new events, for a busy program half of the time. The chip
   needs about 0.4 mA more meanwhile (EFM32PG1B with a crystal). "Without probe" can't remove that: it only knows the current of a
   sleeping chip.
-- **Profiler:** with the feature `profile`, the measurement itself takes about 950 cycles of the core clock whenever the executor
-  wakes up for a task, and 290 for each interrupt. With only `profile-trace`, it's about 770 and nothing. That's the EFM32PG1B at
-  19 MHz: the kits with their crystals need 25 to 40 % more cycles. The documentation of `profile` has the numbers.
+- **Profiler:** with the feature `profile`, the measurement itself takes about 810 cycles of the core clock whenever the CPU
+  wakes up for a task, and 210 for each interrupt. With only `profile-trace`, it's about 670 and nothing. That's the EFM32PG1B at
+  19 MHz: the kits with their crystals need 25 to 45 % more cycles. The documentation of `profile` has the numbers.
 - **Waiting:** when the script wants to read, the program waits for it before it sleeps: for up to about 50 ms until the script
   comes, then for as long as it reads, and 2 ms more, in which the script turns the probe off. To find the program at the start, the
   script may also halt the CPU once, for about 5 ms.

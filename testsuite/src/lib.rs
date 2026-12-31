@@ -23,6 +23,8 @@ pub mod buf;
 pub mod counter;
 #[cfg(feature = "_csen")]
 pub mod csen;
+#[cfg(feature = "_profile")]
+pub mod executor;
 pub mod i2c;
 pub mod leuart;
 pub mod pin;

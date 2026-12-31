@@ -32,41 +32,46 @@
 //! ## Cost
 //!
 //! In cycles of the core clock which the profiler adds to a program without it, measured on an EFM32PG1B at 19 MHz, the
-//! clock after a reset, where 1000 cycles are 53 µs. A "turn" is one in which the executor wakes up, polls one task and
-//! goes idle. Where there are two numbers, the second one is while a trace runs:
+//! clock after a reset, where 1000 cycles are 53 µs. A "wake-up" is everything around one sleep in EM1: the CPU wakes up,
+//! the executor polls one task, finds no other one, and the CPU sleeps again. Where there are two numbers, the second
+//! one is while a trace runs:
 //!
-//! | Features                                          | A turn   | Each further task | An interrupt | Flash  | RAM       |
-//! |---------------------------------------------------|----------|-------------------|--------------|--------|-----------|
-//! | `profile-stats`                                   | 270      | 10                | 170          | 0.8 KB | 60 bytes  |
-//! | `profile-tasks`                                   | 410      | 260               | 170          | 1.2 KB | 480 bytes |
-//! | `profile-stats`, `profile-tasks`                  | 550      | 290               | 210          | 1.7 KB | 520 bytes |
-//! | `profile-trace`                                   | 600, 770 | 220, 280          | 150, 210     | 3.3 KB | 330 bytes |
-//! | `profile-stats`, `profile-trace`                  | 680, 850 | 270, 330          | 190, 250     | 4.0 KB | 370 bytes |
-//! | `profile-tasks`, `profile-trace`                  | 700, 870 | 300, 370          | 210, 270     | 4.3 KB | 660 bytes |
-//! | `profile-stats`, `profile-tasks`, `profile-trace` | 760, 940 | 340, 400          | 230, 290     | 4.7 KB | 690 bytes |
+//! | Features                                          | A wake-up | Each further task | An interrupt | Flash  | RAM       |
+//! |---------------------------------------------------|-----------|-------------------|--------------|--------|-----------|
+//! | `profile-stats`                                   | 290       | 70                | 130          | 0.9 KB | 70 bytes  |
+//! | `profile-tasks`                                   | 280       | 170               | 0            | 1.0 KB | 420 bytes |
+//! | `profile-stats`, `profile-tasks`                  | 430       | 200               | 130          | 1.9 KB | 460 bytes |
+//! | `profile-trace`                                   | 470, 670  | 160, 220          | 120, 180     | 2.1 KB | 260 bytes |
+//! | `profile-stats`, `profile-trace`                  | 500, 710  | 170, 230          | 150, 210     | 2.8 KB | 310 bytes |
+//! | `profile-tasks`, `profile-trace`                  | 520, 730  | 210, 270          | 130, 180     | 2.9 KB | 590 bytes |
+//! | `profile-stats`, `profile-tasks`, `profile-trace` | 550, 770  | 220, 280          | 150, 210     | 3.2 KB | 640 bytes |
 //!
 //! - The interrupts only cost something with `profile-interrupts`, and only the ones whose handler is bound with
-//!   [`bind_interrupts!`](crate::bind_interrupts). One which wakes up the CPU takes up to 130 cycles more, and up to 250
-//!   more while a trace runs. The feature itself adds up to 20 cycles to a turn, 0.5 to 1.4 KB of flash and 12 bytes of
-//!   RAM: `profile` has 6.1 KB. Without the other parts, it still costs 130 cycles for a turn and 110 for an interrupt.
+//!   [`bind_interrupts!`](crate::bind_interrupts). One which wakes up the CPU takes up to 150 cycles more, and up to 270
+//!   more while a trace runs. The feature itself adds up to 60 cycles to a wake-up, 0.5 to 1.0 KB of flash and 8 bytes of
+//!   RAM: `profile` has 4.2 KB. Without `profile-stats` and `profile-trace` it adds nothing, since only these two want to
+//!   know when a handler runs.
+//! - A wake-up from EM2 or EM3 takes up to 135 cycles more with `profile-stats`, which then reads the time driver.
+//! - A task which another task has woken up, as after `yield_now`, is polled without a sleep before it, which costs less
+//!   than a wake-up: 20 cycles less with `profile-tasks` alone, 70 less with `profile-stats`, and with `profile-trace`
+//!   100 less, or 250 less while a trace runs.
 //! - The flash and the RAM are what a program with seven tasks got larger by, built for size (`opt-level = "s"`, with
-//!   LTO). With `opt-level = 2` it was up to 50 % more flash, and on the EFM32GG11B up to 0.6 KB more for the trace. The
-//!   buffer of the trace comes on top of the RAM, with 4 bytes for each word.
-//! - A task which logs [`stats`] and [`tasks`] every few seconds, and calls [`reset`], adds 1.4 to 2.4 KB of flash, mostly
+//!   LTO). With `opt-level = 2` it was up to 2.5 times as much flash, and on the EFM32GG11B up to 0.9 KB more for the
+//!   trace. The buffer of the trace comes on top of the RAM, with 4 bytes for each word.
+//! - A task which logs [`stats`] and [`tasks`] every few seconds, and calls [`reset`], adds 1.7 to 2.2 KB of flash, mostly
 //!   for the divisions of 64 bits, and its own RAM.
-//! - Whenever something starts or stops to keep the chip in EM1, `profile-trace` takes about 80 cycles, and 130 to 170
+//! - Whenever something starts or stops to keep the chip in EM1, `profile-trace` takes about 50 cycles, and about 100
 //!   while a trace runs.
-//! - All of this runs with the interrupts off: for up to 80 cycles at once with `profile-stats` alone, up to 270 with the
-//!   other parts, and up to 440 while a trace runs. Without `profile-interrupts`, the handlers themselves aren't delayed.
+//! - All of this runs with the interrupts off: for up to 80 cycles at once with `profile-stats` alone, up to 300 with the
+//!   other parts, and up to 410 while a trace runs. Without `profile-interrupts`, the handlers themselves aren't delayed.
 //! - With a wait state of the flash, the same code takes more cycles, and how many more also depends on where it ends up
-//!   in the flash. The EFM32PG1B has one above 25 MHz, and then needs 10 to 25 % more: at 40 MHz, `profile` with a running
-//!   trace adds 1160 cycles to a turn, which are 29 µs. The EFM32GG11B needs up to 10 % more than the table at 19 MHz, and
-//!   20 to 40 % more at 50 MHz.
-//! - A program has more than turns: that one with seven tasks, a display and touch pads wakes up 310 times in a second.
-//!   At 40 MHz, `profile` with a running trace took 1.5 % of the time more than `profile-stats` alone, which are 1900
-//!   cycles for each wake-up: for its interrupts, for what starts and stops to keep the chip in EM1, and for the turns in
-//!   which the executor finds no task. What `profile-stats` takes itself can't be measured that way: 0.2 to 0.5 %, by the
-//!   table.
+//!   in the flash. The EFM32PG1B has one above 25 MHz, and then needs 15 to 25 % more: at 40 MHz, `profile` with a running
+//!   trace adds 1010 cycles to a wake-up, which are 25 µs. The EFM32GG11B needs up to 10 % more than the table at 19 MHz,
+//!   and 35 to 45 % more at 50 MHz.
+//! - A program has more than wake-ups: that one with seven tasks, a display and touch pads wakes up for a task 150 times
+//!   in a second, and has more than twice as many interrupts, and five times as many starts and stops of what keeps the
+//!   chip in EM1. At 40 MHz, `profile` with a running trace took 1.2 % of the time more than `profile-stats` alone, most
+//!   of it for these two. What `profile-stats` takes itself can't be measured that way: 0.1 to 0.2 %, by the table.
 //! - The test `profile_cost` of the testsuite measures the cycles of the table, with each set of the features.
 //!
 //! ## Accuracy
@@ -76,9 +81,15 @@
 //!
 //! - Interrupt handlers count as part of the task which they interrupt, or only as part of [`Stats::active`] if there is none.
 //! - Interrupts are only known with the feature `profile-interrupts`, and if their handlers are bound with
-//!   [`bind_interrupts!`](crate::bind_interrupts). The others count as sleep if they wake up the CPU, until the executor runs.
-//!   Define an interrupt with `#[interrupt]` of [`pac`](crate::pac) instead, or leave the feature out, if it has to react
-//!   faster than the measurement allows, which takes 5 to 10 µs at 40 MHz.
+//!   [`bind_interrupts!`](crate::bind_interrupts). The others count as sleep if they wake up the CPU, until the executor
+//!   polls a task. Define an interrupt with `#[interrupt]` of [`pac`](crate::pac) instead, or leave the feature out, if
+//!   it has to react faster than the measurement allows, which takes 3 to 6 µs at 40 MHz.
+//! - The CPU counts as awake from the first thing which runs after a sleep until nothing runs any more and no task is
+//!   ready. So the time between two tasks, or between an interrupt handler and the task which it has woken up, is active
+//!   time, and no sleep. A task which `embassy_executor::raw::wake_task_no_pend` has woken up is the exception: nothing
+//!   tells the profiler that it's ready.
+//! - A poll in which an executor finds no task isn't counted: its time is part of the sleep around it. The executor of
+//!   the thread mode makes one after most of its wake-ups, and after an interrupt which has woken up no task.
 //! - Code which runs outside of the tasks isn't measured, such as an own `main()` before it starts the executor.
 //! - Call [`reset`] after changing the frequency of the core clock, since all the cycles are converted with the current one.
 //! - A single poll of a task can't be measured if it takes longer than 2³² cycles, which are 107 s at 40 MHz.
@@ -87,11 +98,7 @@
 
 // `profile-interrupts` alone builds, and has nothing to tell anybody
 #![cfg_attr(
-    not(any(
-        feature = "profile-stats",
-        feature = "profile-tasks",
-        feature = "profile-trace"
-    )),
+    not(any(feature = "_profile-cpu", feature = "_profile-executors")),
     allow(dead_code, unused_imports)
 )]
 
@@ -103,14 +110,14 @@ pub(crate) use trace::set_next_alarm;
 #[cfg(feature = "profile-trace")]
 pub use trace::{TraceBuffer, start_trace};
 
-use core::cell::RefCell;
-#[cfg(feature = "profile-stats")]
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use core::cell::UnsafeCell;
+#[cfg(feature = "_profile-cpu")]
+use core::sync::atomic::AtomicBool;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 #[cfg(any(feature = "profile-stats", feature = "profile-tasks"))]
 use core::time::Duration;
 use cortex_m::peripheral::{DCB, DWT};
-use critical_section::Mutex;
-#[cfg(any(feature = "profile-stats", feature = "profile-trace"))]
+#[cfg(feature = "_profile-cpu")]
 use embassy_time_driver::now;
 #[cfg(feature = "profile-trace")]
 use trace::Kind;
@@ -135,7 +142,8 @@ pub struct Stats {
     pub sleep: Duration,
     /// Time in which the CPU was asleep, without the high frequency clocks (EM2 or EM3)
     pub deep_sleep: Duration,
-    /// How often a task ran after a sleep
+    /// How often the CPU woke up for a task. Not counted: the tasks which ran before the CPU slept again, and the
+    /// wake-ups for an interrupt handler which woke up no task
     pub wakeups: u32,
     /// How often the CPU woke up from [`Stats::deep_sleep`]
     pub deep_sleeps: u32,
@@ -162,13 +170,15 @@ pub fn stats() -> Stats {
     use embassy_time_driver::TICK_HZ;
 
     // Only the numbers are copied with the interrupts off: converting them takes ten times as long
-    let (total, active, deep_sleep, deep_sleeps) = with(|profiler| {
-        profiler.account();
+    let (total, active, deep_sleep, deep_sleeps, wakeups) = with(|profiler| {
+        let count = profiler.count();
+        profiler.account(count);
         (
             now().saturating_sub(profiler.start),
             profiler.active,
             profiler.deep_sleep,
             profiler.deep_sleeps,
+            profiler.wakeups,
         )
     });
 
@@ -180,7 +190,7 @@ pub fn stats() -> Stats {
         active,
         sleep: total.saturating_sub(active).saturating_sub(deep_sleep),
         deep_sleep,
-        wakeups: WAKEUPS.load(Relaxed),
+        wakeups,
         deep_sleeps,
     }
 }
@@ -192,14 +202,19 @@ pub fn tasks() -> impl Iterator<Item = Task> {
     (0..MAX_TASKS).filter_map(move |n| {
         // As in `stats`
         let (id, active, longest_poll, polls) = with(|profiler| {
-            profiler.account();
+            let count = profiler.count();
+            let since = profiler.poll_since;
+            let is_running = profiler.current_executor().map(|task| *task as usize) == Some(n);
 
             let task = &profiler.tasks[n];
-            let active = task.active + task.poll as u64;
+            let poll = match is_running {
+                true => task.poll.wrapping_add(count.wrapping_sub(since)),
+                false => task.poll,
+            };
             (
                 task.id,
-                active,
-                task.longest_poll.max(task.poll),
+                task.active.wrapping_add(poll as u64),
+                task.longest_poll.max(poll),
                 task.polls,
             )
         });
@@ -218,16 +233,18 @@ pub fn reset() {
     // Reading the clocks from their registers takes long, so not with the interrupts off
     #[cfg(feature = "profile-trace")]
     let core_clock = core_clock();
+    #[cfg(any(feature = "_profile-cpu", feature = "_profile-executors"))]
     with(|profiler| {
-        profiler.account();
+        let _count = profiler.count();
 
         #[cfg(feature = "profile-stats")]
         {
+            profiler.accounted = _count;
             profiler.start = now();
             profiler.active = 0;
             profiler.deep_sleep = 0;
             profiler.deep_sleeps = 0;
-            WAKEUPS.store(0, Relaxed);
+            profiler.wakeups = 0;
         }
         #[cfg(feature = "profile-tasks")]
         {
@@ -238,8 +255,11 @@ pub fn reset() {
                 };
             }
             // The polls which aren't done yet start again now
-            for task in profiler.executors.iter().take(profiler.running).flatten() {
-                profiler.tasks[*task].polls = 1;
+            profiler.poll_since = _count;
+            for task in profiler.executors.iter().take(profiler.running) {
+                if let Some(task) = profiler.tasks.get_mut(*task as usize) {
+                    task.polls = 1;
+                }
             }
         }
         #[cfg(feature = "profile-trace")]
@@ -278,14 +298,21 @@ impl defmt::Format for Task {
 }
 
 /// Number of executors which can interrupt each other: one for each interrupt priority, and the one of the thread mode
-#[cfg(any(feature = "profile-tasks", feature = "profile-trace"))]
+#[cfg(feature = "_profile-executors")]
 const MAX_EXECUTORS: usize = 9;
 
-static PROFILER: Mutex<RefCell<Profiler>> = Mutex::new(RefCell::new(Profiler {
-    accounted: 0,
+/// In [`Profiler::executors`]: no task, or one for which there is no slot
+#[cfg(feature = "_profile-executors")]
+const NO_TASK: u8 = u8::MAX;
+
+static PROFILER: Shared = Shared(UnsafeCell::new(Profiler {
     running: 0,
-    #[cfg(feature = "profile-interrupts")]
+    #[cfg(all(feature = "_profile-cpu", feature = "profile-interrupts"))]
     interrupts: 0,
+    #[cfg(feature = "_profile-cpu")]
+    is_poll_next: false,
+    #[cfg(feature = "profile-stats")]
+    accounted: 0,
     #[cfg(feature = "profile-stats")]
     start: 0,
     #[cfg(feature = "profile-stats")]
@@ -295,37 +322,71 @@ static PROFILER: Mutex<RefCell<Profiler>> = Mutex::new(RefCell::new(Profiler {
     #[cfg(feature = "profile-stats")]
     deep_sleeps: 0,
     #[cfg(feature = "profile-stats")]
+    wakeups: 0,
+    #[cfg(feature = "profile-stats")]
+    has_run: false,
+    #[cfg(feature = "profile-stats")]
     asleep: 0,
-    #[cfg(any(feature = "profile-tasks", feature = "profile-trace"))]
-    executors: [None; MAX_EXECUTORS],
-    #[cfg(any(feature = "profile-tasks", feature = "profile-trace"))]
+    #[cfg(feature = "_profile-executors")]
+    executors: [NO_TASK; MAX_EXECUTORS],
+    #[cfg(feature = "_profile-executors")]
     tasks: [Slot::FREE; MAX_TASKS],
+    #[cfg(feature = "profile-tasks")]
+    poll_since: 0,
     #[cfg(feature = "profile-trace")]
     trace: &[],
     #[cfg(feature = "profile-trace")]
     state: trace::State::NEW,
 }));
 
-/// [`Stats::wakeups`]. The hook which counts them needs nothing else, so it doesn't turn the interrupts off for it
-#[cfg(feature = "profile-stats")]
-static WAKEUPS: AtomicU32 = AtomicU32::new(0);
+/// The state of the profiler, which only [`with`] hands out
+struct Shared(UnsafeCell<Profiler>);
 
-/// Whether a task ran since the CPU woke up
-#[cfg(feature = "profile-stats")]
-static HAS_RUN: AtomicBool = AtomicBool::new(false);
+// SAFETY: `with` is the only access, with the interrupts off
+unsafe impl Sync for Shared {}
 
+/// Not a `RefCell`: its check costs each hook about 15 cycles
+#[inline]
 fn with<R>(f: impl FnOnce(&mut Profiler) -> R) -> R {
-    critical_section::with(|cs| f(&mut PROFILER.borrow_ref_mut(cs)))
+    critical_section::with(|_| {
+        // SAFETY: nothing else runs during the critical section, and no `f` calls `with` again: only this module and
+        // `trace` can, and what they call there (the time driver and `emu`) doesn't call back
+        f(unsafe { &mut *PROFILER.0.get() })
+    })
 }
 
+/// A bit for each poll which hasn't ended, the lowest one for the newest: whether it has polled a task. The others are
+/// of the executors which that one has interrupted
+///
+/// A poll only counts from its first task on. Without one, nothing has happened for the profiler: the executor of the
+/// thread mode polls once more without a task after most of its wake-ups, and after every interrupt which wakes up no
+/// task. Only changed like a stack, so an interrupt leaves it as it was, and the hooks need no critical section for it.
+static POLLS: AtomicU32 = AtomicU32::new(0);
+
+/// Number of tasks which are ready, and which their executor hasn't started to poll yet
+///
+/// As long as there is one, the CPU doesn't sleep: the executor of the thread mode comes back from its `wfe` at once, and
+/// the one of an interrupt has that interrupt pending. `embassy_executor::raw::wake_task_no_pend` isn't counted, which
+/// only means that the profiler can take the time until the next poll for a sleep.
+#[cfg(feature = "_profile-cpu")]
+static READY: AtomicU32 = AtomicU32::new(0);
+
+/// Whether EM2 or EM3 was next when the CPU fell asleep the last time
+#[cfg(feature = "_profile-cpu")]
+static WAS_DEEP_NEXT: AtomicBool = AtomicBool::new(false);
+
 struct Profiler {
-    /// Value of the cycle counter at the last [`Self::account`]
-    accounted: u32,
     /// Number of executors which are running: more than one if the executor of an interrupt interrupts another one
     running: usize,
     /// Number of interrupt handlers which are running, and interrupt each other
-    #[cfg(feature = "profile-interrupts")]
+    #[cfg(all(feature = "_profile-cpu", feature = "profile-interrupts"))]
     interrupts: usize,
+    /// Nothing runs, but a task is [`READY`]: the CPU stays awake until its executor polls it
+    #[cfg(feature = "_profile-cpu")]
+    is_poll_next: bool,
+    /// Value of the cycle counter up to which [`Self::active`] has the time
+    #[cfg(feature = "profile-stats")]
+    accounted: u32,
     /// Tick of the last [`reset`]
     #[cfg(feature = "profile-stats")]
     start: u64,
@@ -337,15 +398,23 @@ struct Profiler {
     deep_sleep: u64,
     #[cfg(feature = "profile-stats")]
     deep_sleeps: u32,
-    /// Tick at which the CPU fell asleep
+    #[cfg(feature = "profile-stats")]
+    wakeups: u32,
+    /// Whether a task ran since the CPU woke up
+    #[cfg(feature = "profile-stats")]
+    has_run: bool,
+    /// Tick at which the CPU fell asleep, if [`WAS_DEEP_NEXT`]: the time in EM1 is the rest
     #[cfg(feature = "profile-stats")]
     asleep: u64,
-    /// The running executors, with the index of the task which they poll. The last one interrupts the others
-    #[cfg(any(feature = "profile-tasks", feature = "profile-trace"))]
-    executors: [Option<usize>; MAX_EXECUTORS],
+    /// The index of the task which each of the running executors polls, or [`NO_TASK`]. The last one interrupts the others
+    #[cfg(feature = "_profile-executors")]
+    executors: [u8; MAX_EXECUTORS],
     /// The trace only needs to know which task has which index
-    #[cfg(any(feature = "profile-tasks", feature = "profile-trace"))]
+    #[cfg(feature = "_profile-executors")]
     tasks: [Slot; MAX_TASKS],
+    /// Value of the cycle counter from which on the time of the task which runs isn't part of its [`Slot::poll`] yet
+    #[cfg(feature = "profile-tasks")]
+    poll_since: u32,
     /// The buffer of [`start_trace`]
     #[cfg(feature = "profile-trace")]
     trace: &'static [core::sync::atomic::AtomicU32],
@@ -353,14 +422,14 @@ struct Profiler {
     state: trace::State,
 }
 
-#[cfg(any(feature = "profile-tasks", feature = "profile-trace"))]
+#[cfg(feature = "_profile-executors")]
 struct Slot {
     /// `0` if the slot is free
     id: u32,
     /// Cycles of the polls which are done
     #[cfg(feature = "profile-tasks")]
     active: u64,
-    /// Cycles of the current poll
+    /// Cycles of the current poll, up to [`Profiler::poll_since`] while the task runs
     #[cfg(feature = "profile-tasks")]
     poll: u32,
     /// Cycles of the longest poll
@@ -370,7 +439,7 @@ struct Slot {
     polls: u32,
 }
 
-#[cfg(any(feature = "profile-tasks", feature = "profile-trace"))]
+#[cfg(feature = "_profile-executors")]
 impl Slot {
     const FREE: Self = Self {
         id: 0,
@@ -386,210 +455,292 @@ impl Slot {
 }
 
 impl Profiler {
-    /// Account for the time since the last call. Has to be called before anything changes
+    /// The cycle counter, for the hooks with which something starts to run. A debug probe switches it off when it
+    /// disconnects. It keeps its value then, so the hooks after these read it without this check, and only count less
+    /// time for it
     #[inline]
-    fn account(&mut self) {
-        // A debug probe switches the cycle counter off when it disconnects. How long ago that was isn't known
-        let is_counting = is_cycle_counter_enabled();
-        if !is_counting {
+    fn count(&mut self) -> u32 {
+        if !is_cycle_counter_enabled() {
             enable_cycle_counter();
         }
-        let count = DWT::cycle_count();
-
-        #[cfg(any(feature = "profile-stats", feature = "profile-tasks"))]
-        if is_counting && self.is_awake() {
-            let cycles = count.wrapping_sub(self.accounted);
-            #[cfg(feature = "profile-stats")]
-            {
-                self.active = self.active.wrapping_add(cycles as u64);
-            }
-            #[cfg(feature = "profile-tasks")]
-            if let Some(task) = self.current_task() {
-                task.poll = task.poll.wrapping_add(cycles);
-            }
-        }
-        self.accounted = count;
+        DWT::cycle_count()
     }
 
+    /// Count the time since the last call as active, if the CPU was awake. Has to be called before that changes
+    #[cfg(feature = "_profile-cpu")]
+    #[inline]
+    fn account(&mut self, _count: u32) {
+        #[cfg(feature = "profile-stats")]
+        {
+            if self.is_awake() {
+                let cycles = _count.wrapping_sub(self.accounted);
+                self.active = self.active.wrapping_add(cycles as u64);
+            }
+            self.accounted = _count;
+        }
+    }
+
+    #[cfg(feature = "_profile-cpu")]
     #[inline]
     fn is_awake(&self) -> bool {
         #[cfg(feature = "profile-interrupts")]
         let interrupts = self.interrupts;
         #[cfg(not(feature = "profile-interrupts"))]
         let interrupts = 0;
-        self.running > 0 || interrupts > 0
+        self.running > 0 || interrupts > 0 || self.is_poll_next
     }
 
     /// Has to be called before the first executor or interrupt handler runs
+    #[cfg(feature = "_profile-cpu")]
     #[inline]
-    fn wake_up(&mut self) {
+    fn wake_up(&mut self, count: u32) {
         #[cfg(feature = "profile-stats")]
-        HAS_RUN.store(false, Relaxed);
-
-        #[cfg(any(feature = "profile-stats", feature = "profile-trace"))]
         {
-            use crate::pac::EMU;
+            self.has_run = false;
+        }
+        let was_deep = was_deep_sleep();
+        if was_deep {
+            self.end_deep_sleep();
+        }
+        #[cfg(feature = "profile-trace")]
+        if self.is_tracing() {
+            let kind = match was_deep {
+                true => Kind::WakeUpDeep,
+                false => Kind::WakeUp,
+            };
+            self.record_wake_up(count, kind, now());
+        }
+        #[cfg(not(feature = "profile-trace"))]
+        let _ = count;
+    }
 
+    /// The CPU woke up from EM2 or EM3, or would have slept there without the script of the trace
+    #[cfg(feature = "_profile-cpu")]
+    #[cold]
+    fn end_deep_sleep(&mut self) {
+        use crate::pac::EMU;
+
+        EMU.ifc().write(|w| w.set_em23wakeup(true));
+        #[cfg(feature = "profile-trace")]
+        trace::end_wait();
+        #[cfg(feature = "profile-stats")]
+        {
+            // If nobody saw it fall asleep, it's as if it had done so now
             let now = now();
-            // Without the script, it wouldn't have been awake
-            #[cfg(feature = "profile-trace")]
-            let has_waited = trace::has_waited();
-            #[cfg(not(feature = "profile-trace"))]
-            let has_waited = false;
-            let was_deep = has_waited | EMU.if_().read().em23wakeup();
-            if was_deep {
-                EMU.ifc().write(|w| w.set_em23wakeup(true));
-                #[cfg(feature = "profile-stats")]
-                {
-                    self.deep_sleep += now.saturating_sub(self.asleep.max(self.start));
-                    self.deep_sleeps = self.deep_sleeps.wrapping_add(1);
-                }
-            }
-            #[cfg(feature = "profile-trace")]
-            {
-                let kind = match was_deep {
-                    true => Kind::WakeUpDeep,
-                    false => Kind::WakeUp,
-                };
-                self.record_sleep(kind, now);
-            }
+            let asleep = match WAS_DEEP_NEXT.load(Relaxed) {
+                true => self.asleep.max(self.start),
+                false => now,
+            };
+            self.deep_sleep = self.deep_sleep.wrapping_add(now.saturating_sub(asleep));
+            self.deep_sleeps = self.deep_sleeps.wrapping_add(1);
         }
     }
 
-    /// Has to be called after the last executor or interrupt handler
+    /// Nothing runs any more. Returns whether the CPU sleeps now: it doesn't if a task is [`READY`]
+    #[cfg(feature = "_profile-cpu")]
     #[inline]
-    fn fall_asleep(&mut self) {
-        #[cfg(any(feature = "profile-stats", feature = "profile-trace"))]
-        {
-            let now = now();
+    fn rest(&mut self, count: u32) -> bool {
+        if READY.load(Relaxed) > 0 {
+            self.is_poll_next = true;
+            return false;
+        }
+        self.fall_asleep(count);
+        true
+    }
+
+    #[cfg(feature = "_profile-cpu")]
+    #[inline]
+    fn fall_asleep(&mut self, _count: u32) {
+        let is_deep = is_deep_sleep_next();
+        WAS_DEEP_NEXT.store(is_deep, Relaxed);
+
+        // The tick takes longer to read than the rest, and the time in EM1 needs none
+        #[cfg(feature = "profile-trace")]
+        let is_traced = self.is_tracing();
+        #[cfg(not(feature = "profile-trace"))]
+        let is_traced = false;
+        if is_traced || (cfg!(feature = "profile-stats") && is_deep) {
+            let _now = now();
             #[cfg(feature = "profile-stats")]
             {
-                self.asleep = now;
+                self.asleep = _now;
             }
             #[cfg(feature = "profile-trace")]
-            self.record_sleep(Kind::Sleep, now);
+            if is_traced {
+                self.record_sleep(_count, _now, is_deep);
+            }
         }
     }
 
     /// The executor which interrupts all the others
-    #[cfg(any(feature = "profile-tasks", feature = "profile-trace"))]
+    #[cfg(feature = "_profile-executors")]
     #[inline]
-    fn current_executor(&mut self) -> Option<&mut Option<usize>> {
+    fn current_executor(&mut self) -> Option<&mut u8> {
         self.executors.get_mut(self.running.wrapping_sub(1))
     }
 
-    #[cfg(any(feature = "profile-tasks", feature = "profile-trace"))]
+    /// The task which runs
+    #[cfg(feature = "profile-tasks")]
     #[inline]
     fn current_task(&mut self) -> Option<&mut Slot> {
-        let task = (*self.current_executor()?)?;
-        self.tasks.get_mut(task)
+        let task = *self.current_executor()?;
+        self.tasks.get_mut(task as usize)
     }
 
     /// The index of the task which runs, for the trace: more than any index if it has no slot
     #[cfg(feature = "profile-trace")]
     #[inline]
     fn current_index(&mut self) -> u32 {
-        match self.current_executor() {
-            Some(Some(task)) => *task as u32,
-            _ => u32::MAX,
-        }
+        self.current_executor().map_or(NO_TASK, |task| *task) as u32
     }
 
+    /// An executor polls its first task, which is what counts as the start of its poll
     #[inline]
     fn executor_start(&mut self) {
-        self.account();
+        let _count = self.count();
 
-        if !self.is_awake() {
-            self.wake_up();
+        // It interrupts the task which runs, if there is one
+        #[cfg(feature = "profile-tasks")]
+        {
+            let since = self.poll_since;
+            if let Some(task) = self.current_task() {
+                task.poll = task.poll.wrapping_add(_count.wrapping_sub(since));
+            }
         }
-        self.running += 1;
-        #[cfg(any(feature = "profile-tasks", feature = "profile-trace"))]
+        #[cfg(feature = "_profile-cpu")]
+        {
+            self.account(_count);
+            if !self.is_awake() {
+                self.wake_up(_count);
+            }
+            self.is_poll_next = false;
+        }
+        self.running = self.running.wrapping_add(1);
+        #[cfg(feature = "_profile-executors")]
         if let Some(executor) = self.current_executor() {
-            *executor = None;
+            *executor = NO_TASK;
         }
     }
 
+    /// Returns whether the CPU sleeps now
     #[inline]
-    fn executor_idle(&mut self) {
-        self.account();
+    fn executor_idle(&mut self) -> bool {
+        #[cfg(any(feature = "_profile-cpu", feature = "profile-tasks"))]
+        let count = DWT::cycle_count();
 
+        #[cfg(feature = "_profile-cpu")]
+        self.account(count);
         self.running = self.running.saturating_sub(1);
-        if !self.is_awake() {
-            self.fall_asleep();
+        // The task which it has interrupted goes on
+        #[cfg(feature = "profile-tasks")]
+        {
+            self.poll_since = count;
         }
+        #[cfg(feature = "_profile-cpu")]
+        if !self.is_awake() {
+            return self.rest(count);
+        }
+        false
     }
 
-    #[cfg(feature = "profile-interrupts")]
+    #[cfg(all(feature = "_profile-cpu", feature = "profile-interrupts"))]
     #[inline]
     fn interrupt_start(&mut self, _number: u16) {
-        self.account();
+        let count = self.count();
+        self.account(count);
 
         if !self.is_awake() {
-            self.wake_up();
+            self.wake_up(count);
         }
-        self.interrupts += 1;
+        self.interrupts = self.interrupts.wrapping_add(1);
         #[cfg(feature = "profile-trace")]
-        self.record(Kind::InterruptStart, _number as u32);
+        self.record(count, Kind::InterruptStart, _number as u32);
     }
 
-    #[cfg(feature = "profile-interrupts")]
+    #[cfg(all(feature = "_profile-cpu", feature = "profile-interrupts"))]
     #[inline]
     fn interrupt_end(&mut self, _number: u16) {
-        self.account();
+        let count = DWT::cycle_count();
+        self.account(count);
 
         #[cfg(feature = "profile-trace")]
-        self.record(Kind::InterruptEnd, _number as u32);
+        self.record(count, Kind::InterruptEnd, _number as u32);
         self.interrupts = self.interrupts.saturating_sub(1);
         if !self.is_awake() {
-            self.fall_asleep();
+            self.rest(count);
         }
     }
 
-    #[cfg(any(feature = "profile-tasks", feature = "profile-trace"))]
     #[inline]
-    fn task_start(&mut self, id: u32) {
-        self.account();
-
-        let task = self.tasks.iter().position(|t| t.id == id || t.id == 0);
-        if let Some(executor) = self.current_executor() {
-            *executor = task;
+    fn task_start(&mut self, _id: u32) {
+        let polls = POLLS.load(Relaxed);
+        if polls & 1 == 0 {
+            POLLS.store(polls | 1, Relaxed);
+            self.executor_start();
         }
-        if let (Some(_index), Some(task)) = (task, self.current_task()) {
-            if task.id == 0 {
-                task.id = id;
-                #[cfg(feature = "profile-trace")]
-                trace::set_task(_index, id);
+
+        #[cfg(feature = "_profile-cpu")]
+        READY.store(READY.load(Relaxed).saturating_sub(1), Relaxed);
+        #[cfg(feature = "profile-stats")]
+        if !self.has_run {
+            self.has_run = true;
+            self.wakeups = self.wakeups.wrapping_add(1);
+        }
+
+        #[cfg(feature = "_profile-executors")]
+        {
+            let count = DWT::cycle_count();
+            let slot = (self.tasks.iter_mut().enumerate())
+                .find(|(_, task)| task.id == _id || task.id == 0);
+            let index = match slot {
+                Some((index, task)) => {
+                    if task.id == 0 {
+                        task.id = _id;
+                        #[cfg(feature = "profile-trace")]
+                        trace::set_task(index, _id);
+                    }
+                    #[cfg(feature = "profile-tasks")]
+                    {
+                        task.polls = task.polls.wrapping_add(1);
+                    }
+                    index as u8
+                }
+                None => NO_TASK,
+            };
+            if let Some(executor) = self.current_executor() {
+                *executor = index;
             }
             #[cfg(feature = "profile-tasks")]
             {
-                task.polls = task.polls.wrapping_add(1);
+                self.poll_since = count;
             }
-        }
-        #[cfg(feature = "profile-trace")]
-        {
-            let index = self.current_index();
-            self.record(Kind::TaskStart, index);
+            #[cfg(feature = "profile-trace")]
+            self.record(count, Kind::TaskStart, index as u32);
         }
     }
 
-    #[cfg(any(feature = "profile-tasks", feature = "profile-trace"))]
+    #[cfg(feature = "_profile-executors")]
     #[inline]
     fn task_end(&mut self) {
-        self.account();
+        let count = DWT::cycle_count();
         #[cfg(feature = "profile-trace")]
         {
             let index = self.current_index();
-            self.record(Kind::TaskEnd, index);
+            self.record(count, Kind::TaskEnd, index);
         }
 
         #[cfg(feature = "profile-tasks")]
-        if let Some(task) = self.current_task() {
-            task.active += task.poll as u64;
-            task.longest_poll = task.longest_poll.max(task.poll);
-            task.poll = 0;
+        {
+            let since = self.poll_since;
+            if let Some(task) = self.current_task() {
+                let poll = task.poll.wrapping_add(count.wrapping_sub(since));
+                task.active = task.active.wrapping_add(poll as u64);
+                task.longest_poll = task.longest_poll.max(poll);
+                task.poll = 0;
+            }
         }
         if let Some(executor) = self.current_executor() {
-            *executor = None;
+            *executor = NO_TASK;
         }
     }
 }
@@ -604,12 +755,36 @@ fn is_cycle_counter_enabled() -> bool {
 }
 
 /// `cortex_m::Peripherals::steal()` isn't used for this, since the user couldn't take the core peripherals after it
+#[cold]
 fn enable_cycle_counter() {
     // SAFETY: only called in a critical section, and no other bits are changed
     unsafe {
         (*DCB::PTR).demcr.modify(|w| w | TRCENA);
         (*DWT::PTR).ctrl.modify(|w| w | CYCCNTENA);
     }
+}
+
+/// Whether the CPU would enter EM2 or EM3 with its next sleep, and not EM1
+#[cfg(feature = "_profile-cpu")]
+#[inline]
+fn is_deep_sleep_next() -> bool {
+    use cortex_m::peripheral::SCB;
+
+    const SLEEPDEEP: u32 = 1 << 2;
+    // SAFETY: reading the register has no side effects
+    unsafe { (*SCB::PTR).scr.read() & SLEEPDEEP != 0 }
+}
+
+/// Whether the CPU was in EM2 or EM3 since [`Profiler::end_deep_sleep`], or would have been there without the script of
+/// the trace
+#[cfg(feature = "_profile-cpu")]
+#[inline]
+fn was_deep_sleep() -> bool {
+    #[cfg(feature = "profile-trace")]
+    let has_waited = trace::has_waited();
+    #[cfg(not(feature = "profile-trace"))]
+    let has_waited = false;
+    has_waited || crate::pac::EMU.if_().read().em23wakeup()
 }
 
 fn core_clock() -> u64 {
@@ -628,23 +803,19 @@ fn duration(ticks: u64, frequency: u64) -> Duration {
 /// Something starts or stops to keep the chip in EM1: a bit of a word of the blockers, see [`crate::emu`]
 #[cfg(feature = "profile-trace")]
 pub(crate) fn blocker_changed(word: usize, bit: u32, is_on: bool) {
-    with(|profiler| {
-        if !profiler.trace.is_empty() {
-            // The time of the events is the one of the last call
-            profiler.account();
-            profiler.record_blocker(word, bit, is_on);
-        }
-    });
+    if trace::is_started() {
+        with(|profiler| profiler.record_blocker(DWT::cycle_count(), word, bit, is_on));
+    }
 }
 
 /// An interrupt handler starts to run, see [`crate::handle_interrupt`]
-#[cfg(feature = "profile-interrupts")]
+#[cfg(all(feature = "_profile-cpu", feature = "profile-interrupts"))]
 pub(crate) fn interrupt_start(number: u16) {
     with(|profiler| profiler.interrupt_start(number));
 }
 
 /// An interrupt handler is done
-#[cfg(feature = "profile-interrupts")]
+#[cfg(all(feature = "_profile-cpu", feature = "profile-interrupts"))]
 pub(crate) fn interrupt_end(number: u16) {
     with(|profiler| profiler.interrupt_end(number));
 }
@@ -653,31 +824,50 @@ pub(crate) fn interrupt_end(number: u16) {
 
 #[unsafe(no_mangle)]
 extern "Rust" fn _embassy_trace_poll_start(_executor: u32) {
-    #[cfg(feature = "profile-trace")]
-    trace::executor_start();
-    with(|profiler| profiler.executor_start());
+    #[cfg(any(feature = "_profile-cpu", feature = "_profile-executors"))]
+    POLLS.store(POLLS.load(Relaxed) << 1, Relaxed);
 }
 
 #[unsafe(no_mangle)]
 extern "Rust" fn _embassy_trace_executor_idle(_executor: u32) {
-    with(|profiler| profiler.executor_idle());
-    #[cfg(feature = "profile-trace")]
-    trace::wait_for_script();
+    #[cfg(any(feature = "_profile-cpu", feature = "_profile-executors"))]
+    {
+        let polls = POLLS.load(Relaxed);
+        POLLS.store(polls >> 1, Relaxed);
+        if polls & 1 == 0 {
+            // A poll without a task
+            // It still ends a sleep in EM2 or EM3, and may come before another kind of sleep than the last one: an
+            // interrupt handler which the profiler doesn't know may have changed that
+            #[cfg(feature = "_profile-cpu")]
+            if was_deep_sleep() || is_deep_sleep_next() != WAS_DEEP_NEXT.load(Relaxed) {
+                with(|profiler| profiler.executor_start());
+            } else {
+                // The CPU has only been awake for an interrupt handler, after which the script has its turn too
+                #[cfg(all(feature = "profile-trace", feature = "profile-interrupts"))]
+                trace::wait_for_script();
+                return;
+            }
+            #[cfg(not(feature = "_profile-cpu"))]
+            return;
+        }
+        // Not a function of its own, which costs a wake-up more than a poll without a task gets cheaper by it
+        let _is_asleep = with(|profiler| profiler.executor_idle());
+        #[cfg(feature = "profile-trace")]
+        if _is_asleep {
+            trace::wait_for_script();
+        }
+    }
 }
 
 #[unsafe(no_mangle)]
 extern "Rust" fn _embassy_trace_task_exec_begin(_executor: u32, _task: u32) {
-    #[cfg(feature = "profile-stats")]
-    if !HAS_RUN.swap(true, Relaxed) {
-        WAKEUPS.fetch_add(1, Relaxed);
-    }
-    #[cfg(any(feature = "profile-tasks", feature = "profile-trace"))]
+    #[cfg(any(feature = "_profile-cpu", feature = "_profile-executors"))]
     with(|profiler| profiler.task_start(_task));
 }
 
 #[unsafe(no_mangle)]
 extern "Rust" fn _embassy_trace_task_exec_end(_executor: u32, _task: u32) {
-    #[cfg(any(feature = "profile-tasks", feature = "profile-trace"))]
+    #[cfg(feature = "_profile-executors")]
     with(|profiler| profiler.task_end());
 }
 
@@ -689,6 +879,6 @@ extern "Rust" fn _embassy_trace_task_end(_executor: u32, _task: u32) {}
 
 #[unsafe(no_mangle)]
 extern "Rust" fn _embassy_trace_task_ready_begin(_executor: u32, _task: u32) {
-    #[cfg(feature = "profile-trace")]
-    trace::task_ready();
+    #[cfg(feature = "_profile-cpu")]
+    READY.fetch_add(1, Relaxed);
 }

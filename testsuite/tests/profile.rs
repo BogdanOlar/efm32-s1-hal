@@ -13,9 +13,14 @@ use core::{
 };
 #[cfg(feature = "profile-tasks")]
 use efm32_s1_hal::profile::Task;
-use efm32_s1_hal::{bind_interrupts, interrupt, peripherals, profile, timer};
+use efm32_s1_hal::{
+    bind_interrupts,
+    cmu::{Cmu, LfClockSource},
+    interrupt, peripherals, profile, rtcc, timer, Peri,
+};
 use embassy_executor::{InterruptExecutor, Spawner};
 use embassy_time::{Instant, Ticker};
+use testsuite::executor;
 
 static INTERRUPT_EXECUTOR: InterruptExecutor = InterruptExecutor::new();
 
@@ -39,8 +44,36 @@ impl interrupt::typelevel::Handler<interrupt::typelevel::TIMER0> for WorkHandler
     }
 }
 
+/// Wakes up no task
+struct TickHandler;
+
+/// What the [`TickHandler`] does, and how often it ran
+static TICK_MODE: AtomicU32 = AtomicU32::new(TICK_ONLY);
+static TICKS: AtomicU32 = AtomicU32::new(0);
+const TICK_ONLY: u32 = 0;
+/// The next sleep is of the other kind than the one before
+const TICK_SWITCHES_SLEEP: u32 = 1;
+/// The script of the live view wants to read the trace, once
+const TICK_ASKS_FOR_READ: u32 = 2;
+
+impl interrupt::typelevel::Handler<interrupt::typelevel::RTCC> for TickHandler {
+    unsafe fn on_interrupt() {
+        let ticks = TICKS.fetch_add(1, Relaxed);
+        match TICK_MODE.load(Relaxed) {
+            TICK_SWITCHES_SLEEP => set_deep_sleep(ticks.is_multiple_of(2)),
+            #[cfg(feature = "profile-trace")]
+            TICK_ASKS_FOR_READ => {
+                trace::header().read_at.store(1, Relaxed);
+                TICK_MODE.store(TICK_ONLY, Relaxed);
+            }
+            _ => {}
+        }
+    }
+}
+
 bind_interrupts!(struct Irqs {
     CRYOTIMER => InterruptExecutorHandler;
+    RTCC => TickHandler, rtcc::InterruptHandler;
     TIMER0 => WorkHandler, timer::InterruptHandler<peripherals::Timer0>;
 });
 
@@ -193,6 +226,22 @@ fn set_deep_sleep(enabled: bool) {
 async fn spawner() -> Spawner {
     // SAFETY: the tests only spawn tasks on the executor which they run on
     unsafe { Spawner::for_current_executor().await }
+}
+
+/// An interrupt every 7.8 ms which wakes up no task, also in EM2
+fn ticks(
+    rtcc: Peri<'static, peripherals::Rtcc>,
+    cmu: Peri<'static, peripherals::Cmu>,
+) -> rtcc::RtTimer<'static> {
+    let clocks = Cmu::new(cmu).with_lfe_clk(LfClockSource::LfRco).freeze();
+    let config = rtcc::Config {
+        prescaler: rtcc::Prescaler::Div256,
+        interrupts: rtcc::Interrupts::new(rtcc::Interrupt::CntTick),
+        ..Default::default()
+    };
+    let mut timer = rtcc::RtTimer::new(rtcc, Irqs, defmt::unwrap!(clocks.lfe_clk()), &config);
+    timer.start();
+    timer
 }
 
 #[embedded_test::tests]
@@ -431,7 +480,7 @@ mod tests {
             // Whatever runs, with the interrupted ones below it
             let (mut running, mut count) = ([(0, 0, 0); 4], 0);
             let (mut is_awake, mut last_tick, mut polls, mut wakeups) = (false, 0, 0, [0; 2]);
-            let mut last_cycles = None;
+            let (mut last_cycles, mut last_kind) = (None, trace::STAMP);
             for trace::Event {
                 cycles,
                 kind,
@@ -446,6 +495,8 @@ mod tests {
                     trace::WAKE_UP | trace::WAKE_UP_DEEP | trace::SLEEP => {
                         assert_eq!(is_awake, kind == trace::SLEEP);
                         assert_eq!(count, 0);
+                        // A poll without a task isn't part of the trace, unless it has ended a sleep in EM2
+                        assert!(last_kind != trace::WAKE_UP);
                         assert!(value >= last_tick);
                         last_tick = value;
                         is_awake = !is_awake;
@@ -477,6 +528,7 @@ mod tests {
                     }
                     _ => defmt::panic!("event {}", kind),
                 }
+                last_kind = kind;
             }
             info!("{} polls, wakeups from EM1 and EM2: {}", polls, wakeups);
             assert_eq!(polls, 5);
@@ -489,13 +541,141 @@ mod tests {
         }
     }
 
+    /// A task which another task has woken up runs at once, and the CPU doesn't sleep before it
+    #[test]
+    #[cfg(any(feature = "profile-stats", feature = "profile-trace"))]
+    #[timeout(5)]
+    async fn tasks_in_a_row(_p: Peripherals) {
+        #[cfg(feature = "profile-trace")]
+        {
+            static TRACE: profile::TraceBuffer<128> = profile::TraceBuffer::new();
+            profile::start_trace(&TRACE);
+        }
+        profile::reset();
+        for _ in 0..20 {
+            embassy_futures::yield_now().await;
+        }
+
+        #[cfg(feature = "profile-stats")]
+        {
+            let stats = profile::stats();
+            info!("{}", stats);
+            assert_eq!(stats.wakeups, 0);
+        }
+        #[cfg(feature = "profile-trace")]
+        {
+            // The trace starts with a wake-up
+            let sleeps = [trace::WAKE_UP, trace::WAKE_UP_DEEP, trace::SLEEP];
+            let is_sleep = |event: &trace::Event| sleeps.contains(&event.kind);
+            assert_eq!(trace::events().filter(is_sleep).count(), 1);
+            let starts = trace::events().filter(|event| event.kind == trace::TASK_START);
+            assert_eq!(starts.count(), 20);
+        }
+    }
+
+    /// After an interrupt which wakes up no task, the executor polls without one. That's nothing for the profiler, unless
+    /// it shows that a sleep in EM2 is over, or that the next sleep is of another kind than the last one: without
+    /// `profile-interrupts`, nothing else tells
+    #[test]
+    #[cfg(feature = "profile-stats")]
+    #[timeout(5)]
+    async fn sleeps_without_a_task(p: Peripherals) {
+        let _timer = ticks(p.Rtcc, p.Cmu);
+        for mode in [TICK_ONLY, TICK_SWITCHES_SLEEP] {
+            set_deep_sleep(mode == TICK_ONLY);
+            Timer::after_millis(1).await;
+            TICK_MODE.store(mode, Relaxed);
+            profile::reset();
+            let before = TICKS.load(Relaxed);
+            Timer::after_millis(400).await;
+            let stats = profile::stats();
+            let ticks = TICKS.load(Relaxed) - before;
+            TICK_MODE.store(TICK_ONLY, Relaxed);
+            set_deep_sleep(false);
+            info!("{}, {} interrupts", stats, ticks);
+
+            assert!((49..=53).contains(&ticks));
+            assert!(is_close(stats.total, 400));
+            assert!(stats.active < Duration::from_millis(5));
+            assert_eq!(stats.wakeups, 1);
+            if mode == TICK_ONLY {
+                // Each of them ends a sleep, and so does the timer of the test
+                assert!((ticks..=ticks + 1).contains(&stats.deep_sleeps));
+                assert!(stats.sleep < Duration::from_millis(5));
+            } else {
+                assert!((ticks / 2 - 1..=ticks / 2 + 1).contains(&stats.deep_sleeps));
+                assert!(is_close(stats.sleep, 200));
+                assert!(is_close(stats.deep_sleep, 200));
+            }
+        }
+    }
+
+    /// The script of the live view also gets its turn before a sleep which follows an interrupt handler
+    #[test]
+    #[cfg(all(feature = "profile-trace", feature = "profile-interrupts"))]
+    #[timeout(5)]
+    async fn trace_wait_after_interrupt(p: Peripherals) {
+        static TRACE: profile::TraceBuffer<128> = profile::TraceBuffer::new();
+        profile::start_trace(&TRACE);
+        let _timer = ticks(p.Rtcc, p.Cmu);
+        let read_at = &trace::header().read_at;
+
+        set_deep_sleep(true);
+        TICK_MODE.store(TICK_ASKS_FOR_READ, Relaxed);
+        Timer::after_millis(100).await;
+        set_deep_sleep(false);
+        // It has waited for 50 ms, and tries again later. The task had already let the CPU sleep
+        assert_eq!(TICK_MODE.load(Relaxed), TICK_ONLY);
+        assert!(read_at.load(Relaxed) > 1);
+    }
+
+    /// The time of an executor starts with its first task, also if another one has interrupted it before that. Each
+    /// task only gets the time in which nothing has interrupted it
+    #[test]
+    #[cfg(feature = "profile-tasks")]
+    #[timeout(5)]
+    async fn nested_polls(_p: Peripherals) {
+        const OUTER: u32 = executor::TASK;
+        const INNER: u32 = executor::TASK + 4;
+
+        profile::reset();
+        work(2);
+        // The executor of an interrupt, and one of another interrupt before it has found its task
+        executor::poll_start();
+        work(2);
+        executor::poll_start();
+        executor::task_start(INNER);
+        work(4);
+        executor::task_end(INNER);
+        executor::idle();
+        executor::task_start(OUTER);
+        work(4);
+        // One which finds no task
+        executor::poll_start();
+        work(4);
+        executor::idle();
+        executor::task_end(OUTER);
+        executor::idle();
+        work(4);
+
+        let own = unwrap!(profile::tasks().find(|task| ![INNER, OUTER].contains(&task.id)));
+        for (task, ms) in [(task(INNER), 4), (task(OUTER), 8), (own, 8)] {
+            info!("{}", task);
+            assert_eq!(task.polls, 1);
+            assert!(is_close(task.active, ms));
+            assert!(is_close(task.longest_poll, ms));
+        }
+        #[cfg(feature = "profile-stats")]
+        assert!(is_close(profile::stats().active, 20));
+    }
+
     /// Reading the results keeps the interrupts off for no longer than the profiler does anyway: the numbers are
     /// converted after the critical section
     #[test]
     #[cfg(any(feature = "profile-stats", feature = "profile-tasks"))]
     #[timeout(30)]
     async fn latency(_p: Peripherals) {
-        /// Cycles of the core clock. The hooks of the profiler take up to 575 of them at once with a trace, see
+        /// Cycles of the core clock. The hooks of the profiler take up to 545 of them at once with a trace, see
         /// `profile_cost.rs`
         const LIMIT: u32 = 500;
 
@@ -536,9 +716,9 @@ mod tests {
         static TRACE: profile::TraceBuffer<20> = profile::TraceBuffer::new();
         profile::start_trace(&TRACE);
         assert_eq!(trace::header().capacity.load(Relaxed), 16);
-        for n in 0..5 {
-            // Each wake-up takes about 6 words. The last two have the time
-            trace::header().sync.store((n >= 3) as u32, Relaxed);
+        for n in 0..8 {
+            // Each wake-up takes 4 to 6 words. The last two have the time
+            trace::header().sync.store((n >= 6) as u32, Relaxed);
             Timer::after_millis(2).await;
         }
         assert!(trace::header().written.load(Relaxed) > 30);

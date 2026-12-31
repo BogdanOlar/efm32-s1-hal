@@ -25,12 +25,13 @@
 use super::{MAX_TASKS, Profiler};
 use crate::emu;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering::Relaxed};
-use cortex_m::peripheral::{SCB, scb::VectActive};
+use cortex_m::peripheral::{DWT, SCB, scb::VectActive};
 use embassy_time_driver::{TICK_HZ, now};
 
 /// Buffer for [`start_trace`], with the last `N` words
 ///
-/// An event takes one word, which are 4 bytes, and some take a second one. A wake-up in which one task runs takes about 6 words.
+/// An event takes one word, which are 4 bytes, and some take a second one. A wake-up in which one task runs takes about 4
+/// words, and 2 more for each interrupt.
 /// `N` has to be a power of two. Of any other number, only the largest power of two in it is used. A buffer without a word
 /// doesn't build.
 pub struct TraceBuffer<const N: usize>([AtomicU32; N]);
@@ -101,7 +102,7 @@ pub fn start_trace<const N: usize>(buffer: &'static TraceBuffer<N>) {
         HEADER.magic.store(MAGIC, Relaxed);
 
         // The trace starts while the CPU is awake
-        profiler.record_sleep(Kind::WakeUp, now());
+        profiler.record_wake_up(DWT::cycle_count(), Kind::WakeUp, now());
     });
 }
 
@@ -186,9 +187,6 @@ static HEADER: Header = Header {
     tasks: [const { AtomicU32::new(0) }; MAX_TASKS],
 };
 
-/// Whether a task became ready since the executor of the thread mode started to poll
-static IS_TASK_READY: AtomicBool = AtomicBool::new(false);
-
 /// Whether the CPU waited for the script instead of entering EM2 or EM3
 static HAS_WAITED: AtomicBool = AtomicBool::new(false);
 
@@ -219,22 +217,35 @@ pub(super) fn set_task(index: usize, id: u32) {
     }
 }
 
-pub(super) fn task_ready() {
-    IS_TASK_READY.store(true, Relaxed);
+/// Whether [`start_trace`] was called
+#[inline]
+pub(super) fn is_started() -> bool {
+    HEADER.magic.load(Relaxed) != 0
 }
 
-/// An executor starts to poll
-pub(super) fn executor_start() {
-    if is_thread_mode() {
-        IS_TASK_READY.store(false, Relaxed);
-    }
+/// Whether a task is ready, which ends a wait for the script
+#[inline]
+fn is_task_ready() -> bool {
+    super::READY.load(Relaxed) > 0
 }
 
 /// Stay awake for the script if it wants to read the trace, since the probe can't do that in EM2 and EM3
 ///
 /// Not in a critical section: the interrupts have to run meanwhile. The executors of the interrupts don't wait, since the one
 /// of the thread mode always runs after them.
+#[inline]
 pub(super) fn wait_for_script() {
+    // Most programs run without the script, and then this is all
+    if HEADER.read_at.load(Relaxed) != 0 || WAITING_SINCE.load(Relaxed) != 0 {
+        wait();
+    }
+}
+
+/// Tick at which the program started to wait for the script, or at which the script was last seen, or `0`. Tasks can run
+/// meanwhile, and would keep the CPU awake forever otherwise
+static WAITING_SINCE: AtomicU32 = AtomicU32::new(0);
+
+fn wait() {
     /// 50 ms without a sign of the script
     const TIMEOUT: i32 = (TICK_HZ / 20) as i32;
     /// 2 ms, in which the script turns the debug probe off after a read
@@ -242,26 +253,23 @@ pub(super) fn wait_for_script() {
     /// The script was stopped if it misses this many reads
     const MAX_MISSED: u32 = 5;
     static MISSED: AtomicU32 = AtomicU32::new(0);
-    /// Tick at which it started to wait, or at which the script was last seen, or `0`. Tasks can run meanwhile, and would
-    /// keep the CPU awake forever otherwise
-    static SINCE: AtomicU32 = AtomicU32::new(0);
     /// The last value of [`Header::reading`]
     static READING: AtomicU32 = AtomicU32::new(0);
 
-    if !is_thread_mode() || !is_deep_sleep_next() {
+    if !is_thread_mode() || !super::is_deep_sleep_next() {
         return;
     }
     if !is_read_due() {
-        SINCE.store(0, Relaxed);
+        WAITING_SINCE.store(0, Relaxed);
         return;
     }
     HAS_WAITED.store(true, Relaxed);
-    if SINCE.load(Relaxed) == 0 {
-        SINCE.store(now() as u32 | 1, Relaxed);
+    if WAITING_SINCE.load(Relaxed) == 0 {
+        WAITING_SINCE.store(now() as u32 | 1, Relaxed);
     }
-    let mut since = SINCE.load(Relaxed);
+    let mut since = WAITING_SINCE.load(Relaxed);
     while is_read_due() {
-        if IS_TASK_READY.load(Relaxed) {
+        if is_task_ready() {
             return;
         }
         let reading = HEADER.reading.load(Relaxed);
@@ -269,10 +277,10 @@ pub(super) fn wait_for_script() {
             // A long read, or one in which tasks run again and again, takes more time than the timeout
             READING.store(reading, Relaxed);
             since = now() as u32 | 1;
-            SINCE.store(since, Relaxed);
+            WAITING_SINCE.store(since, Relaxed);
         }
         if (now() as u32).wrapping_sub(since) as i32 > TIMEOUT {
-            SINCE.store(0, Relaxed);
+            WAITING_SINCE.store(0, Relaxed);
             let missed = MISSED.load(Relaxed) + 1;
             MISSED.store(missed, Relaxed);
             // Try it again after 1 s. `2`, since `0` and `1` mean something else
@@ -283,23 +291,28 @@ pub(super) fn wait_for_script() {
             return;
         }
     }
-    SINCE.store(0, Relaxed);
+    WAITING_SINCE.store(0, Relaxed);
     MISSED.store(0, Relaxed);
 
     // The script turns the debug probe off now. If it's still on when the CPU falls asleep, a chip with a crystal keeps that
     // running for the whole sleep: 2.6 instead of 0.02 mA on the EFM32PG1B
     let done = now() as u32;
     while (now() as u32).wrapping_sub(done) < PROBE_OFF {
-        if IS_TASK_READY.load(Relaxed) {
+        if is_task_ready() {
             return;
         }
     }
 }
 
-/// Whether the CPU waited for the script since the last call
+/// Whether the CPU waited for the script instead of entering EM2 or EM3, since the last [`end_wait`]
+#[inline]
 pub(super) fn has_waited() -> bool {
-    // This is only called in a critical section, and the Cortex-M3 and M4 have an atomic `swap` anyway
-    HAS_WAITED.swap(false, Relaxed)
+    HAS_WAITED.load(Relaxed)
+}
+
+/// The profiler has counted the wait as a sleep
+pub(super) fn end_wait() {
+    HAS_WAITED.store(false, Relaxed);
 }
 
 /// `0`: never, `1`: as soon as possible, otherwise from this tick on
@@ -313,13 +326,6 @@ fn is_read_due() -> bool {
 
 fn is_thread_mode() -> bool {
     SCB::vect_active() == VectActive::ThreadMode
-}
-
-/// Whether the CPU would enter EM2 or EM3 with its next sleep, and not EM1
-fn is_deep_sleep_next() -> bool {
-    const SLEEPDEEP: u32 = 1 << 2;
-    // SAFETY: reading the register has no side effects
-    unsafe { (*SCB::PTR).scr.read() & SLEEPDEEP != 0 }
 }
 
 /// The time of the events counts this many cycles of the core clock at once
@@ -360,31 +366,44 @@ impl State {
 }
 
 impl Profiler {
-    /// Add an event to the trace, at the time of the last [`Self::account`]. The `id` is a task or an interrupt
+    /// Whether [`start_trace`] was called
     #[inline]
-    pub(super) fn record(&mut self, kind: Kind, id: u32) {
-        if self.trace.is_empty() {
+    pub(super) fn is_tracing(&self) -> bool {
+        !self.trace.is_empty()
+    }
+
+    /// Add an event to the trace, at this value of the cycle counter. The `id` is a task or an interrupt
+    #[inline]
+    pub(super) fn record(&mut self, count: u32, kind: Kind, id: u32) {
+        if !self.is_tracing() {
             return;
         }
-        let time = self.time();
+        let time = self.time(count);
         self.push(kind, id.min(MAX_ID) << TIME_BITS | time);
     }
 
-    /// Add [`Kind::WakeUp`], [`Kind::WakeUpDeep`] or [`Kind::Sleep`] to the trace, at the time of the last [`Self::account`]
+    /// Add [`Kind::WakeUp`] or [`Kind::WakeUpDeep`] to the trace. Has to be called while [`Self::is_tracing`]
     #[inline]
-    pub(super) fn record_sleep(&mut self, kind: Kind, tick: u64) {
-        if self.trace.is_empty() {
-            return;
+    pub(super) fn record_wake_up(&mut self, count: u32, kind: Kind, tick: u64) {
+        let time = self.time(count);
+        self.push_sleep(kind, tick, time);
+    }
+
+    /// Add [`Kind::Sleep`] to the trace, before EM2 or EM3 if it `is_deep`. Has to be called while [`Self::is_tracing`]
+    #[inline]
+    pub(super) fn record_sleep(&mut self, count: u32, tick: u64, is_deep: bool) {
+        let time = self.time(count);
+        // Most of the time, nothing has changed since the last sleep
+        let is_known = self.state.has_blockers && self.state.is_deep == is_deep;
+        if emu::have_blockers_changed() || !is_known {
+            self.push_blockers(is_deep);
         }
-        let time = self.time();
-        if kind == Kind::Sleep {
-            let is_deep = is_deep_sleep_next();
-            // Most of the time, nothing has changed since the last sleep
-            let is_known = self.state.has_blockers && self.state.is_deep == is_deep;
-            if emu::have_blockers_changed() || !is_known {
-                self.push_blockers(is_deep);
-            }
-        }
+        self.push_sleep(Kind::Sleep, tick, time);
+    }
+
+    /// [`Kind::WakeUp`], [`Kind::WakeUpDeep`] or [`Kind::Sleep`], with the tick
+    #[inline]
+    fn push_sleep(&mut self, kind: Kind, tick: u64, time: u32) {
         let tick = tick as u32 & VALUE;
         let mut since = tick.wrapping_sub(self.state.tick) & VALUE;
         if since > MAX_ID || !self.state.has_tick {
@@ -394,9 +413,10 @@ impl Profiler {
         self.push(kind, since << TIME_BITS | time);
     }
 
-    /// Add [`Kind::Blocker`] to the trace, at the time of the last [`Self::account`]
-    pub(super) fn record_blocker(&mut self, word: usize, bit: u32, is_on: bool) {
+    /// Add [`Kind::Blocker`] to the trace, at this value of the cycle counter
+    pub(super) fn record_blocker(&mut self, count: u32, word: usize, bit: u32, is_on: bool) {
         self.record(
+            count,
             Kind::Blocker,
             (is_on as u32) << 7 | (word as u32 & 3) << 5 | bit & 31,
         );
@@ -404,8 +424,8 @@ impl Profiler {
 
     /// The time since the last event for the next one, after a [`Kind::Stamp`] if it's needed
     #[inline]
-    fn time(&mut self) -> u32 {
-        let stamp = self.accounted / CYCLES;
+    fn time(&mut self, count: u32) -> u32 {
+        let stamp = count / CYCLES;
         let time = stamp.wrapping_sub(self.state.stamp) & VALUE;
         self.state.stamp = stamp;
         if time > TIME || HEADER.sync.load(Relaxed) != 0 {
