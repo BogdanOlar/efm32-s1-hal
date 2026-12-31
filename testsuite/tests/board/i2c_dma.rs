@@ -345,6 +345,18 @@ mod tests {
         })
     }
 
+    /// Numbers without a pattern: a linear congruential generator
+    struct Random(u32);
+
+    impl Random {
+        /// The next number, below `limit`
+        fn below(&mut self, limit: u32) -> u32 {
+            self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            // The upper bits are the ones without a short period
+            (self.0 >> 16) % limit
+        }
+    }
+
     /// A copy ends at the moment when a byte of the read arrives: at every cycle of the core clock around it.
     ///
     /// On a channel with a higher priority than the RX channel of the driver, the copy keeps that one waiting until its
@@ -355,6 +367,13 @@ mod tests {
     ///
     /// On a channel with a lower priority, the copy lets the RX channel in after each of its blocks, long before the next
     /// byte arrives, so no read fails. Before a copy had blocks, it kept every other channel waiting until its end.
+    ///
+    /// The bus has a clock of its own: the I2C divides the one of the chip all the time, by 11 on the SLSTK3401A and by 13
+    /// on the SLSTK3701A, and a transfer starts with the next cycle of the result. How long that takes depends on what the
+    /// program did before, and the byte arrives that much later, while the copy starts where the test puts it. So a read
+    /// only meets the errata with the right delay and the right wait for the bus together. Left to itself, the wait
+    /// follows the delays of the sweep, in a pattern which changes with every build: with some builds, eight sweeps had
+    /// no such read at all. Hence a pause of a random length before each read.
     #[test]
     #[timeout(60)]
     fn read_while_a_copy_ends_as_a_byte_arrives(State { p, clocks, _enable }: State) {
@@ -365,8 +384,8 @@ mod tests {
         const BEFORE: u16 = 24;
         /// Bytes of the copy, as words with one descriptor: about as long as 19 pulses, with the time to start it
         const LENGTH: usize = COPY / 4;
-        /// How often all the moments are tried until one of them is the one of the errata. Once is enough on the SLSTK3401A,
-        /// and nearly always on the SLSTK3701A.
+        /// How often all the moments are tried until a read meets the errata. A sweep has about five such reads (1 to 10 in
+        /// 32 sweeps on the two kits), so the first one is nearly always enough.
         const SWEEPS: u32 = 8;
 
         let Bench {
@@ -380,12 +399,15 @@ mod tests {
         let (expected, _, byte) = calibrate(&mut i2c, &counter);
 
         // One read for each moment, with a copy on the channel
+        let mut random = Random(0);
         let mut sweep = |channel: &mut Channel<'static>| {
             let mut tally = Tally::default();
             // The copy starts 24 to 17 pulses before the end of the byte
             for delay in exact_delays(byte * 7 / 9) {
                 let (mut channel, mut to) = (Some(&mut *channel), Some(&mut memory[..LENGTH]));
                 let mut copying = None;
+                // Up to 33 cycles, which is more than one cycle of the bus clock
+                exact_delay(random.below(8), (random.below(4), 0));
                 let seen = read(&mut i2c, &counter, |pulses| {
                     if pulses >= SECOND - BEFORE {
                         if let (Some(channel), Some(to)) = (channel.take(), to.take()) {
