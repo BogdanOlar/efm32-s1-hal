@@ -192,8 +192,10 @@ which are open, and to the ones which are opened later.
   blinky, and up to 50 ms several times per second for a busy program. If it doesn't know when the CPU wakes up next, it tries for
   about 3 ms, 30 times per second. That's the case if no task waits for a time, and the time driver is the RTCC or runs at 1 kHz.
 - **Without probe:** this button is off at first. While it's on, that current isn't shown, and all the values are without it. The
-  script finds in the samples when the current rose and dropped, and replaces them with the sleep current right before or after. So
-  the line is flat there. The chip needs the current of an active CPU only until it would have fallen asleep.
+  script finds in the samples when the current rose and dropped during a sleep in EM2 or EM3, and replaces them with the sleep
+  current right before or after. So the line is flat there. If the probe was powered for the whole sleep, that's the usual current
+  of the last sleeps instead. Nothing is replaced in the first sleeps of a recording, as long as none of them has told how much a
+  sleeping chip needs. The chip needs the current of an active CPU only until it would have fallen asleep.
 - **Average:** with "Without probe", it's accurate to about 5 % or 2 µA, whichever is more. For a single wake-up, the error is up to
   0.2 µC on the EFM32PG1B and 2 µC on the EFM32GG11B. For exact values, leave out `<elf>`: the script doesn't access the chip at all
   then.

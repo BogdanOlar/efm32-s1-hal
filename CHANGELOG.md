@@ -29,6 +29,13 @@
 * Live view: the page says which time its values and its table are about. That's its first value now, and a selection
   has its range next to it, with buttons to end it and to bring it back into view. A selection which "Live" had moved
   out of sight still decided the values, and nothing but the name of the last one told.
+* Live view: "Without probe" no longer leaves the current of the debug probe in some sleeps in EM2 or EM3, nor shows the
+  sleep current in some sleeps in EM1. As long as the script didn't know yet when the CPU woke up again, it took every
+  sleep for one in EM2 or EM3, and the current next to the probe's time for the one of a sleeping chip. With a busy
+  program that was often the one of a sleep in EM1, which then replaced the current of the sleeps which the probe
+  covered as a whole: with such a program on the EFM32GG11B kit, 86 % of the time in EM2 which the probe had spoiled
+  stayed as high as measured. Now the program's own words tell the kind of each sleep, and the current of a sleeping
+  chip is the usual one of the last sleeps which could tell it.
 * Live view: the row of a LEUART stays on as long as its transmitter or its receiver keeps the chip in EM1. It ended
   with the first one of the two which did.
 * `profile::TraceBuffer<0>` is a compile error. It stored nothing, and the script of the live view stopped with a

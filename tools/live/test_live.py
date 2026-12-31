@@ -245,10 +245,139 @@ class Words(unittest.TestCase):
         for word in (self.T.WAKE_UP << 28 | 500, self.T.SLEEP_DEEP << 28 | 500):
             result.decode(word)
         self.assertTrue(result.is_waiting())
-        # Both are sleeps for everything else
-        self.assertEqual(len(result.waiting), 2)
+        # Both are sleeps for everything else, which know their kind before the wake-up tells it
+        self.assertEqual([period["is_deep_next"] for period in result.waiting], [False, True])
         result.decode(self.T.WAKE_UP_DEEP << 28 | 1)
         self.assertFalse(result.is_waiting())
+
+
+class WithoutProbe(unittest.TestCase):
+    """What the current would have been without the debug probe, in the sleeps of a chip which needs 8 mA while it's active, 5 mA
+    in EM1 and 0.02 mA in EM2
+    """
+
+    ACTIVE, EM1, DEEP = 8.0, 5.0, 0.02
+    # In EM2 with the probe, which keeps the clocks running
+    COVERED = 5.7
+
+    def measured(self, *levels):
+        """A trace on the clock of this computer, whose current had these values in mA, each for a number of ms. Then the chip
+        was active for a long time
+        """
+        probe = types.SimpleNamespace(write_channel=lambda channel, data: True)
+        current = live.Current(probe, live.Recording())
+        for ms, level in (*levels, (300, self.ACTIVE)):
+            current.samples.extend([level] * round(10 * ms))
+        current.rate, current.starts, current.block_size = 10_000, [0], len(current.samples)
+        result = trace()
+        result.current, result.from_host = current, lambda moment: moment
+        return result
+
+    def sent(self, result):
+        """The bars of the probe, and what replaces the current: from when to when, and with how many mA"""
+        messages = [json.loads(message) for _, message in result.recording.messages]
+        return tuple([message[key] for message in messages if key in message] for key in ("probe", "without"))
+
+    def check(self, result, bars, without):
+        """Compare what was sent. The samples tell when the probe was turned on and off, to within two of them"""
+        for found, expected in zip(self.sent(result), (bars, without), strict=True):
+            self.assertEqual(len(found), len(expected), found)
+            for this, other in zip(found, expected):
+                for value, right in zip(this, other, strict=True):
+                    self.assertAlmostEqual(value, right, delta=200 if right > 100 else 1e-6, msg=found)
+
+    def test_rise(self):
+        result = self.measured((2, 3.0), (3, self.DEEP), (0.1, self.ACTIVE), (2, self.DEEP), (5, self.EM1))
+        # A short peak is no rise, and the current may drop first
+        self.assertEqual(result.current.rise_after(1_000, 6_000), 6_000)
+        self.assertEqual(result.current.rise_after(1_000, 20_000), 7_000)
+
+    def test_undisturbed_sleep(self):
+        """A sleep which the probe left alone tells what a sleeping chip needs, and a single unusual one changes nothing"""
+        result = self.measured((10, self.ACTIVE), (10, self.DEEP))
+        result.send_powered(10_000, True, 20_000, 19_300)
+        self.assertAlmostEqual(result.deep_current, self.DEEP)
+        self.check(result, [], [])
+        for level in (0.02, 0.02, 0.26):
+            result.learn(level)
+        self.assertAlmostEqual(result.deep_current, self.DEEP)
+        for level in (0.26, 0.26):
+            result.learn(level)
+        self.assertAlmostEqual(result.deep_current, 0.26)
+
+    def test_sleep_in_em1(self):
+        """Seen with the demo: such a sleep was taken for one in EM2 as long as its wake-up wasn't known. Its current was then
+        the sleep current, also for the sleeps in EM2 after it which the probe covered
+        """
+        awake, probe = (1, self.ACTIVE), 0.5
+        result = self.measured((10, self.ACTIVE), (10, self.DEEP), awake, (14, self.EM1 + probe), (5, self.EM1), awake, (9, self.COVERED))
+        result.send_powered(10_000, True, 20_000, 19_300)
+        # The CPU fell asleep in the middle of a read, and the script didn't come again for a while
+        result.end, result.sent, result.powered = 21_000, {"is_deep_next": False}, [(20_500, 35_000)]
+        result.send_guess()
+        self.check(result, [[20_500, 35_000]], [])
+        self.assertAlmostEqual(result.deep_current, self.DEEP)
+        result.send_powered(21_000, False, 40_000, 39_300)
+        # The probe was powered for the whole next sleep, which is one in EM2
+        result.powered = [(40_500, 55_000)]
+        result.send_powered(41_000, True, 50_000, 49_300)
+        self.check(result, [[20_500, 35_000], [40_500, 50_000]], [[41_300, 49_300, self.DEEP]])
+
+    def test_guess(self):
+        """Without a wake-up, the current tells until when the chip slept. That's only a guess, which the wake-up replaces"""
+        result = self.measured((10, self.ACTIVE), (3, 3.0), (6, self.DEEP), (1, self.ACTIVE), (200, self.EM1))
+        # The program waited to be read before it fell asleep
+        result.end, result.sent, result.powered = 10_000, {"is_deep_next": True, "waited": 3_000}, [(9_000, 13_000)]
+        result.send_guess()
+        # Not the current of the sleep in EM1 which followed, nor until then
+        self.check(result, [[9_000, 13_000]], [[10_300, 13_000, self.DEEP]])
+        self.assertIsNone(result.deep_current)
+        result.send_powered(10_000, True, 19_000, 18_300)
+        # The bar isn't sent again
+        self.check(result, [[9_000, 13_000]], [[10_300, 13_000, self.DEEP]] * 2)
+        self.assertAlmostEqual(result.deep_current, self.DEEP)
+
+    def test_guess_which_was_wrong(self):
+        """The CPU woke up while the probe was powered: the sleep after that gets its part of the time, and no second bar"""
+        awake = (1, self.ACTIVE)
+        result = self.measured((10, self.ACTIVE), (10, self.DEEP), awake, (19, 5.5), awake, (4, self.COVERED), (10, self.DEEP))
+        result.send_powered(10_000, True, 20_000, 19_300)
+        result.end, result.sent, result.powered = 21_000, {"is_deep_next": False}, [(20_500, 45_000)]
+        result.send_guess()
+        result.send_powered(21_000, False, 40_000, 39_300)
+        result.send_powered(41_000, True, 55_000, 54_300)
+        self.check(result, [[20_500, 45_000]], [[41_300, 45_000, self.DEEP]])
+
+    def test_short_sleep(self):
+        """What replaces the current stays inside the sleep, also if the current never was as low as that in it"""
+        result = self.measured((10, self.ACTIVE), (0.4, self.DEEP), (2.2, 3.0))
+        result.learn(self.DEEP)
+        result.powered = [(10_400, 12_200)]
+        result.send_powered(10_000, True, 13_000, 12_300)
+        self.check(result, [[10_400, 12_200]], [[10_400, 12_300, self.DEEP]])
+
+    def test_probe_which_keeps_the_chip_up(self):
+        """A chip with a crystal keeps it running for a whole sleep if the probe is still powered when the CPU falls asleep. The
+        clock of this computer isn't exact enough to tell whether it was
+        """
+        result = self.measured((10, self.ACTIVE), (15, 2.6))
+        result.learn(self.DEEP)
+        result.powered = [(5_000, 9_900)]
+        result.send_powered(10_000, True, 25_000, 24_300)
+        self.check(result, [[5_000, 25_000]], [[10_300, 24_300, self.DEEP]])
+        # Such a sleep doesn't tell what a sleeping chip needs
+        self.assertAlmostEqual(result.deep_current, self.DEEP)
+
+    def test_before_the_first_wake_up(self):
+        """Nothing is known about that time, not even whether the CPU slept"""
+        kinds = live.Trace
+        awake, asleep = (kinds.WAKE_UP_DEEP, (0, 8), (0, 20)), (kinds.SLEEP_DEEP, (3, 8), (500, 20))
+        result = Words().decoded((kinds.STAMP, (1000, 28)), (kinds.TICK, (5000, 28)), awake, asleep)
+        current = self.measured((5, self.DEEP), (10, 3.0), (4.5, self.DEEP), (0.5, self.ACTIVE), (10, self.DEEP)).current
+        result.current, result.from_host, result.powered = current, lambda moment: moment, [(5_000, 15_000)]
+        result.send_period(result.waiting[0], 20_000)
+        self.check(result, [[5_000, 15_000]], [])
+        self.assertIsNone(result.deep_current)
 
 
 class FakeProbe:
