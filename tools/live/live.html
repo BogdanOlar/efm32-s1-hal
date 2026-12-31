@@ -42,6 +42,15 @@ button:focus-visible, canvas:focus-visible { outline: 2px solid var(--current); 
 #tiles dl { margin: 0; min-width: 96px; }
 #tiles dt { color: var(--ink-2); font-size: 12px; }
 #tiles dd { margin: 0; font-size: 22px; font-weight: 600; }
+/* What all the values and the table are about. With a selection, it has the colour of the markers */
+#scope { display: flex; align-items: flex-end; gap: 12px; margin-left: -13px; padding-left: 10px; border-left: 3px solid transparent; }
+#scope.selected { border-left-color: var(--current); }
+#scope.selected dt { color: var(--ink); font-weight: 600; }
+#scope-detail { display: flex; flex-direction: column; gap: 4px; padding-bottom: 4px; font-size: 12px; color: var(--ink-2); }
+#scope-detail[hidden] { display: none; }
+#scope-detail div { display: flex; gap: 6px; }
+#scope button { font-size: 12px; padding: 1px 8px; }
+#values { display: contents; }
 #plot { position: relative; flex: 1 0 280px; background: var(--surface); border-radius: 8px; overflow: hidden; }
 canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; cursor: crosshair; }
 #tip, #hint {
@@ -78,9 +87,21 @@ th:first-child, td:first-child { text-align: left; min-width: 160px; }
   <div id="status" role="status">Connecting</div>
 </header>
 <div id="hint" role="tooltip" hidden></div>
-<section id="tiles" aria-label="Values of the visible or selected time"></section>
+<section id="tiles" aria-label="Values of the visible or selected time">
+  <div id="scope">
+    <dl><dt id="scope-name">Visible time</dt><dd id="scope-time"></dd></dl>
+    <div id="scope-detail" hidden>
+      <span id="scope-where"></span>
+      <div>
+        <button id="deselect" data-hint="Ends the selection: the values and the table are then the ones of the visible time again (Esc key)">End selection</button>
+        <button id="show" data-hint="Moves the view to the selected time. The values and the table are the ones of the selection, also while it's out of sight">Show selection</button>
+      </div>
+    </div>
+  </div>
+  <div id="values"></div>
+</section>
 <div id="plot"><canvas id="canvas" tabindex="0" aria-label="Current, tasks and interrupts over time. The table below has the values"></canvas><div id="tip" hidden></div></div>
-<details><summary>Table: how long everything ran. Drag to select a time, drag a marker or press Shift to change it, scroll to zoom, scroll sideways or drag the time axis to move</summary><table>
+<details><summary>Table: how long everything ran in <span id="table-scope">the visible time</span>. Drag to select a time, drag a marker or press Shift to change it, scroll to zoom, scroll sideways or drag the time axis to move</summary><table>
   <thead><tr><th>Name</th><th>Share of the time</th><th>Total</th><th>Runs</th><th>Average</th><th>Longest</th></tr></thead><tbody id="rows"></tbody>
 </table></details>
 
@@ -292,16 +313,17 @@ for (const id of ["linear", "log"]) $(id).onclick = () => {
 };
 
 /// What a button does, while it's pointed at, or was reached with the keyboard
-let hintTimer = 0;
+let hintTimer = 0, hintButton = null;
 function showHint(button) {
   const hint = $("hint"), box = button.getBoundingClientRect();
+  hintButton = button;
   hint.textContent = button.dataset.hint;
   hint.hidden = false;
   hint.style.left = `${Math.max(8, Math.min(box.left, innerWidth - hint.offsetWidth - 8))}px`;
   hint.style.top = `${box.bottom + 6}px`;
 }
-function hideHint() { clearTimeout(hintTimer); $("hint").hidden = true; }
-for (const button of document.querySelectorAll("header button")) {
+function hideHint() { clearTimeout(hintTimer); $("hint").hidden = true; hintButton = null; }
+for (const button of document.querySelectorAll("header button, #scope button")) {
   button.setAttribute("aria-description", button.dataset.hint);
   button.onpointerenter = () => { hideHint(); hintTimer = setTimeout(showHint, 300, button); };
   button.onfocus = () => { if (button.matches(":focus-visible")) showHint(button); };
@@ -350,6 +372,26 @@ function place(x, y, isFree) {
   return !isFree && (closestEdge(row?.lanes ?? [], x) ?? closestEdge(placedRows.flatMap((row) => row.lanes), x)) || { time: toTime(x) };
 }
 
+/// On which side of the view the whole selection is: -1 is before it, 1 after it, and 0 if a part of it is visible, or there is none
+const selectionSide = () => !selection ? 0 : selection[1] < end - span ? -1 : selection[0] > end ? 1 : 0;
+/// The arrow at the edge of the plot which stands for a selection on that side
+const ARROW = 14;
+const arrowLeft = (side) => side < 0 ? LEFT : width - RIGHT - ARROW;
+function isOnArrow({ x, y }) {
+  const side = selectionSide();
+  return side !== 0 && y <= TOP + 10 && x >= arrowLeft(side) - 2 && x <= arrowLeft(side) + ARROW + 2;
+}
+/// Move the view to the selection, and zoom out if it doesn't fit
+function showSelection() {
+  const [from, to] = selection;
+  setLive(false);
+  if (to - from > 0.8 * span) setSpan(2 * (to - from));
+  end = (from + to) / 2 + span / 2;
+  update();
+}
+$("show").onclick = showSelection;
+$("deselect").onclick = () => { selection = drag = null; update(); };
+
 /// What the pointer moves: the time axis, or one of the two markers. The other marker stays at `fixed`
 let drag = null;
 function moveMarker({ offsetX: x, offsetY: y, ctrlKey }) {
@@ -360,6 +402,7 @@ canvas.onpointerdown = (event) => {
   if (event.button !== 0) return;
   canvas.setPointerCapture(event.pointerId);
   const { offsetX: x, offsetY: y } = event, marker = markerAt({ x, y });
+  if (isOnArrow({ x, y })) { showSelection(); return; }
   // The data would move away otherwise
   setLive(false);
   if (isOnAxis({ y })) drag = { isAxis: true, x };
@@ -545,6 +588,15 @@ function drawMarkers(bottom) {
     context.beginPath(); context.roundRect(left, 2, 11, 18, n ? [0, 4, 4, 0] : [4, 0, 0, 4]); context.fill();
     context.fillStyle = colors.surface; context.fillRect(left + 3, 7, 1, 8); context.fillRect(left + 6, 7, 1, 8);
   });
+  // The values are still the ones of a selection which is out of sight: an arrow at the edge tells on which side it is
+  const side = selectionSide();
+  if (side) {
+    const left = arrowLeft(side), tip = left + ARROW / 2 + 2 * side;
+    context.fillStyle = pointer && isOnArrow(pointer) ? colors.ink : colors.current;
+    context.beginPath(); context.roundRect(left, 2, ARROW, 18, 4); context.fill();
+    context.strokeStyle = colors.surface; context.lineWidth = 2; context.lineCap = context.lineJoin = "round";
+    context.beginPath(); context.moveTo(tip - 4 * side, 7); context.lineTo(tip, 11); context.lineTo(tip - 4 * side, 15); context.stroke();
+  }
   // The bar to which it goes
   const lane = drag?.marker?.lane, row = lane && placedRows.find((row) => row.lanes.includes(lane));
   if (!row) return;
@@ -620,7 +672,8 @@ function showTip(lines, top) {
 
 function drawPointer(bottom) {
   const isAxis = drag ? drag.isAxis : pointer && isOnAxis(pointer), isMarker = drag ? drag.hasMoved : pointer && markerAt(pointer) !== null;
-  canvas.style.cursor = isAxis ? drag ? "grabbing" : "grab" : isMarker ? "ew-resize" : "crosshair";
+  const isArrow = !drag && pointer && isOnArrow(pointer);
+  canvas.style.cursor = isArrow ? "pointer" : isAxis ? drag ? "grabbing" : "grab" : isMarker ? "ew-resize" : "crosshair";
   const x = drag?.marker ? toX(drag.marker.time) : pointer?.x;
   $("tip").hidden = !pointer || x < LEFT || x > width - RIGHT || !latest() || isAxis && drag;
   if ($("tip").hidden) return;
@@ -644,13 +697,26 @@ function drawPointer(bottom) {
 /// The values above and below the plot, which change more slowly, so that they can be read
 function update() {
   const [from, to] = selection ?? [end - span, end];
+  // First of all, what the values and the table are about: a selection also is while the view has moved on
+  $("scope").classList.toggle("selected", !!selection);
+  $("scope-name").textContent = selection ? "Selected time" : "Visible time";
+  $("scope-time").textContent = duration(to - from);
+  $("scope-detail").hidden = !selection;
+  if (selection) {
+    const isInView = from >= end - span && to <= end, places = Math.min(6, Math.max(3, Math.ceil(-Math.log10((to - from) / 1e6)) + 1));
+    const where = isInView ? "" : selectionSide() ? ", out of sight" : ", partly out of sight";
+    $("scope-where").textContent = `${(from / 1e6).toFixed(places)} s to ${(to / 1e6).toFixed(places)} s${where}`;
+    $("show").hidden = isInView;
+  }
+  // A button which is gone gets no event that the pointer has left it
+  if (hintButton && !hintButton.offsetParent) hideHint();
+  $("table-scope").textContent = `the ${selection ? "selected" : "visible"} ${duration(to - from)}`;
   const now = measure(from, to);
   const tiles = now ? [
     ["Average current", current(now.average)], ["Highest", current(now.max)], ["Charge", charge(now.average * now.time)],
     ["Energy", energy(now.average * now.time * now.volts)], ["Supply", `${now.volts.toFixed(2)} V`],
   ] : [];
-  tiles.push([selection ? "Selected time" : "Visible time", duration(to - from)]);
-  $("tiles").replaceChildren(...tiles.map(([name, value]) => {
+  $("values").replaceChildren(...tiles.map(([name, value]) => {
     const tile = document.createElement("dl"), label = document.createElement("dt"), number = document.createElement("dd");
     label.textContent = name; number.textContent = value;
     tile.append(label, number);

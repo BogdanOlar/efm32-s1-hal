@@ -26,6 +26,9 @@
 * Live view: no events are lost any more with a program which writes them all the time, such as 3000 per second into a
   `TraceBuffer<1024>`. The script sometimes waited for half a second until its next read, after one which found next to
   nothing new a few milliseconds after the one before.
+* Live view: the page says which time its values and its table are about. That's its first value now, and a selection
+  has its range next to it, with buttons to end it and to bring it back into view. A selection which "Live" had moved
+  out of sight still decided the values, and nothing but the name of the last one told.
 * Live view: the row of a LEUART stays on as long as its transmitter or its receiver keeps the chip in EM1. It ended
   with the first one of the two which did.
 * `profile::TraceBuffer<0>` is a compile error. It stored nothing, and the script of the live view stopped with a

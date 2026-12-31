@@ -165,10 +165,14 @@ A sleep in EM1 which is shorter than 1000 cycles isn't shown.
 | Move in time             | Drag the bar with the times, scroll sideways, or use the arrow keys                      |
 | Measure a part           | Drag across the plot: the values at the top are the ones of this part. Esc ends it       |
 | Change this part         | Drag one of its two markers. Or hold Shift and click: the closer marker comes there      |
+| Find this part again     | "Show selection", or the arrow at the edge of the plot, when the view has moved on       |
 | See the sleep current    | "Log"                                                                                    |
 | Hide the debug probe     | "Without probe": all the values are without its current then, see [below](#accuracy)     |
 | See exact values         | Point at them                                                                            |
 | List all run times       | Open the table at the bottom                                                             |
+
+The first value at the top tells what all the others and the table are about: the visible time, or the selected one, which then
+has a blue line next to it. A selection stays until it's ended, also while "Live" moves the view on, and the values stay its ones.
 
 The markers snap to the start or the end of a bar, first of one in the row of the pointer, then of any other. The box next to the
 pointer names it, such as "start of LETIMER0". So to measure the period of an interrupt, drag along its row from one bar to the next.
