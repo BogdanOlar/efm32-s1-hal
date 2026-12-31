@@ -241,13 +241,23 @@ impl Channel<'_> {
     /// has ended, its buffers are no longer borrowed, but the channel still has their addresses.
     pub unsafe fn enable(&self) {
         HfUser::Dma(self.id as u8).start();
-        self.peri.regs().chen().sc_set(self.id.mask());
+        self.set_chen();
     }
 
     /// Disable the DMA channel, which pauses its transfer
     pub fn disable(&self) {
+        // Before the channel: the interrupt handler would take one which is still marked for one which has failed
+        irq::disabled(self.id);
         self.peri.regs().chen().sc_clear(self.id.mask());
         HfUser::Dma(self.id as u8).stop();
+    }
+
+    /// Enable the channel, and mark it for the interrupt handler, which finds the channels that have failed with the mark
+    fn set_chen(&self) {
+        critical_section::with(|cs| {
+            self.peri.regs().chen().sc_set(self.id.mask());
+            irq::enabled(cs, self.id);
+        });
     }
 
     /// Get channel busy
@@ -345,7 +355,11 @@ impl Channel<'_> {
     /// to accessible memory, transfer size does not exceed buffer bounds, link (if it exists) points to a valid
     /// descriptor list, etc).
     pub unsafe fn link_load(&self) {
-        self.peri.regs().linkload().write(|w| w.0 = self.id.mask());
+        // This also enables the channel (RM 7.6.11)
+        critical_section::with(|cs| {
+            self.peri.regs().linkload().write(|w| w.0 = self.id.mask());
+            irq::enabled(cs, self.id);
+        });
     }
 
     /// Write a descriptor to the channel DMA descriptor registers.
@@ -637,7 +651,7 @@ impl Channel<'_> {
     pub(crate) fn start_now(&mut self) {
         // The channel may have registered a request for a byte which the CPU has taken
         self.clear_requests();
-        self.peri.regs().chen().sc_set(self.id.mask());
+        self.set_chen();
     }
 
     /// Disable the DMA transfer.

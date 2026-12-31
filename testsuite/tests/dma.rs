@@ -11,11 +11,14 @@ efm32_s1_hal::bind_interrupts!(struct Irqs {
 mod tests {
     use crate::Irqs;
     use defmt::{assert, assert_eq, unwrap};
-    use efm32_s1_hal::dma::{
-        self,
-        descriptor::Descriptor,
-        transfer::{ChannelTransfer, TransferParams},
-        ChReqSel, Dma, Word,
+    use efm32_s1_hal::{
+        dma::{
+            self,
+            descriptor::Descriptor,
+            transfer::{ChannelTransfer, MemoryTransferParams, TransferParams},
+            ChReqSel, Dma, Word,
+        },
+        pac::LDMA,
     };
     use testsuite::{
         buf::{Buf, Pattern},
@@ -258,6 +261,90 @@ mod tests {
             "got {}",
             result
         );
+    }
+
+    /// Two channels which fail before the interrupt handler runs both get their error, although the DMA only names the
+    /// one which has failed last (`STATUS.CHERROR`)
+    #[test]
+    #[timeout(5)]
+    fn two_errors(mut dma: Dma<'static>) {
+        type Transfer<'t> = ChannelTransfer<'t, MemoryTransferParams<'t, u8>>;
+
+        fn check(transfers: &mut [Transfer<'_>; 3], case: (bool, bool)) {
+            // They are all over
+            let results = transfers
+                .each_mut()
+                .map(|transfer| (0..100).find_map(|_| transfer.try_resolve()));
+            let failed = Some(Err(dma::Error::Transfer));
+            assert_eq!(results, [failed, failed, Some(Ok(()))], "{}", case);
+        }
+
+        // SAFETY: only the DMA accesses the slice, which is what the test is for
+        let unmapped = unsafe { core::slice::from_raw_parts(chip::UNMAPPED as *const u8, 4) };
+        let (mut a, mut b, mut c) = ([0u8; 4], [0u8; 4], [0u8; 4]);
+
+        // The results are taken before the interrupt handler can run, or after it
+        for with_handler in [false, true] {
+            for is_swapped in [false, true] {
+                let (first, second) = match is_swapped {
+                    false => (&mut dma.ch0, &mut dma.ch1),
+                    true => (&mut dma.ch1, &mut dma.ch0),
+                };
+                let mut transfers = critical_section::with(|_| {
+                    let mut transfers = [
+                        unwrap!(first.memory_transfer(unmapped, &mut a)),
+                        unwrap!(second.memory_transfer(unmapped, &mut b)),
+                        // A good one next to them
+                        unwrap!(dma.ch2.memory_transfer(&PATTERN[..4], &mut c)),
+                    ];
+                    cortex_m::asm::delay(1_000);
+                    if !with_handler {
+                        check(&mut transfers, (with_handler, is_swapped));
+                    }
+                    transfers
+                });
+                if with_handler {
+                    check(&mut transfers, (with_handler, is_swapped));
+                }
+                drop(transfers);
+                assert_eq!(c, PATTERN[..4]);
+
+                // No error is left for the next transfers
+                assert!(!LDMA.if_().read().error());
+                for channel in [&mut dma.ch0, &mut dma.ch1] {
+                    c = [0; 4];
+                    unwrap!(wait(unwrap!(
+                        channel.memory_transfer(&PATTERN[4..8], &mut c)
+                    )));
+                    assert_eq!(c, PATTERN[4..8]);
+                }
+            }
+        }
+    }
+
+    /// The error of a transfer which was cancelled before the interrupt handler ran isn't taken for the one of the next
+    /// transfer of its channel, which is still on its way then
+    #[test]
+    #[timeout(5)]
+    fn error_of_a_cancelled_transfer(mut dma: Dma<'static>) {
+        /// Bytes, which take the DMA longer than the interrupt handler needs to run
+        const LEN: usize = BLOCK + 1;
+        let buf = static_buf();
+        // SAFETY: only the DMA accesses the slice, which is what the test is for
+        let unmapped = unsafe { core::slice::from_raw_parts(chip::UNMAPPED as *const u8, 4) };
+        let mut small = [0u8; 4];
+
+        let dst = &mut buf.clear()[..LEN];
+        let transfer = critical_section::with(|_| {
+            let failed = unwrap!(dma.ch0.memory_transfer(unmapped, &mut small));
+            cortex_m::asm::delay(1_000);
+            // Nobody has looked at its result
+            drop(failed);
+            unwrap!(dma.ch0.memory_transfer(&PATTERN[..LEN], dst))
+        });
+        assert_eq!(wait(transfer), Ok(()));
+        buf.check("after an error", 0..LEN, |i| PATTERN[i]);
+        assert!(!LDMA.if_().read().error());
     }
 
     #[cfg(feature = "efemb")]

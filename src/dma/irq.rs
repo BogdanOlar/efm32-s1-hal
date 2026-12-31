@@ -20,6 +20,10 @@ static IRQ_CHANNELS: Mutex<RefCell<[Option<TransferResult>; CHANNEL_COUNT]>> =
 /// Channels with an ongoing transfer, one bit each. The interrupt handler only reports the results of these channels
 static ARMED: AtomicU32 = AtomicU32::new(0);
 
+/// Channels which the driver has enabled, and not disabled since, one bit each. The hardware also disables a channel by
+/// itself: at the end of its transfer, and when it fails
+static ENABLED: AtomicU32 = AtomicU32::new(0);
+
 pub(crate) fn irq_ch_take(cs: CriticalSection, id: ChannelId) -> Option<TransferResult> {
     IRQ_CHANNELS.borrow(cs).borrow_mut()[id as usize].take()
 }
@@ -36,6 +40,17 @@ pub(crate) fn arm(id: ChannelId) {
 /// Stop reporting the results of the given channel's transfer
 pub(crate) fn disarm(id: ChannelId) {
     ARMED.fetch_and(!id.mask(), Ordering::AcqRel);
+}
+
+/// The driver enables the channel. To be called in the critical section which does that, so that the interrupt handler
+/// never takes a channel which isn't enabled yet for one which has failed
+pub(crate) fn enabled(_cs: CriticalSection, id: ChannelId) {
+    ENABLED.fetch_or(id.mask(), Ordering::AcqRel);
+}
+
+/// The driver disables the channel. To be called before that, for the same reason
+pub(crate) fn disabled(id: ChannelId) {
+    ENABLED.fetch_and(!id.mask(), Ordering::AcqRel);
 }
 
 /// Report the result of a channel's transfer, if it's armed
@@ -55,36 +70,43 @@ fn complete(id: ChannelId, result: TransferResult) {
     super::efemb::DMA_WAKERS[id as usize].wake();
 }
 
-/// Report the transfers of `channels` (one bit each) which are done or have failed, and clear their interrupt flags
-fn service(channels: u32) {
+/// Report the transfers of `channels` (one bit each) which are done, and the ones of `errors` which have failed, and clear
+/// their interrupt flags
+fn service(channels: u32, errors: u32) {
     let p = peripherals::Ldma::REGS;
+    let ids = || (0..CHANNEL_COUNT as u8).filter_map(ChannelId::from_u8);
 
-    // process any channel error
-    if p.if_().read().error()
-        && let Some(id) = ChannelId::from_u8(p.status().read().cherror())
-        && channels & id.mask() != 0
-    {
-        p.ifc().write(|w| {
-            w.0 = id.mask();
-            w.set_error(true)
-        });
-        complete(id, Err(Error::Transfer));
+    if p.if_().read().error() {
+        // The flag first: a channel which fails from here on sets it again
+        p.ifc().write(|w| w.set_error(true));
+        // `STATUS.CHERROR` only names the channel which has failed last, and several can fail before this runs. So the
+        // channels tell: the hardware has disabled the one of a failed transfer (`CHEN`), without the mark of one which
+        // is done (`CHDONE`). Measured, the manual doesn't tell (RM 7.3.5).
+        let enabled = ENABLED.load(Ordering::Acquire);
+        let failed = enabled & !p.chen().read().0 & !p.chdone().read().0;
+        for id in ids().filter(|id| failed & errors & id.mask() != 0) {
+            // Only once
+            disabled(id);
+            complete(id, Err(Error::Transfer));
+        }
+        // The other ones are for whoever looks at them
+        if failed & !errors != 0 {
+            p.ifs().write(|w| w.set_error(true));
+        }
     }
 
     // process channel done flags
     let flags = p.if_().read().0 & channels;
-    for id in (0..CHANNEL_COUNT as u8).filter_map(ChannelId::from_u8) {
-        if flags & id.mask() != 0 {
-            p.ifc().write(|w| w.0 = id.mask());
-            complete(id, Ok(()));
-        }
+    for id in ids().filter(|id| flags & id.mask() != 0) {
+        p.ifc().write(|w| w.0 = id.mask());
+        complete(id, Ok(()));
     }
 }
 
 /// Do the work of the interrupt handler for one channel, for a program which can't wait for the interrupt: inside a critical
 /// section, or in another interrupt handler
 pub(crate) fn poll(_cs: CriticalSection, id: ChannelId) {
-    service(id.mask());
+    service(id.mask(), id.mask());
 }
 
 /// LDMA interrupt handler, to be bound to the `LDMA` interrupt with [`crate::bind_interrupts!`]
@@ -100,10 +122,6 @@ impl interrupt::typelevel::Handler<interrupt::typelevel::LDMA> for InterruptHand
         let p = peripherals::Ldma::REGS;
         let all = (1 << CHANNEL_COUNT) - 1;
         // An error is always reported, since its interrupt can't be turned off for one channel
-        let failed = match p.if_().read().error() {
-            true => 1 << p.status().read().cherror(),
-            false => 0,
-        };
-        service((p.ien().read().0 & all) | failed);
+        service(p.ien().read().0 & all, all);
     }
 }
