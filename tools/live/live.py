@@ -490,6 +490,8 @@ class Trace:
     MAX_TASKS, OTHER_TASKS = 16, 255
     # What a word of the buffer is, in its upper 4 bits
     WAKE_UP, WAKE_UP_DEEP, SLEEP, TASK_START, TASK_END, INTERRUPT_START, INTERRUPT_END, STAMP, TICK, BLOCKERS, BLOCKER = range(1, 12)
+    # Word and bit of `emu::blockers` which stand for the guards: their word has their number, and their events the bit 0
+    GUARD = (3, 0)
     # The time of the events counts this many cycles of the core clock at once
     CYCLES = 16
     # DWT_CTRL, and the cycle counter after it. The J-Link library returns an old value if only the counter is read
@@ -561,7 +563,8 @@ class Trace:
         self.desynchronize()
         # Address of each task which ran so far, by its number in the events, and whether one of them is missing here
         self.tasks, self.has_new_task = [], False
-        # The rows of what keeps the chip in EM1 at the moment, and the changes of them while the CPU was "asleep"
+        # What keeps the chip in EM1 at the moment, each as its word and bit of `emu::blockers`, and the changes of their rows
+        # while the CPU was "asleep"
         self.blocking, self.early = set(), []
         # Moments on this computer, with the tick of the chip
         self.ticks = collections.deque(maxlen=60)
@@ -688,16 +691,22 @@ class Trace:
                 self.expected = self.next_read = host_time()
                 # Almost every change of the program moves them
                 handlers = self.program.handlers(0, 32)
-                if handlers and self.probe.read(self.program.vectors, 32) != handlers:
-                    self.probe.write(self.program.trace + self.READ_AT, 0)
-                    self.probe.power(False)
-                    self.program.trace = None
-                    self.recording.add({"status": "The program on the chip is another version than the ELF file: use --flash"})
+                if self.capacity == 0:
+                    self.give_up("The TraceBuffer of the program has no room for events: use one such as TraceBuffer<1024>")
+                elif handlers and self.probe.read(self.program.vectors, 32) != handlers:
+                    self.give_up("The program on the chip is another version than the ELF file: use --flash")
                 break
         self.powered.append((since, host_time()))
         if self.started and host_time() - self.started > 5e6:
             self.started = None
             self.recording.add({"status": "No events yet: is this the program on the chip, and does it call start_trace?"})
+
+    def give_up(self, status):
+        """The trace of this program can't be read: leave the program alone from now on, and say why"""
+        self.probe.write(self.program.trace + self.READ_AT, 0)
+        self.probe.power(False)
+        self.program.trace = None
+        self.recording.add({"status": status})
 
     def read_events(self):
         """Returns whether the CPU was awake"""
@@ -1177,8 +1186,7 @@ class Trace:
             self.send_powered(self.end, start, period["is_deep"], rise)
         for cycles, kind, value in period["events"]:
             if kind == self.BLOCKER:
-                name = "WakeGuard" if value >> 5 & 3 == 3 else self.blocker(value >> 5 & 3, value & 31)
-                changes += self.set_blocking(name, bool(value >> 7), at(cycles))
+                changes += self.set_blocking((value >> 5 & 3, value & 31), bool(value >> 7), at(cycles))
                 continue
             lane = self.task_lane(value) if kind in (self.TASK_START, self.TASK_END) else self.interrupt_lane(value)
             changes += [[lane, at(cycles), None] if kind in (self.TASK_START, self.INTERRUPT_START) else [lane, None, at(cycles)]]
@@ -1316,27 +1324,34 @@ class Trace:
         The program tells when each of them starts and ends. So this is only for the ones from before the first event, or from
         before some events were lost. The words are the ones of `emu::blockers`.
         """
-        names = []
-        for word, bits in enumerate(blockers[:3]):
-            names += [self.blocker(word, bit) for bit in range(26) if bits >> bit & 1]
+        sources = {(word, bit) for word, bits in enumerate(blockers[:3]) for bit in range(26) if bits >> bit & 1}
         if blockers[3:] and blockers[3]:
-            names.append("WakeGuard")
+            sources.add(self.GUARD)
         changes = []
-        for name in [name for name in self.blocking if name not in names]:
-            changes += self.set_blocking(name, False, asleep)
-        for name in names:
-            changes += self.set_blocking(name, True, asleep)
+        for source in sorted(self.blocking - sources):
+            changes += self.set_blocking(source, False, asleep)
+        for source in sorted(sources):
+            changes += self.set_blocking(source, True, asleep)
         return changes
 
-    def set_blocking(self, name, is_on, moment):
-        """The change of a row of what keeps the chip in EM1, if it starts or ends"""
-        if is_on == (name in self.blocking):
+    def set_blocking(self, source, is_on, moment):
+        """The change of a row of what keeps the chip in EM1, if it starts or ends with this word and bit of `emu::blockers`
+
+        A row can have more than one of them: the transmitter and the receiver of a LEUART share theirs, which is on as long as
+        one of the two is.
+        """
+        name = self.blocker(*source)
+        was_on = any(self.blocker(*other) == name for other in self.blocking)
+        self.blocking.add(source) if is_on else self.blocking.discard(source)
+        if was_on == any(self.blocker(*other) == name for other in self.blocking):
             return []
-        self.blocking.add(name) if is_on else self.blocking.discard(name)
-        return [[self.lane("blocker", name, name), moment, None] if is_on else [self.lane("blocker", name, name), None, moment]]
+        lane = self.lane("blocker", name, name)
+        return [[lane, None, moment] if was_on else [lane, moment, None]]
 
     def blocker(self, word, bit):
-        """Name of a bit of `REASONS` in `src/emu/mod.rs`"""
+        """Name of a bit of `REASONS` in `src/emu/mod.rs`, which is the one of its row"""
+        if word == self.GUARD[0]:
+            return "WakeGuard"
         if word == 0:
             return f"DMA channel {bit}"
         if word == 2:

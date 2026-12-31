@@ -205,6 +205,7 @@ powered and the LDMA is enabled (errata EMU_E209).
 | No events yet                                           | Use `--flash`: another program may be on the chip                      |
 | The program on the chip is another version              | Use `--flash`                                                          |
 | Something else runs on the chip, such as its bootloader | Press the reset button. It can happen on the EFM32GG11B after a reset  |
+| The TraceBuffer of the program has no room for events   | Give it a size, such as `TraceBuffer<1024>`                            |
 | Events lost: the buffer is too small                    | Make the `TraceBuffer` larger                                          |
 | Events lost: more than the debug probe can read         | The program has to wake up less often while it's being watched         |
 | Can't use port 8537                                     | Choose another one with `--port`                                       |

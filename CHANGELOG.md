@@ -5,6 +5,10 @@
 * Live view: no events are lost any more with a program which writes them all the time, such as 3000 per second into a
   `TraceBuffer<1024>`. The script sometimes waited for half a second until its next read, after one which found next to
   nothing new a few milliseconds after the one before.
+* Live view: the row of a LEUART stays on as long as its transmitter or its receiver keeps the chip in EM1. It ended
+  with the first one of the two which did.
+* `profile::TraceBuffer<0>` is a compile error. It stored nothing, and the script of the live view stopped with a
+  `ZeroDivisionError`: for such a program of the version 0.1.0, it now says what's wrong.
 * I2C over DMA: transfers no longer go wrong without an error while the DMA is busy with another channel, such as one which
   copies memory (`Channel::memory_transfer`). A write could end before its last one or two bytes, one of which was then sent
   in place of the address of the next transfer, or return `Ok` although the device hadn't acknowledged the last byte. A read

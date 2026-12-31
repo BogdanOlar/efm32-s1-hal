@@ -31,12 +31,15 @@ use embassy_time_driver::{TICK_HZ, now};
 /// Buffer for [`start_trace`], with the last `N` words
 ///
 /// An event takes one word, which are 4 bytes, and some take a second one. A wake-up in which one task runs takes about 6 words.
-/// `N` has to be a power of two. Of any other number, only the largest power of two in it is used.
+/// `N` has to be a power of two. Of any other number, only the largest power of two in it is used. A buffer without a word
+/// doesn't build.
 pub struct TraceBuffer<const N: usize>([AtomicU32; N]);
 
 impl<const N: usize> TraceBuffer<N> {
     /// Create an empty buffer
     pub const fn new() -> Self {
+        // The one of `core`: with the `defmt` feature, `assert!` isn't `const`
+        const { core::assert!(N > 0, "a `TraceBuffer` needs room for at least one word") };
         Self([const { AtomicU32::new(0) }; N])
     }
 }
