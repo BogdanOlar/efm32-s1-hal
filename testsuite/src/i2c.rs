@@ -249,12 +249,17 @@ impl State {
     fn edge(&mut self) {
         let gpio = pac::GPIO;
         let clear = |mask| gpio.ifc().write_value(Ifs(mask));
-        let flags = gpio.if_().read().0;
+        let mut flags = gpio.if_().read().0;
         let (scl, sda) = (self.scl.mask, self.sda.mask);
 
         if self.scl.is_high() {
+            // SCL can have risen since the flags were read
+            flags |= gpio.if_().read().0 & scl;
             if flags & scl != 0 {
-                clear(scl);
+                // An edge of SDA which is pending as well came first, while SCL was still low: after the I2C has held the
+                // bus, it sets SDA for the next bit shortly before it lets SCL rise. A START or STOP condition only comes
+                // 4 us after SCL has risen, which is after this handler unless it's that late.
+                clear(scl | flags & sda);
                 self.rise();
             } else if flags & sda != 0 {
                 clear(sda);

@@ -790,7 +790,12 @@ impl<'t, 'd, 'o, T: Instance, B: Bulk> Transaction<'t, 'd, 'o, T, B> {
         match self.phase {
             Phase::Transfer(direction) => {
                 ien.set_sstop(true);
-                ien.set_bushold(true);
+                // Not while the DMA moves the bytes. The I2C then only holds the bus for a device which doesn't acknowledge,
+                // which has its own flag, or for a DMA channel which is served late. `BUSHOLD` is set again at once as long
+                // as the bus is held, so the task would be polled without a pause until the channel is served. The DMA
+                // wakes the task when it's done.
+                ien.set_bushold(!is_busy);
+                ien.set_nack(is_busy);
                 if direction == Direction::Write {
                     ien.set_txbl(!is_busy && self.next_byte(direction));
                 }

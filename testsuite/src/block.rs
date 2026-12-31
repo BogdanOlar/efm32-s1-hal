@@ -20,6 +20,11 @@ pub fn polls() -> u32 {
     polls
 }
 
+/// Wake the task of the future which is running, as something else than its driver can at any time: it's polled once more
+pub fn wake() {
+    WOKEN.store(true, Ordering::Release);
+}
+
 /// Run a future, which is only polled again after its task was woken: it hangs if the driver forgets to
 ///
 /// Only one at a time.

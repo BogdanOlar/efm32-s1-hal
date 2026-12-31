@@ -140,7 +140,8 @@ impl Bulk for Channels<'_> {
             return 0;
         }
 
-        // No interrupt when it's done: the I2C has to send these bytes first, and has an interrupt for that
+        // The DMA wakes the task when it has moved the bytes, like at the end of every list. The I2C still has to send the
+        // last ones then, and only its own interrupts are enabled from there on.
         let descriptor = TransferDescriptor::new(
             Addr::Absolute(bytes.as_ptr().addr()),
             Addr::Absolute(regs.txdata().as_ptr().addr()),

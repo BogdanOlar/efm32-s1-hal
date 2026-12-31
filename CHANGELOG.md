@@ -11,6 +11,8 @@
   could acknowledge its last byte, so that the device sent one more, or return a byte twice.
 * I2C over DMA: a read now fails with `Error::Dma` if the hardware has stored a byte twice (errata I2C_E207). This needs a
   copy on a channel with a lower number than the RX channel of the I2C, see the documentation of `i2c::dma::I2c`.
+* I2C over DMA: the task sleeps while the bus waits for a DMA channel which is served late. It was polled without a pause
+  until then, which only cost time.
 * DMA: `Channel::memory_transfer` moves blocks of 32 units. A channel with a lower number is served after the current block,
   about 150 core clock cycles at most, and no longer after a whole descriptor of up to 2048 units. A UART receiver on such a
   channel then loses no bytes during a copy, up to 1/8 of its clock. A copy takes 2 to 4 % longer.
