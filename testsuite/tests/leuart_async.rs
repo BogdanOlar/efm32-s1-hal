@@ -130,11 +130,34 @@ mod tests {
         }
     }
 
-    /// Send and receive at the same time, more than fits in the buffer
+    /// Send and receive at the same time, more than fits in the buffer, also after a change of the baud rate or of the
+    /// format
     #[test]
     #[timeout(10)]
     async fn transfer(clocks: Clocks) {
         const COUNT: usize = 150;
+
+        async fn check(uart: &mut hal::LeUart<'_, LeUart>) {
+            let (tx, rx) = uart.split_ref();
+            join(
+                async {
+                    unwrap!(tx.write_all(&PATTERN[..COUNT]).await);
+                    unwrap!(tx.flush().await);
+                },
+                async {
+                    let mut count = 0;
+                    while count < COUNT {
+                        let mut bytes = [0; 10];
+                        let new = unwrap!(rx.read(&mut bytes).await);
+                        assert!(new > 0);
+                        assert_eq!(bytes[..new], PATTERN[count..count + new]);
+                        count += new;
+                    }
+                },
+            )
+            .await;
+            assert_eq!(uart.read_ready(), Ok(false));
+        }
 
         let buffer = buffer!(32);
         for with_dma in WITH_DMA {
@@ -147,26 +170,24 @@ mod tests {
                 };
                 unwrap!(uart.flush().await);
                 uart.set_baud(baud);
-                let (tx, rx) = uart.split_ref();
-                join(
-                    async {
-                        unwrap!(tx.write_all(&PATTERN[..COUNT]).await);
-                        unwrap!(tx.flush().await);
-                    },
-                    async {
-                        let mut count = 0;
-                        while count < COUNT {
-                            let mut bytes = [0; 10];
-                            let new = unwrap!(rx.read(&mut bytes).await);
-                            assert!(new > 0);
-                            assert_eq!(bytes[..new], PATTERN[count..count + new]);
-                            count += new;
-                        }
-                    },
-                )
-                .await;
-                assert_eq!(uart.read_ready(), Ok(false));
+                check(&mut uart).await;
             }
+
+            // A parity bit for both halves, which takes longer
+            uart.set_baud(baud(&clocks));
+            let mut ticks = [0; 2];
+            for (parity, ticks) in [Parity::None, Parity::Even].into_iter().zip(&mut ticks) {
+                unwrap!(uart.flush().await);
+                uart.set_config(&loopback().with_parity(parity));
+                let start = Instant::now();
+                check(&mut uart).await;
+                *ticks = start.elapsed().as_ticks();
+            }
+            info!("10 and 11 bits: {} ticks", ticks);
+            // 10 % more
+            assert!(ticks[1] * 100 > ticks[0] * 105 && ticks[1] * 100 < ticks[0] * 115);
+            unwrap!(uart.flush().await);
+            uart.set_config(&loopback());
 
             // Nothing arrives any more
             let mut bytes = [0; 10];

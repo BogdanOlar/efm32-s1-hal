@@ -344,6 +344,65 @@ mod tests {
         }
     }
 
+    /// While another channel copies memory, the DMA serves the ones of the SPI late, or not at all. Whenever the copy
+    /// starts, the transfer still ends, and receives what it has sent
+    #[test]
+    #[timeout(20)]
+    fn while_the_dma_copies(spis: Spis) {
+        /// Bytes which the DMA copies. That takes longer than the transfers of the SPI
+        const COPY: usize = 4_096;
+        const LENGTH: usize = 16;
+        #[repr(align(4))]
+        struct Aligned([u8; COPY]);
+        static SOURCE: Aligned = Aligned([0x5A; COPY]);
+
+        drop(spis);
+        // SAFETY: the drivers of `init` are gone
+        let p = unsafe { Peripherals::steal() };
+        let dma = Dma::new(p.Ldma, Irqs);
+        let parts = Parts::new(
+            peri!(p, SPI0),
+            peri!(p, SPI0_CLK),
+            peri!(p, SPI0_TX),
+            peri!(p, SPI0_RX),
+        );
+        // The driver receives with the channel 1, and sends with the channel 3
+        let mut spi = Spi::new(parts, &spi::config(), dma.ch1, dma.ch3);
+        // A channel which is served before the ones of the SPI, one between them, and one after them
+        let mut others = [dma.ch0, dma.ch2, dma.ch4];
+        // On the stack: a static would take its place away from the other tests, which need it on a chip with a small RAM
+        let mut destination = Aligned([0; COPY]);
+
+        for divider in [1, 7] {
+            let one_byte = set_slow_clock(&mut spi, divider);
+            // Words with one descriptor, and bytes with two of them
+            for (length, offset) in [(COPY, 0), (COPY - 1, 1)] {
+                for (number, other) in others.iter_mut().enumerate() {
+                    // Until the transfer is over
+                    for delay in (0..(LENGTH as u32 + 4) * one_byte + 400).step_by(7) {
+                        let mut read = [0; LENGTH];
+                        let mut transfer = unwrap!(spi.transfer_nb(&mut read, &PATTERN[..LENGTH]));
+                        asm::delay(delay);
+                        let mut copy = unwrap!(other.memory_transfer(
+                            &SOURCE.0[offset..][..length],
+                            &mut destination.0[offset..][..length]
+                        ));
+                        let result = loop {
+                            if let Some(result) = transfer.try_resolve() {
+                                break result;
+                            }
+                        };
+                        drop(transfer);
+                        let case = (divider, length, number, delay);
+                        assert!(result.is_ok(), "{}: {}", case, result);
+                        assert!(read == PATTERN[..LENGTH], "{}: {}", case, read);
+                        while copy.try_resolve().is_none() {}
+                    }
+                }
+            }
+        }
+    }
+
     #[cfg(feature = "efemb")]
     #[test]
     #[timeout(10)]

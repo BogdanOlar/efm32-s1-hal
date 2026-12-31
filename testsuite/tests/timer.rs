@@ -41,8 +41,8 @@ mod tests {
         gpio::{Level, Pull},
         timer::{
             pwm::{Prescaler, Pwm, Ticks},
-            CaptureEdge, CaptureEvent, ChannelConfig, ChannelMode, Config, FrequencyError,
-            Instance, Interrupt, Interrupts, Mode, Timer,
+            CaptureEdge, CaptureEvent, ChannelConfig, ChannelMode, ClockSource, Config,
+            FrequencyError, Instance, Interrupt, Interrupts, Mode, Timer,
         },
         Peripherals,
     };
@@ -561,6 +561,73 @@ mod tests {
     fn capture_pin(mut p: Peripherals) {
         check_capture!(p, TIMER_3CH: ch0 Cc0 TIMER_3CH_CC0, ch1 Cc1 TIMER_3CH_CC1);
         check_capture!(p, TIMER_4CH: ch2 Cc2 TIMER_4CH_CC2, ch3 Cc3 TIMER_4CH_CC3);
+    }
+
+    /// The clocks of a timer other than the one of the chip: the edges at the input of its channel 1, and the overflows
+    /// of the timer before it
+    #[test]
+    #[timeout(5)]
+    fn clock_sources(mut p: Peripherals) {
+        let pin = PinId::of(&peri!(p, TIMER_4CH_CC1));
+        for (edge, per_pulse) in [
+            (CaptureEdge::Rising, 1),
+            (CaptureEdge::Falling, 1),
+            (CaptureEdge::Both, 2),
+        ] {
+            let mut timer = Timer::new(
+                peri!(p, TIMER_4CH).reborrow(),
+                Irqs,
+                &Config {
+                    clock: ClockSource::Channel1,
+                    ..Default::default()
+                },
+            );
+            timer.channels.ch1.set_config(&ChannelConfig {
+                capture_edge: edge,
+                ..Default::default()
+            });
+            let input = peri!(p, TIMER_4CH_CC1).reborrow();
+            timer.channels.ch1.set_input_pin(input, Pull::Down);
+            settle();
+            timer.start();
+            for pulse in 1..=5 {
+                pin.pull(Level::High);
+                settle();
+                pin.pull(Level::Low);
+                settle();
+                assert_eq!(timer.count(), pulse * per_pulse, "{}", edge);
+            }
+        }
+
+        const TOP: u16 = 9_999;
+        let mut first = Timer::new(
+            peri!(p, TIMER_3CH).reborrow(),
+            Irqs,
+            &Config {
+                top: TOP,
+                interrupts: Interrupts::new(Interrupt::Overflow),
+                ..Default::default()
+            },
+        );
+        let mut second = Timer::new(
+            peri!(p, TIMER_4CH).reborrow(),
+            Irqs,
+            &Config {
+                clock: ClockSource::PreviousTimer,
+                ..Default::default()
+            },
+        );
+        TIMER0_CALLS.store(0, Ordering::Relaxed);
+        second.start();
+        first.start();
+        // At least this long
+        asm::delay(10 * u32::from(TOP) + u32::from(TOP) / 2);
+        first.stop();
+        // Its last interrupt
+        asm::delay(1_000);
+        let overflows = TIMER0_CALLS.load(Ordering::Relaxed);
+        assert!((10..100).contains(&overflows), "{}", overflows);
+        assert_eq!(u32::from(second.count()), overflows);
     }
 
     /// Both outputs of LETIMER0 have the same duty cycle, which stays the same if the frequency changes

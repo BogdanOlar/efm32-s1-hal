@@ -1,4 +1,4 @@
-//! PRS tests: the level of a pin reaches the timers through a PRS channel
+//! PRS tests: the level of a pin and the signals of a timer reach the timers through a PRS channel
 //!
 //! The pin is unconnected, and driven through its own pull resistor, like in `gpio.rs`.
 
@@ -9,6 +9,7 @@ efm32_s1_hal::bind_interrupts!(struct Irqs {
     GPIO_EVEN => efm32_s1_hal::gpio::exti::InterruptHandler;
     RTCC => efm32_s1_hal::rtcc::InterruptHandler;
     TIMER0 => efm32_s1_hal::timer::InterruptHandler<efm32_s1_hal::peripherals::Timer0>;
+    TIMER1 => efm32_s1_hal::timer::InterruptHandler<efm32_s1_hal::peripherals::Timer1>;
 });
 
 #[embedded_test::tests]
@@ -92,6 +93,73 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The signals of the timers: a PRS channel only has a pulse when the event of its signal happens, which the other
+    /// timer captures
+    #[test]
+    #[timeout(5)]
+    fn timer_signals(mut p: Peripherals) {
+        use prs::{TimerSignal, TimerSignal4};
+        use timer::{ChannelConfig, ChannelInput, ChannelMode, Config, Interrupt, Mode};
+
+        const TOP: u16 = 999;
+        let mut channels = Prs::new(p.Prs).split();
+
+        // One period of `$source`, up and down, with a compare match of one of its channels at a time. Each time,
+        // `$capture` watches one of the signals
+        macro_rules! check {
+            ($source:ident: $variant:ident, $capture:ident, $signals:ident, $($channel:ident $signal:ident),+) => {{
+                let mut capture = Timer::new(peri!(p, $capture).reborrow(), Irqs, &Config::default());
+                capture.channels.ch1.set_config(&ChannelConfig {
+                    mode: ChannelMode::Capture,
+                    input: ChannelInput::Prs(channels.ch5.id()),
+                    ..Default::default()
+                });
+                capture.start();
+
+                let signals = [$signals::Overflow, $signals::Underflow, $($signals::$signal),+];
+                for (mode, count, end) in [
+                    (Mode::Up, 0, $signals::Overflow),
+                    (Mode::Down, TOP, $signals::Underflow),
+                ] {
+                    $({
+                        let config = Config {
+                            mode,
+                            one_shot: true,
+                            count,
+                            top: TOP,
+                            ..Default::default()
+                        };
+                        let mut source = Timer::new(peri!(p, $source).reborrow(), Irqs, &config);
+                        source.channels.$channel.set_config(&ChannelConfig {
+                            mode: ChannelMode::Compare,
+                            ..Default::default()
+                        });
+                        source.channels.$channel.set_compare(TOP / 2);
+                        for signal in signals {
+                            channels.ch5.set_source(ChSource::$variant(signal));
+                            capture.clear_interrupt(Interrupt::Cc1);
+                            source.start();
+                            while source.is_running() {}
+                            // The pulse of the last event is still on its way to the other timer
+                            cortex_m::asm::delay(32);
+                            assert_eq!(
+                                capture.get_interrupt(Interrupt::Cc1),
+                                signal == end || signal == $signals::$signal,
+                                "{}, {}: {}",
+                                mode,
+                                stringify!($channel),
+                                signal
+                            );
+                        }
+                    })+
+                }
+            }};
+        }
+
+        check!(TIMER_3CH: Timer0, TIMER_4CH, TimerSignal, ch0 Cc0, ch1 Cc1, ch2 Cc2);
+        check!(TIMER_4CH: Timer1, TIMER_3CH, TimerSignal4, ch0 Cc0, ch1 Cc1, ch2 Cc2, ch3 Cc3);
     }
 
     /// The RTCC captures its counter on the selected edges

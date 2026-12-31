@@ -227,6 +227,9 @@ mod tests {
             LfBClockSource::LfRco,
             LfBClockSource::UlfRco,
             LfBClockSource::HfClkLe(HfClkLePrescaler::Div4),
+            // 20 or 25 MHz with the crystals of the boards. The library of the vendor divides by 4 above 32 MHz, but
+            // the manuals have no limit for this clock
+            LfBClockSource::HfClkLe(HfClkLePrescaler::Div2),
         ] {
             let clocks = Cmu::new(steal().Cmu).with_lfb_clk(source).freeze();
             let lfb = unwrap!(clocks.lfb_clk());

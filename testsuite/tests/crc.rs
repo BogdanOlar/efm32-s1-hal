@@ -58,6 +58,95 @@ mod tests {
         }
     }
 
+    /// Algorithms which the catalogue doesn't have: ones which reflect only the input or only the output, and polynomials
+    /// without the term 1, which the manual rules out (RM 24.3.1)
+    #[test]
+    fn other_algorithms(mut p: Peripherals) {
+        const fn lib16(
+            poly: u16,
+            init: u16,
+            xorout: u16,
+            refin: bool,
+            refout: bool,
+        ) -> crc::Algorithm<u16> {
+            crc::Algorithm {
+                width: 16,
+                poly,
+                init,
+                refin,
+                refout,
+                xorout,
+                check: 0,
+                residue: 0,
+            }
+        }
+        const fn lib32(init: u32, xorout: u32, refin: bool, refout: bool) -> crc::Algorithm<u32> {
+            crc::Algorithm {
+                width: 32,
+                poly: 0x04C1_1DB7,
+                init,
+                refin,
+                refout,
+                xorout,
+                check: 0,
+                residue: 0,
+            }
+        }
+        // The `crc` crate takes them for `'static`
+        static LIB16: [crc::Algorithm<u16>; 4] = [
+            lib16(0x1021, 0xFFFF, 0x0000, true, false),
+            lib16(0x8005, 0x0000, 0xFFFF, false, true),
+            lib16(0x8004, 0x0000, 0x0000, false, false),
+            lib16(0x1020, 0xFFFF, 0x0000, true, true),
+        ];
+        static LIB32: [crc::Algorithm<u32>; 2] = [
+            lib32(0xFFFF_FFFF, 0x0000_0000, true, false),
+            lib32(0x0000_0000, 0xFFFF_FFFF, false, true),
+        ];
+
+        let mut crc = Crc::new(p.Gpcrc.reborrow(), &algos::CRC_16_ARC);
+        for lib in &LIB16 {
+            let expected = crc::Crc::<u16>::new(lib);
+            crc.set_algorithm(&Algorithm::<u16>::new(
+                lib.poly, lib.init, lib.xorout, lib.refin, lib.refout,
+            ));
+            for data in TEST_DATA {
+                crc.update(data.as_bytes());
+                let expected = expected.checksum(data.as_bytes());
+                assert_eq!(
+                    crc.finalize(),
+                    expected,
+                    "{:#x}, {}, {} of '{}'",
+                    lib.poly,
+                    lib.refin,
+                    lib.refout,
+                    data
+                );
+            }
+        }
+        drop(crc);
+
+        let mut crc = Crc::new(p.Gpcrc.reborrow(), &algos::CRC_32_CKSUM);
+        for lib in &LIB32 {
+            let expected = crc::Crc::<u32>::new(lib);
+            crc.set_algorithm(&Algorithm::<u32>::new(
+                lib.init, lib.xorout, lib.refin, lib.refout,
+            ));
+            for data in TEST_DATA {
+                crc.update(data.as_bytes());
+                let expected = expected.checksum(data.as_bytes());
+                assert_eq!(
+                    crc.finalize(),
+                    expected,
+                    "{}, {} of '{}'",
+                    lib.refin,
+                    lib.refout,
+                    data
+                );
+            }
+        }
+    }
+
     /// The CRC is the same if the data comes in several calls of `update()`, also after an unfinished calculation with
     /// another algorithm
     #[test]
