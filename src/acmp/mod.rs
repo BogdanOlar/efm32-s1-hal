@@ -403,7 +403,7 @@ pub enum Interrupt {
 }
 
 /// Interrupt flags bitfield
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(transparent)]
 pub struct Interrupts(u32);
@@ -444,7 +444,7 @@ impl From<Interrupts> for u32 {
 }
 
 /// Acmp interrupts configuration
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct InterruptsConfig {
     /// Enable edge interrupts
@@ -456,7 +456,7 @@ pub struct InterruptsConfig {
 }
 
 /// Acmp config
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Config {
     /// Full Bias Current
@@ -478,7 +478,7 @@ pub struct Config {
 }
 
 /// Bias current level
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct BiasProg {
     bias: u8,
@@ -514,7 +514,7 @@ impl From<BiasProg> for u8 {
 ///
 /// **NOTE** high frequency changes can cause the ACMP performance to degrade. For such uses, such as quickly scanning
 /// through multiple channels or setting the ACMP to oscillate for capacitive sense, this bit should be set to `High`
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Accuracy {
     /// ACMP operates in low-accuracy mode but consumes less current.
@@ -534,7 +534,7 @@ impl From<Accuracy> for bool {
 }
 
 /// Hysteresis
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Hysteresis {
     /// Divider for VB Voltage
@@ -586,7 +586,7 @@ pub enum Hyst {
 }
 
 /// Voltage divider
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct DivV {
     div: u8,
@@ -622,7 +622,7 @@ impl From<DivV> for u8 {
 ///
 /// The default is the one of the hardware, with both inputs on the same channel. The comparator can't work with that,
 /// see [`Acmp::is_active`]: select at least one of the two inputs.
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct InputSelection {
     /// Enable internal capacitive sense resistor

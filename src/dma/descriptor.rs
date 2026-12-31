@@ -10,7 +10,7 @@ use crate::dma::Error;
 /// This is the only descriptor which can be written directly to a LDMA Channel's registers
 /// [`crate::dma::Channel::set_descriptor()`]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[derive(Default, Clone, Copy, Debug)]
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct TransferDescriptor {
     pub(crate) descr: Descriptor,
 }
@@ -139,7 +139,7 @@ impl From<TransferDescriptor> for Descriptor {
 ///
 /// # TODO
 /// constrain the [`DescList`](crate::dma::list::DescList) to never end with a Loop descriptor which is Link
-#[derive(Default, Clone, Copy, Debug)]
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct LoopTransferDescriptor {
     descr: Descriptor,
@@ -273,7 +273,7 @@ impl From<LoopTransferDescriptor> for Descriptor {
 /// This descriptor defines an intra-channel synchronizing structure.
 ///
 /// This descriptor can only be linked from memory (e.g written to a [`DescList`](crate::dma::list::DescList))
-#[derive(Default, Clone, Copy, Debug)]
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct SyncDescriptor {
     descr: Descriptor,
@@ -358,7 +358,7 @@ impl From<SyncDescriptor> for Descriptor {
 /// This descriptor defines a write-immediate structure.
 ///
 /// This descriptor can only be linked from memory (e.g written to a [`DescList`](crate::dma::list::DescList))
-#[derive(Default, Clone, Copy, Debug)]
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct ImmediateDescriptor {
     descr: Descriptor,
@@ -416,7 +416,7 @@ impl From<ImmediateDescriptor> for Descriptor {
 }
 
 /// Raw DMA Descriptor
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(C)]
 pub struct Descriptor {

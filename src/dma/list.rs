@@ -256,7 +256,7 @@ impl From<ImmediateDescriptor> for ListDescriptor {
 }
 
 /// Descriptor list finalize mode
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum FinMode {
     /// No action

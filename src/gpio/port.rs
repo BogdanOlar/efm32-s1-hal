@@ -250,7 +250,7 @@ macro_rules! define_ports {
 crate::chip::gpio_ports!(define_ports);
 
 /// Data In Control variants for `DIN_DIS` (and `ALT`) field in `GPIO_Px_CTRL` Port Control Register
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum DataInCtrl {
     /// Data In is NOT disabled
@@ -260,7 +260,7 @@ pub enum DataInCtrl {
 }
 
 /// Drive current variants for `DRIVESTRENGTH` (and `ALT`) field in `GPIO_Px_CTRL` Port Control Register
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum DriveStrength {
     /// Drive strength 10mA drive current

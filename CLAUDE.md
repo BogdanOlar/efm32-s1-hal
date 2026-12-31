@@ -513,8 +513,10 @@ Actions page of the repository, with the tag.
 - Use `sc_set` / `sc_clear` for atomic bit changes, but never on the EMU, RMU and CRYOTIMER, nor on the ETH, SDIO, CAN, QSPI,
   USB and TRNG, which don't support them. Never on the low energy peripherals either (WDOG, PCNT, LEUART,
   LETIMER, RTCC), because of the errata EFR_E201. Use `write_value` for the write-only `IFS` and `IFC` registers.
-- Every public item has a doc comment, and derives `Debug` and, with the `defmt` feature, `defmt::Format`. The comments
-  with `##` in `Cargo.toml` become the feature docs.
+- Every public item has a doc comment, and derives `Debug` and, with the `defmt` feature, `defmt::Format`. The settings, the
+  errors and the other plain values also derive `Clone`, `Copy`, `PartialEq` and `Eq`: `tests/host.rs` checks that. The types
+  which nobody can have a value of derive nothing, as in the Embassy HALs: the interrupt handlers, and markers such as
+  `gpio::exti::Group0`. The comments with `##` in `Cargo.toml` become the feature docs.
 - The code examples in the documentation use `?`, not `unwrap`.
 - Log with the macros of `src/fmt.rs`, so that both `defmt` and `log` work.
 - The interrupt handlers of the HAL itself are written like the ones of `bind_interrupts!`, not with `#[interrupt]`: only the

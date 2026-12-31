@@ -23,7 +23,7 @@ use cortex_m::asm::nop;
 use embassy_hal_internal::Peri;
 
 /// Rtcc Capture/Compare channel IDs
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(u8)]
 pub enum ChannelId {
@@ -368,7 +368,7 @@ impl Drop for RtTimer<'_> {
 }
 
 /// RtTimer driver config
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Config {
     /// Keep the timer running while the core is halted by the debugger (`DEBUGRUN`)
@@ -486,7 +486,7 @@ impl From<CounterTick> for bool {
 }
 
 /// Capture/Compare channel configuration
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct ChannelConfig {
     /// Channel mode (`MODE`)
@@ -643,7 +643,7 @@ pub enum Interrupt {
 }
 
 /// Interrupt flags bitfield
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(transparent)]
 pub struct Interrupts(u32);

@@ -182,7 +182,7 @@ trait Signal: Copy {
 macro_rules! define_sources {
     ($($(#[$doc:meta])* $name:ident $(($signal:ident: $signal_type:ty))?,)+) => {
         /// PRS sources (producers)
-        #[derive(Debug, Default, Clone, Copy)]
+        #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
         #[cfg_attr(feature = "defmt", derive(defmt::Format))]
         pub enum ChSource {
             /// No source selected
@@ -231,7 +231,7 @@ macro_rules! define_sources {
 crate::chip::prs_sources!(define_sources);
 
 /// ADC signals
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(u8)]
 pub enum AdcSignal {
@@ -243,7 +243,7 @@ pub enum AdcSignal {
 }
 
 /// Signals of the USARTs which have IrDA
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(u8)]
 pub enum UsartIrdaSignal {
@@ -263,7 +263,7 @@ pub enum UsartIrdaSignal {
 }
 
 /// Signals of the USARTs which don't have IrDA
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(u8)]
 pub enum UsartSignal {
@@ -281,7 +281,7 @@ pub enum UsartSignal {
 }
 
 /// Signals of the timers which have three Capture/Compare channels ([`crate::timer::Channels3`])
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(u8)]
 pub enum TimerSignal {
@@ -299,7 +299,7 @@ pub enum TimerSignal {
 }
 
 /// Signals of the timers which have four Capture/Compare channels ([`crate::timer::Channels4`])
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(u8)]
 pub enum TimerSignal4 {
@@ -319,7 +319,7 @@ pub enum TimerSignal4 {
 }
 
 /// Pcnt signals
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(u8)]
 pub enum PcntSignal {

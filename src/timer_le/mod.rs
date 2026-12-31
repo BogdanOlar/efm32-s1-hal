@@ -317,7 +317,7 @@ impl<T: Instance> Drop for LeTimer<'_, T> {
 }
 
 /// LeTimer driver config
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Config {
     /// Repeat mode (`REPMODE`)
@@ -387,7 +387,7 @@ impl RepeatMode {
 }
 
 /// LeTimer Compare Channel ID
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(u8)]
 pub enum ChannelId {
@@ -417,7 +417,7 @@ pub enum Interrupt {
 }
 
 /// Interrupt flags bitfield
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(transparent)]
 pub struct Interrupts(u32);

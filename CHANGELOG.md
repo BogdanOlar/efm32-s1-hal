@@ -16,6 +16,10 @@
 * DMA: `Channel::memory_transfer` moves blocks of 32 units. A channel with a lower number is served after the current block,
   about 150 core clock cycles at most, and no longer after a whole descriptor of up to 2048 units. A UART receiver on such a
   channel then loses no bytes during a copy, up to 1/8 of its clock. A copy takes 2 to 4 % longer.
+* All the settings and errors can be copied and compared now. `Clone`, `Copy`, `PartialEq` or `Eq` were missing for
+  `timer::Config`, `timer::ChannelConfig`, `timer_le::Config`, `rtcc::Config`, `rtcc::ChannelConfig`, `usart::spi::Error`,
+  `gpio::Error`, `crc::Algorithm`, `dma::list::FinMode`, and for the settings of `acmp`, the signals of `prs` and the
+  descriptors of `dma`.
 * The crate names the oldest compiler which builds it: Rust 1.89 (`rust-version`). An older one failed with errors about
   unstable features.
 * The build says what's wrong with the features if `profile` is enabled without an Embassy time driver, or more than one

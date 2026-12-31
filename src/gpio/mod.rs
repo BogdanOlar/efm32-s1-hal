@@ -706,7 +706,7 @@ impl_digital!(OutputOpenDrain: input, output);
 impl_digital!(Flex: input, output);
 
 /// GPIO module errors
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Error {
     /// Conversion of the given u8 to a [`port::DriveSlewRate`] failed

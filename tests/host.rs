@@ -8,8 +8,9 @@ use core::time::Duration;
 use efm32_s1_hal::{
     Config, acmp,
     cmu::{ClockConfig, HfPerClockPrescaler, LfClockSource},
-    gpio::{Level, Pull},
-    i2c, leuart, timer,
+    crc, dma, emu,
+    gpio::{self, Level, Pull},
+    i2c, leuart, prs, rtcc, timer, timer_le,
     usart::{spi, uart},
 };
 
@@ -99,6 +100,41 @@ fn capacitive_sense_configuration() {
 
     const CONFIG: Config = Config::new().with_average(Average::X16).with_gain(Gain::X4);
     assert_ne!(CONFIG, Config::default());
+}
+
+/// The settings and the errors can be copied, compared and printed, so that an application can keep them in its own types
+#[test]
+fn settings_and_errors_are_values() {
+    fn value<T: Copy + Eq + core::fmt::Debug>() {}
+
+    value::<Config>();
+    value::<ClockConfig>();
+    value::<emu::Supply>();
+    value::<acmp::Config>();
+    value::<crc::Algorithm<u16>>();
+    value::<crc::Algorithm<u32>>();
+    value::<dma::Error>();
+    value::<dma::descriptor::TransferDescriptor>();
+    value::<gpio::Error>();
+    value::<i2c::Config>();
+    value::<i2c::Error>();
+    value::<leuart::Config>();
+    value::<leuart::Error>();
+    value::<prs::ChSource>();
+    value::<rtcc::Config>();
+    value::<rtcc::ChannelConfig>();
+    value::<spi::Config>();
+    value::<spi::Error>();
+    value::<timer::Config>();
+    value::<timer::ChannelConfig>();
+    value::<timer_le::Config>();
+    value::<uart::Config>();
+    value::<uart::Error>();
+    #[cfg(csen)]
+    {
+        value::<efm32_s1_hal::csen::Config>();
+        value::<efm32_s1_hal::csen::Error>();
+    }
 }
 
 /// Logic which decides by the error of a driver, and can be tested with a fake of it

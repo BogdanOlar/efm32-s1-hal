@@ -387,7 +387,7 @@ pub enum Interrupt {
 }
 
 /// Interrupt flags bitfield
-#[derive(Debug, Default, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(transparent)]
 pub struct Interrupts(u32);
@@ -553,7 +553,7 @@ channels!(Channels4, Channel, 4: ch0 0, ch1 1, ch2 2, ch3 3);
 /// Timer driver config
 ///
 /// The channels have their own config, see [`Channel::set_config`].
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Config {
     /// Counting mode (`MODE`)
@@ -703,7 +703,7 @@ impl Prescaler {
 }
 
 /// Timer Compare/Capture channel config
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct ChannelConfig {
     /// Channel mode (`MODE`)
