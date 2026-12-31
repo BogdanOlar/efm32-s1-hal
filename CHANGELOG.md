@@ -16,6 +16,8 @@
 * DMA: `Channel::memory_transfer` moves blocks of 32 units. A channel with a lower number is served after the current block,
   about 150 core clock cycles at most, and no longer after a whole descriptor of up to 2048 units. A UART receiver on such a
   channel then loses no bytes during a copy, up to 1/8 of its clock. A copy takes 2 to 4 % longer.
+* The build says what's wrong with the features if `profile` is enabled without an Embassy time driver, or more than one
+  time driver. The first errors were "mismatched types" and "the name `TICK_HZ` is defined multiple times" before.
 * **Breaking**, with an Embassy time driver: the `Cmu` builder no longer changes the clock of the timer of the time driver.
   With another oscillator, the time passed about 33 times slower or faster afterwards. `Cmu::with_lfa_clk` is now missing
   with the `efemb-timdrv-letim0-*` features, and `Cmu::with_lfe_clk` with the `efemb-timdrv-rtcc-*` ones, and

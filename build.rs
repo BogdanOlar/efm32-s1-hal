@@ -5,6 +5,8 @@
 //!   - sets `cfg(dcdc)` if it has a DC-DC converter, and `cfg(dcdc_low_power)` if this has a low power mode for EM0 and EM1
 //!   - sets `cfg(PA0)`, etc. for the pins of its package
 //!   - writes its `memory.x`, with the feature `memory-x`
+//!
+//! It also tells if the features don't fit each other, where the errors of the compiler wouldn't name the cause.
 
 use std::{collections::BTreeSet, env, fs, path::PathBuf};
 
@@ -76,7 +78,8 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(dcdc_low_power)");
     println!("cargo::rustc-check-cfg=cfg(csen)");
 
-    let parts: Vec<_> = env::vars_os()
+    // The names of the enabled features, with `_` in place of `-`
+    let features: Vec<_> = env::vars_os()
         .filter_map(|(name, _)| {
             Some(
                 name.to_str()?
@@ -84,6 +87,37 @@ fn main() {
                     .to_lowercase(),
             )
         })
+        .collect();
+
+    // Wrong sets of features whose compiler errors don't name the cause: with two tick rates of a timer, only
+    // `embassy-time-driver` fails, since it defines `TICK_HZ` twice, and the profiler alone fails with mismatched types
+    let time_drivers: Vec<_> = features
+        .iter()
+        .filter(|feature| feature.starts_with("efemb_timdrv_"))
+        .map(|feature| {
+            feature
+                .replace("efemb_timdrv_", "efemb-timdrv-")
+                .replace("_hz_", "-hz-")
+        })
+        .collect();
+    let mut is_wrong = false;
+    if time_drivers.len() > 1 {
+        println!(
+            "cargo::error=Select at most one Embassy time driver, with one of the `efemb-timdrv-*` features. Selected: {}",
+            time_drivers.join(", ")
+        );
+        is_wrong = true;
+    }
+    if time_drivers.is_empty() && features.iter().any(|feature| feature == "profile") {
+        println!(
+            "cargo::error=The feature `profile` needs an Embassy time driver: also enable one of the `efemb-timdrv-*` \
+             features, for example `efemb-timdrv-rtcc-hz-32_768`"
+        );
+        is_wrong = true;
+    }
+
+    let parts: Vec<_> = features
+        .iter()
         .filter(|feature| feature.starts_with("efm32"))
         .collect();
     let [part] = parts.as_slice() else {
@@ -93,11 +127,18 @@ fn main() {
             if parts.is_empty() {
                 "none".into()
             } else {
-                parts.join(", ")
+                parts
+                    .iter()
+                    .map(|part| part.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             }
         );
         return;
     };
+    if is_wrong {
+        return;
+    }
 
     let (family, line, pinout) = PINOUTS
         .into_iter()
