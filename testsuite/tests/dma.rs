@@ -101,7 +101,7 @@ mod tests {
     #[init]
     fn init() -> Dma<'static> {
         let p = testsuite::init();
-        Dma::init(p.Ldma, Irqs)
+        Dma::new(p.Ldma, Irqs)
     }
 
     #[test]

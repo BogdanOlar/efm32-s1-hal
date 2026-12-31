@@ -123,7 +123,7 @@ mod tests {
         info!("{}", prs);
         info!("{}", prs.split());
 
-        let dma = Dma::init(p.Ldma, Irqs);
+        let dma = Dma::new(p.Ldma, Irqs);
         let parts = Parts::new(
             peri!(p, SPI0),
             peri!(p, SPI0_CLK),
@@ -175,7 +175,7 @@ mod tests {
                 &config,
             );
             info!("{}", i2c);
-            let dma = Dma::init(p.Ldma, Irqs);
+            let dma = Dma::new(p.Ldma, Irqs);
             info!("{}", i2c.with_dma(dma.ch0, dma.ch1));
         }
     }

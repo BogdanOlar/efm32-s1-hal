@@ -110,7 +110,7 @@ impl<'d, T: Instance> LeUart<'d, T> {
     /// priority, so it's best for the receiver.
     ///
     /// ```rust,ignore
-    /// let dma = Dma::init(p.Ldma, Irqs);
+    /// let dma = Dma::new(p.Ldma, Irqs);
     /// let uart = LeUart::new(p.LeUart0, Irqs, p.PD10, p.PD11, &mut rx_buffer, baud, &Config::default())
     ///     .with_dma(dma.ch1, dma.ch0);
     /// ```

@@ -121,7 +121,7 @@ impl<'d, T: Instance> Uart<'d, T> {
     /// priority, so it's best for the receiver.
     ///
     /// ```rust,ignore
-    /// let dma = Dma::init(p.Ldma, Irqs);
+    /// let dma = Dma::new(p.Ldma, Irqs);
     /// let uart = Uart::new(p.Usart0, Irqs, p.PA0, p.PA1, &mut rx_buffer, baud, &Config::default())
     ///     .with_dma(dma.ch1, dma.ch0);
     /// ```

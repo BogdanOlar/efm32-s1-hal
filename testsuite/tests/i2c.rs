@@ -201,7 +201,7 @@ mod tests {
         pub fn dma_driver(p: Peripherals, clocks: &Clocks) -> DmaI2c {
             // SAFETY: `driver` doesn't use the LDMA
             let ldma = unsafe { p.Ldma.clone_unchecked() };
-            let dma = Dma::init(ldma, crate::Irqs);
+            let dma = Dma::new(ldma, crate::Irqs);
             driver(p, clocks).with_dma(dma.ch0, peri!(dma, DMA_LAST))
         }
 

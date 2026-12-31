@@ -31,7 +31,7 @@ mod tests {
     #[init]
     fn init() -> Spis {
         let p = testsuite::init();
-        let dma = Dma::init(p.Ldma, Irqs);
+        let dma = Dma::new(p.Ldma, Irqs);
         let parts0 = Parts::new(
             peri!(p, SPI0),
             peri!(p, SPI0_CLK),
@@ -133,7 +133,7 @@ mod tests {
         drop(spis);
         // SAFETY: the drivers which used the peripherals are dropped
         let mut p = unsafe { Peripherals::steal() };
-        let mut dma = Dma::init(p.Ldma.reborrow(), Irqs);
+        let mut dma = Dma::new(p.Ldma.reborrow(), Irqs);
         let mut requests = [None; 2];
         for (requests, swapped) in requests.iter_mut().zip([false, true]) {
             let parts = Parts::new(
@@ -177,7 +177,7 @@ mod tests {
     fn all_usarts(spis: Spis) {
         fn check<T: Instance>(parts: Parts<'static, T>) {
             // SAFETY: the previous driver, which used the DMA, is dropped
-            let dma = Dma::init(unsafe { Peripherals::steal() }.Ldma, Irqs);
+            let dma = Dma::new(unsafe { Peripherals::steal() }.Ldma, Irqs);
             spi::check_write_read(&mut Spi::new(parts, &spi::config(), dma.ch1, dma.ch0));
         }
 

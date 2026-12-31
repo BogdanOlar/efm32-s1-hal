@@ -60,7 +60,8 @@ macro_rules! define_channels {
         }
 
         impl<'d> Dma<'d> {
-            fn new(peri: &Peri<'d, peripherals::Ldma>) -> Self {
+            /// The channels, each with its own copy of the singleton
+            fn channels(peri: &Peri<'d, peripherals::Ldma>) -> Self {
                 Self {
                     $($field: Channel::new(ChannelId::$id, peri),)+
                 }
@@ -104,12 +105,12 @@ impl<'d> Dma<'d> {
     /// Initialize DMA, consuming the LDMA peripheral singleton.
     ///
     /// The singleton ([`peripherals::Ldma`], from [`crate::init`]) is consumed so a
-    /// second `Dma::init` on the same peripheral cannot be called. Each channel gets its own
+    /// second `Dma` on the same peripheral cannot be created. Each channel gets its own
     /// copy of the singleton, to access its registers.
     ///
     /// The `LDMA` interrupt must be bound to [`InterruptHandler`] with [`crate::bind_interrupts!`], which resolves the
     /// transfers. It is enabled in the NVIC.
-    pub fn init(
+    pub fn new(
         peri: Peri<'d, peripherals::Ldma>,
         _irq: impl interrupt::typelevel::Binding<interrupt::typelevel::LDMA, InterruptHandler> + 'static,
     ) -> Self {
@@ -127,7 +128,16 @@ impl<'d> Dma<'d> {
         // SAFETY: the `LDMA` interrupt is bound to `InterruptHandler`
         unsafe { interrupt::typelevel::LDMA::enable() };
 
-        Self::new(&peri)
+        Self::channels(&peri)
+    }
+
+    /// The name of [`Self::new`] up to the version 0.1.0
+    #[deprecated(note = "use `Dma::new`, which is the same")]
+    pub fn init(
+        peri: Peri<'d, peripherals::Ldma>,
+        irq: impl interrupt::typelevel::Binding<interrupt::typelevel::LDMA, InterruptHandler> + 'static,
+    ) -> Self {
+        Self::new(peri, irq)
     }
 }
 

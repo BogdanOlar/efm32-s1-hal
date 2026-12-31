@@ -101,7 +101,7 @@ mod tests {
 
     fn bench(p: Peripherals, clocks: &Clocks) -> Bench {
         // SAFETY: the driver doesn't use the LDMA
-        let dma = Dma::init(unsafe { p.Ldma.clone_unchecked() }, crate::Irqs);
+        let dma = Dma::new(unsafe { p.Ldma.clone_unchecked() }, crate::Irqs);
         let scl = PinId::of(&sensor!(p, SCL));
         let i2c = efm32_s1_hal::i2c::I2c::new(
             sensor!(p, I2C),

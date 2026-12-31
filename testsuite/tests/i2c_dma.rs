@@ -215,7 +215,7 @@ mod tests {
 
     fn bench(p: Peripherals, clocks: &Clocks, pins: [PinId; 2]) -> Bench {
         // SAFETY: the driver doesn't use the LDMA
-        let dma = Dma::init(unsafe { p.Ldma.clone_unchecked() }, crate::Irqs);
+        let dma = Dma::new(unsafe { p.Ldma.clone_unchecked() }, crate::Irqs);
         let (tx, rx) = (dma.ch1.id() as usize, dma.ch2.id() as usize);
         let i2c = efm32_s1_hal::i2c::I2c::new(
             peri!(p, I2C),

@@ -253,7 +253,7 @@ the dependency table of the chip for it, next to the time driver: the HAL builds
 | `timer_le::pwm`               | `Pwm::new(p.LeTimer0, clocks.lfa_clk()?, ticks)`, then `.with_out0`, `.with_out1`        | `SetDutyCycle`           |
 | `rtcc`                        | `RtTimer::new(p.Rtcc, Irqs, clocks.lfe_clk()?, &config)`                                 |                          |
 | `acmp`                        | `Acmp::new(p.Acmp0, Irqs, &config)`                                                      |                          |
-| `dma`                         | `Dma::init(p.Ldma, Irqs)`, then `ch0`..`ch7` (EFM32GG11B: `ch23`, EFM32GG12B: `ch11`)    |                          |
+| `dma`                         | `Dma::new(p.Ldma, Irqs)`, then `ch0`..`ch7` (EFM32GG11B: `ch23`, EFM32GG12B: `ch11`)     |                          |
 | `usart::spi`                  | `SpiBlocking::new(Parts::new(p.Usart0, clk, tx, rx), &config)`                           | `SpiBus`                 |
 | `usart::spi::dma`             | `Spi::new(parts, &config, channel_a, channel_b)`                                         | `SpiBus`, async `SpiBus` |
 | `usart::uart`                 | `UartBlocking::new(p.Usart0, tx, rx, baud, &config)`, or only one half of it             | `embedded-io`, see below |

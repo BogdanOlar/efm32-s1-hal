@@ -146,7 +146,7 @@ pub use embassy_hal_internal::{Peri, PeripheralType};
 ///     GPIO_ODD => exti::InterruptHandler;
 /// });
 ///
-/// let dma = dma::Dma::init(p.Ldma, Irqs);
+/// let dma = dma::Dma::new(p.Ldma, Irqs);
 /// ```
 ///
 /// Your own handlers (types implementing [`interrupt::typelevel::Handler`]) can be listed too. The HAL's handlers

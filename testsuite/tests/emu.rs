@@ -251,7 +251,7 @@ mod tests {
         let p = unsafe { Peripherals::steal() };
         let mut timer = Timer::new(p.Timer0, Irqs, &timer_config());
         timer.start();
-        let mut dma = Dma::init(p.Ldma, Irqs);
+        let mut dma = Dma::new(p.Ldma, Irqs);
         static SRC: [u8; 4] = [1; 4];
         let mut dst = [0; 4];
         let transfer = unwrap!(dma.ch2.memory_transfer(&SRC, &mut dst).ok());
@@ -394,7 +394,7 @@ mod tests {
         static SRC: [u8; 64] = [1; 64];
         let mut state = init(true);
         // SAFETY: `state` doesn't use the DMA
-        let mut dma = Dma::init(unsafe { state.p.Ldma.clone_unchecked() }, Irqs);
+        let mut dma = Dma::new(unsafe { state.p.Ldma.clone_unchecked() }, Irqs);
         assert!(state.sleep());
 
         let mut dst = [0; 64];
@@ -446,7 +446,7 @@ mod tests {
         let mut state = init(true);
         // SAFETY: `state` doesn't use the SPI and its pins, and the DMA
         let p = unsafe { Peripherals::steal() };
-        let dma = Dma::init(p.Ldma, Irqs);
+        let dma = Dma::new(p.Ldma, Irqs);
         let parts = Parts::new(
             peri!(p, SPI0),
             peri!(p, SPI0_CLK),
@@ -637,7 +637,7 @@ mod tests {
             assert!(received[0] == byte);
         }
 
-        let dma = Dma::init(p.Ldma, Irqs);
+        let dma = Dma::new(p.Ldma, Irqs);
         let mut uart = uart.with_dma(dma.ch1, dma.ch0);
         for _ in 0..3 {
             let (tx, rx) = uart.split_ref();

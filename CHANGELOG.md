@@ -23,6 +23,8 @@
 * The compiler warns if the result of a `with_*` of the settings or of the DMA descriptors isn't used, or the one of
   `I2c::with_dma` or of `into_output` of the PWM, and if an `emu::WakeGuard` is dropped at once. `config.with_speed(..);`
   changed nothing, and `WakeGuard::new();` kept nothing awake, both without a warning.
+* `Dma::new` is the new name of `Dma::init`, like the constructors of the other drivers. The old name still works, with
+  a warning.
 * All the settings and errors can be copied and compared now. `Clone`, `Copy`, `PartialEq` or `Eq` were missing for
   `timer::Config`, `timer::ChannelConfig`, `timer_le::Config`, `rtcc::Config`, `rtcc::ChannelConfig`, `usart::spi::Error`,
   `gpio::Error`, `crc::Algorithm`, `dma::list::FinMode`, and for the settings of `acmp`, the signals of `prs` and the

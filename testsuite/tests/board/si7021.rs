@@ -108,7 +108,7 @@ mod tests {
         /// The async driver with DMA
         pub fn dma_i2c(p: Peripherals, clocks: &Clocks, config: &Config) -> DmaI2c {
             // SAFETY: `i2c` doesn't use the LDMA
-            let dma = Dma::init(unsafe { p.Ldma.clone_unchecked() }, Irqs);
+            let dma = Dma::new(unsafe { p.Ldma.clone_unchecked() }, Irqs);
             i2c(p, clocks, config).with_dma(dma.ch0, dma.ch1)
         }
 

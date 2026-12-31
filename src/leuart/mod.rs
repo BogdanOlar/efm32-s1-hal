@@ -62,7 +62,7 @@
 //!
 //! ```rust,ignore
 //! // Also bind `LDMA => dma::InterruptHandler`
-//! let dma = Dma::init(p.Ldma, Irqs);
+//! let dma = Dma::new(p.Ldma, Irqs);
 //! // TX comes first, then RX
 //! let mut uart = uart.with_dma(dma.ch1, dma.ch0);
 //! ```

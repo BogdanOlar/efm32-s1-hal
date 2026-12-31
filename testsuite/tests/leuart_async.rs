@@ -63,7 +63,7 @@ mod tests {
 
     /// The channels, again and again. Only one driver uses each of them at a time
     fn dma() -> Dma<'static> {
-        Dma::init(steal().Ldma, Irqs)
+        Dma::new(steal().Ldma, Irqs)
     }
 
     /// Both halves, in loopback mode
