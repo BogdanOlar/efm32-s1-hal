@@ -136,7 +136,7 @@ async fn main(_spawner: embassy_executor::Spawner) {
 | `profile-stats`                                                 | Measures how long the CPU is active, asleep and in deep sleep. Each `profile-*` needs one of the `efemb-timdrv-*` features                             |
 | `profile-tasks`                                                 | Measures how long each Embassy task runs                                                                                                               |
 | `profile-trace`                                                 | Records when the tasks run and the CPU sleeps, and what keeps the chip in EM1, for the live view                                                       |
-| `profile-interrupts`                                            | Tells `profile-stats` and `profile-trace` when the interrupt handlers run, which costs each 3 to 6 µs                                                  |
+| `profile-interrupts`                                            | Tells `profile-stats` and `profile-trace` when the interrupt handlers run, which costs each 3 to 5 µs                                                  |
 | `profile`                                                       | All four of them                                                                                                                                       |
 | `defmt` or `log`                                                | Logging, and `defmt::Format` for the HAL types. Enable at most one                                                                                     |
 | `crc-lib-compat`                                                | Conversions from the algorithms of the `crc` crate                                                                                                     |
@@ -176,7 +176,7 @@ be bound. Features which start with `_` are private.
   to start the program first. It uses the J-Link tools.
 - A program can measure itself: with the feature `profile-stats`, `profile::stats()` returns the time awake, asleep (EM1) and
   in deep sleep (EM2 or EM3), and with `profile-tasks`, `profile::tasks()` the time of each task. Both can be logged with
-  `defmt`. `profile` has all the parts. Each has its price, from 280 to 810 cycles of the core clock whenever the CPU
+  `defmt`. `profile` has all the parts. Each has its price, from 280 to 800 cycles of the core clock whenever the CPU
   wakes up for a task, and more with a wait state of the flash: the docs of `profile` have the numbers.
 - `tools/live/live.py` shows the current consumption in the browser, in real time, for any program which runs on a kit. For a
   program with the feature `profile-trace` which calls `profile::start_trace`, it also shows when each task runs, when

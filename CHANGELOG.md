@@ -8,13 +8,18 @@
   of it. Alone, `profile-stats` costs 290 cycles of the core clock for each wake-up of the CPU and 0.9 KB of flash, and
   no part but `profile-interrupts` delays the interrupt handlers. The documentation of `profile` has the cost of each.
 * Profiler: its hooks take about half as long. With all the parts, a wake-up of the CPU for one task costs 600 cycles
-  of the core clock instead of 1150, and 810 instead of 1440 while a trace runs (EFM32PG1B at 19 MHz), and the code has
-  4.2 KB instead of 6.1. The time driver is only read for a running trace and around a sleep in EM2 or EM3.
+  of the core clock instead of 1150, and 800 instead of 1440 while a trace runs (EFM32PG1B at 19 MHz), and the code has
+  4.0 KB instead of 6.1. The time driver is only read for a running trace and around a sleep in EM2 or EM3.
 * Profiler: a poll in which the executor finds no task is no longer active time, nor part of the trace. And a task which
   another task or an interrupt handler has woken up runs without a sleep before it: the time until then is active, and
   `Stats::wakeups` only counts how often the CPU woke up for a task. It also counted each turn of the executor before,
   so it's lower now for a program whose tasks wake up each other. The trace of such a program has a quarter to a third
-  fewer words, in the same format.
+  fewer words for that.
+* Live view: format 4 of the trace, so `tools/live/live.py` has to be the one of this version, which says so for a
+  program with another format. An interrupt handler takes one word instead of two, and what keeps the chip in EM1 is
+  only written when it changes. With the change above, a program with seven tasks, a display and touch pads writes
+  1900 words in a second instead of 3300, which the debug probe has to read. An interrupt costs 175 cycles instead of
+  285 while a trace runs.
 * Profiler: `profile::stats()` and `profile::tasks()` keep the interrupts off for about 120 cycles of the core clock at
   once, and no longer for 1200 to 2000, which were up to 44 µs at 40 MHz. They converted their numbers in the critical
   section. `profile::reset()` and `profile::start_trace()` read the clocks before theirs.

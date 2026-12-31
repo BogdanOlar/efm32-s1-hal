@@ -84,8 +84,6 @@ pub use supply::Capacitor;
 pub use supply::Supply;
 
 use core::cell::Cell;
-#[cfg(feature = "profile-trace")]
-use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use cortex_m::{asm::dsb, peripheral::SCB};
 use critical_section::Mutex;
 
@@ -468,21 +466,6 @@ pub fn blockers() -> Blockers {
     })
 }
 
-/// Whether [`REASONS`] have changed since the profiler asked the last time
-#[cfg(feature = "profile-trace")]
-static HAVE_CHANGED: AtomicBool = AtomicBool::new(true);
-
-/// Whether [`blockers`] may return something else than at the last call of this. Has to be called in a critical section
-#[cfg(feature = "profile-trace")]
-#[inline]
-pub(crate) fn have_blockers_changed() -> bool {
-    let have_changed = HAVE_CHANGED.load(Relaxed);
-    if have_changed {
-        HAVE_CHANGED.store(false, Relaxed);
-    }
-    have_changed
-}
-
 /// Allow deep sleep from now on
 pub(crate) fn enable_deep_sleep() {
     update(PERIPHERALS, |users| users & !DISABLED);
@@ -502,7 +485,7 @@ fn update(word: usize, change: impl FnOnce(u32) -> u32) {
         let before = reasons[word].get();
         reasons[word].set(change(before));
         #[cfg(feature = "profile-trace")]
-        trace_change(word, before, reasons[word].get());
+        trace_change(cs, word, before, reasons[word].get());
         let has_reason = any();
         if had_reason != has_reason {
             set_sleepdeep(!has_reason);
@@ -510,24 +493,22 @@ fn update(word: usize, change: impl FnOnce(u32) -> u32) {
     });
 }
 
-/// Tell the profiler which reasons started or ended with a change of a word of [`REASONS`]. Has to be called in a critical section
+/// Tell the profiler which reasons started or ended with a change of a word of [`REASONS`]
 #[cfg(feature = "profile-trace")]
 #[inline]
-fn trace_change(word: usize, before: u32, after: u32) {
-    if before == after {
+fn trace_change(cs: critical_section::CriticalSection, word: usize, before: u32, after: u32) {
+    // Most programs run without a trace, and then this is all
+    if before == after || !crate::profile::is_tracing() {
         return;
     }
-    HAVE_CHANGED.store(true, Relaxed);
     // The guards are counted, and only the first and the last one are a change
     let bits = |value: u32| match word {
         GUARDS => (value != 0) as u32,
         _ => value,
     };
-    let mut changed = bits(before) ^ bits(after);
-    while changed != 0 {
-        let bit = changed.trailing_zeros();
-        changed &= changed - 1;
-        crate::profile::blocker_changed(word, bit, bits(after) >> bit & 1 != 0);
+    let changed = bits(before) ^ bits(after);
+    if changed != 0 {
+        crate::profile::blockers_changed(cs, word, changed, bits(after));
     }
 }
 

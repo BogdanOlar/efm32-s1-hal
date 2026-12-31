@@ -294,13 +294,13 @@ mod documented {
     pub const ROW: Row = match (STATS, TASKS, TRACE) {
         // `profile-interrupts` alone: the executor calls hooks which do nothing
         (false, false, false) => Row { wake_up: [30, 30], task: [0, 0], interrupt: [0, 0] },
-        (true, false, false) => Row { wake_up: [290, 290], task: [70, 70], interrupt: [130, 130] },
-        (false, true, false) => Row { wake_up: [280, 280], task: [170, 170], interrupt: [0, 0] },
-        (true, true, false) => Row { wake_up: [430, 430], task: [200, 200], interrupt: [130, 130] },
-        (false, false, true) => Row { wake_up: [470, 670], task: [160, 220], interrupt: [120, 180] },
-        (true, false, true) => Row { wake_up: [500, 710], task: [170, 230], interrupt: [150, 210] },
-        (false, true, true) => Row { wake_up: [520, 730], task: [210, 270], interrupt: [130, 180] },
-        (true, true, true) => Row { wake_up: [550, 770], task: [220, 280], interrupt: [150, 210] },
+        (true, false, false) => Row { wake_up: [290, 290], task: [70, 70], interrupt: [125, 125] },
+        (false, true, false) => Row { wake_up: [280, 280], task: [165, 165], interrupt: [0, 0] },
+        (true, true, false) => Row { wake_up: [430, 430], task: [200, 200], interrupt: [125, 125] },
+        (false, false, true) => Row { wake_up: [470, 660], task: [165, 215], interrupt: [115, 150] },
+        (true, false, true) => Row { wake_up: [500, 690], task: [170, 225], interrupt: [145, 185] },
+        (false, true, true) => Row { wake_up: [515, 705], task: [205, 260], interrupt: [115, 150] },
+        (true, true, true) => Row { wake_up: [550, 750], task: [220, 275], interrupt: [140, 175] },
     };
 
     /// Whether the profiler has something to do when the CPU wakes up or falls asleep
@@ -316,13 +316,13 @@ mod documented {
         (false, false) => [20, 20],
     };
     /// An interrupt which wakes up the CPU takes up to this much more than one during a task
-    pub const INTERRUPT_ASLEEP: [u32; 2] = [150, 270];
+    pub const INTERRUPT_ASLEEP: [u32; 2] = [160, 275];
     /// Something starts or stops to keep the chip in EM1, which only `profile-trace` wants to know: without a trace, and
     /// the range while one runs
-    pub const BLOCKER: Option<(u32, [u32; 2])> = if TRACE { Some((50, [95, 100])) } else { None };
+    pub const BLOCKER: Option<(u32, [u32; 2])> = if TRACE { Some((17, [88, 90])) } else { None };
     /// The range of the longest time with the interrupts off
     pub const INTERRUPTS_OFF: [[u32; 2]; 2] = if TASKS || TRACE {
-        [[220, 305], [375, 415]]
+        [[220, 315], [375, 415]]
     } else if STATS {
         [[70, 80]; 2]
     } else {

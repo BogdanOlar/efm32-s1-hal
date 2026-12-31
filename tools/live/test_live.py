@@ -150,6 +150,107 @@ class Blockers(unittest.TestCase):
         self.assertEqual(self.rows(result, result.block((), 600)), ([], ["TIMER0"]))
 
 
+class Words(unittest.TestCase):
+    """The words of the buffer, as `src/profile/trace.rs` writes them"""
+
+    T = live.Trace
+
+    def decoded(self, *words):
+        """A trace which has read these words: each a kind, and the parts of its value from the highest bits on with their widths"""
+        result = trace()
+        result.core_clock = 16_000_000
+        result.program.interrupt = lambda number: f"interrupt {number}"
+        # No samples of the current, on the clock of this computer
+        result.current = types.SimpleNamespace(is_available=False, rate=0, starts=[], from_host=lambda moment: moment)
+        for kind, *parts in words:
+            value = 0
+            for part, bits in parts:
+                value = value << bits | part
+            result.decode(kind << 28 | value)
+        return result
+
+    def start(self):
+        """The CPU wakes up at the tick 5000, with the cycle counter at 16 000 and `Config::deep_sleep` off"""
+        return [(self.T.STAMP, (1000, 28)), (self.T.BLOCKERS, (1, 2), (1 << 25, 26)), (self.T.TICK, (5000, 28)), (self.T.WAKE_UP, (0, 8), (0, 20))]
+
+    def test_interrupt(self):
+        """One word when the handler is done, which also tells when it started"""
+        result = self.decoded(*self.start(), (self.T.TASK_START, (0, 8), (10, 20)), (self.T.INTERRUPT, (29, 7), (5, 7), (20, 14)))
+        self.assertEqual(result.awake["events"], [(16_160, self.T.TASK_START, 0), (16_480, self.T.INTERRUPT, (29, 80))])
+        # The times follow the end of the handler
+        result.decode(self.T.TASK_END << 28 | 0 << 20 | 2)
+        self.assertEqual(result.awake["events"][-1], (16_512, self.T.TASK_END, 0))
+
+    def test_long_interrupt(self):
+        """Two words if the handler took long, or ended long after the event before"""
+        result = self.decoded(*self.start(), (self.T.TOOK, (300, 28)), (self.T.LONG_INTERRUPT, (67, 8), (100_000, 20)))
+        self.assertEqual(result.awake["events"], [(1_616_000, self.T.INTERRUPT, (67, 4800))])
+        self.assertIsNone(result.took)
+        # Its first word was lost
+        result = self.decoded(*self.start(), (self.T.LONG_INTERRUPT, (67, 8), (100, 20)))
+        self.assertEqual(result.awake["events"], [(17_600, self.T.INTERRUPT, (67, 0))])
+
+    def test_bar_of_an_interrupt(self):
+        """The bar starts before what happened during the handler, whose words come first"""
+        timer_on = (self.T.BLOCKER, (1 << 7 | 1 << 5 | 0, 8), (10, 20))
+        result = self.decoded(*self.start(), timer_on, (self.T.INTERRUPT, (29, 7), (30, 7), (25, 14)), (self.T.SLEEP, (3, 8), (5, 20)))
+        result.send_period(result.waiting[0], 1_000_000)
+        changes = json.loads(result.recording.messages[-1][1])["changes"]
+        names = {lane["id"]: lane["name"] for lane in result.lanes.values()}
+        bars = [(names.get(lane, lane), start, end) for lane, start, end in changes]
+        # The CPU fell asleep 40 us after it woke up, with 1 us for 16 cycles
+        self.assertEqual(bars[0], (self.T.ACTIVE, 999_960, None))
+        self.assertEqual(bars[1], ("TIMER0", 999_970, None))
+        self.assertEqual(bars[2], ("interrupt 29", 999_965, 999_995))
+        self.assertEqual(bars[3], (self.T.ACTIVE, None, 1_000_000))
+
+    def test_bar_of_an_interrupt_which_woke_up_the_cpu(self):
+        """It doesn't start before the CPU is awake, whatever the rounding does"""
+        result = self.decoded(*self.start(), (self.T.INTERRUPT, (29, 7), (31, 7), (30, 14)), (self.T.SLEEP, (3, 8), (5, 20)))
+        result.send_period(result.waiting[0], 1_000_000)
+        changes = json.loads(result.recording.messages[-1][1])["changes"]
+        self.assertEqual([change[1:] for change in changes[:2]], [[999_965, None], [999_965, 999_995]])
+
+    def test_ticks(self):
+        """Each sleep and wake-up counts its ticks from the one before, and the first one from the word with the tick"""
+        asleep, awake = (self.T.SLEEP, (3, 8), (500, 20)), (self.T.WAKE_UP, (200, 8), (500, 20))
+        result = self.decoded(*self.start(), asleep, awake, (self.T.SLEEP, (100, 8), (500, 20)))
+        self.assertEqual([(period["wake"], period["sleep"]) for period in result.waiting], [(5000, 5003), (5203, 5303)])
+        # A longer time has its own word
+        result = self.decoded(*self.start(), asleep, (self.T.TICK, (9000, 28)), (self.T.WAKE_UP, (0, 8), (500, 20)), asleep)
+        self.assertEqual((result.waiting[-1]["wake"], result.waiting[-1]["sleep"]), (9000, 9003))
+
+    def test_blockers(self):
+        """The words come with a time stamp, and each start and stop after it has an event"""
+        on, timer0, guard = 1 << 7, 1 << 5 | 0, 3 << 5 | 0
+        result = self.decoded(*self.start(), (self.T.BLOCKER, (on | timer0, 8), (1, 20)), (self.T.BLOCKER, (on | guard, 8), (1, 20)))
+        self.assertEqual(result.blockers, [0, 1 << 25 | 1, 0, 1])
+        result.decode(self.T.SLEEP << 28 | 1)
+        self.assertEqual(result.waiting[-1]["blockers"], (0, 1 << 25 | 1, 0, 1))
+        for word in (self.T.WAKE_UP << 28 | 500, self.T.BLOCKER << 28 | timer0 << 20 | 1):
+            result.decode(word)
+        self.assertEqual(result.blockers, [0, 1 << 25, 0, 1])
+        # After a time stamp, the program tells how many guards there are. The event for the last one clears them all
+        for word in (self.T.STAMP << 28 | 5000, self.T.BLOCKERS << 28 | 3 << 26 | 2, self.T.BLOCKER << 28 | guard << 20 | 1):
+            self.assertEqual(result.blockers[3], {self.T.STAMP: 1, self.T.BLOCKERS: 0, self.T.BLOCKER: 2}[word >> 28])
+            result.decode(word)
+        self.assertEqual(result.blockers, [0, 0, 0, 0])
+
+    def test_waiting(self):
+        """The program only waits to be read before EM2 or EM3, which its sleep tells"""
+        result = self.decoded(*self.start())
+        self.assertFalse(result.is_waiting())
+        result.decode(self.T.SLEEP << 28 | 500)
+        self.assertFalse(result.is_waiting())
+        for word in (self.T.WAKE_UP << 28 | 500, self.T.SLEEP_DEEP << 28 | 500):
+            result.decode(word)
+        self.assertTrue(result.is_waiting())
+        # Both are sleeps for everything else
+        self.assertEqual(len(result.waiting), 2)
+        result.decode(self.T.WAKE_UP_DEEP << 28 | 1)
+        self.assertFalse(result.is_waiting())
+
+
 class FakeProbe:
     """A chip whose memory is the words at these addresses, and which is awake"""
 

@@ -322,7 +322,7 @@ profile-tasks = ["_profile-executors"]
 ## `profile::start_trace()`
 profile-trace = ["_profile-cpu", "_profile-executors"]
 ## Tell `profile-stats` and `profile-trace` when the interrupt handlers of `bind_interrupts!` run: their time is then part
-## of the active time, and they are part of the trace. This costs each of these interrupts 3 to 6 µs at 40 MHz. Without
+## of the active time, and they are part of the trace. This costs each of these interrupts 3 to 5 µs at 40 MHz. Without
 ## these two it does nothing
 profile-interrupts = ["_profile"]
 ## All four of them

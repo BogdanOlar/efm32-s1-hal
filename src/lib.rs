@@ -207,12 +207,12 @@ macro_rules! bind_interrupts {
 pub fn handle_interrupt(_interrupt: interrupt::Interrupt, handlers: impl FnOnce()) {
     // Only the parts of the profiler which know when the CPU sleeps have a use for it
     #[cfg(all(feature = "profile-interrupts", feature = "_profile-cpu"))]
-    profile::interrupt_start(_interrupt as u16);
+    let start = profile::interrupt_start();
 
     handlers();
 
     #[cfg(all(feature = "profile-interrupts", feature = "_profile-cpu"))]
-    profile::interrupt_end(_interrupt as u16);
+    profile::interrupt_end(_interrupt as u16, start);
 }
 
 /// HAL configuration, see [`init`]

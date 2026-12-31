@@ -138,7 +138,7 @@ ones which it enables:
   only `stats()` and the trace want to know when a handler runs. With it, the time of the handlers is active time for
   `stats()`, and they have their rows in the trace. Without it, an interrupt during a task still is part of the task, and
   one which wakes up the CPU is sleep until the executor polls a task. It has its own feature because it's the part which
-  costs every bound interrupt 3 to 6 µs at 40 MHz.
+  costs every bound interrupt 3 to 5 µs at 40 MHz.
 - **The names follow the functions**: `profile-stats` for `stats()`, `profile-tasks` for `tasks()`, `profile-trace` for
   `start_trace()`.
 - **Each feature states its cost**, in the documentation of the `profile` module.
@@ -155,7 +155,7 @@ find the task, see [Gaps](#gaps).
   core (`DWT`), sleep from the time driver.
 - **`profile::start_trace(&BUFFER)`**: the timeline. One word of 32 bits for each event in a ring buffer in the RAM: polls of
   tasks, interrupts which are bound with `bind_interrupts!`, sleeps and wake-ups, and each start and end of something which
-  keeps the chip in EM1. The format has a version (3), in the name of a symbol which the script looks for.
+  keeps the chip in EM1. The format has a version (4), in the name of a symbol which the script looks for.
 - **`tools/live/live.py`**: reads the buffer through the debug probe and the current from the kit, and shows both on a page,
   in real time. It can record, and hand a recording to Perfetto. It needs the J-Link library of SEGGER, also for another
   board than a kit.
@@ -183,9 +183,30 @@ cheaper, and it changed what the numbers mean in three places:
 
 What else changed with it: the state of the profiler isn't behind a `RefCell` any more, the cycle counter is only checked
 for a debug probe which has switched it off where something starts to run, and a task keeps the time of its poll by
-itself, so that no hook has to account for it. A wake-up for one task takes 4 words of the trace instead of 6, and 6
-instead of 10 if an interrupt handler has woken up the task: none for the poll without a task, and none between the
-handler and the task. The format is still 3.
+itself, so that no hook has to account for it. A wake-up for one task took 4 words of the trace instead of 6 with that, and 6
+instead of 10 if an interrupt handler had woken up the task: none for the poll without a task, and none between the
+handler and the task.
+
+### The words of the trace
+
+The probe reads about 60 µs for each word, so the number of words is what limits the trace, more than the cycles which a
+word costs the program. Format 4, of 2026-12-31, has fewer of them for the same events:
+
+- **An interrupt handler is one word**, written when the handler is done: its number, for how long it ran, and when it
+  ended. The words of what happened during the handler come before it, and the script puts the bar where it belongs. A
+  handler which ran for longer than 2000 cycles, or ended more than 260 000 cycles after the event before, has two words.
+  The hook at the start of a handler writes nothing.
+- **What keeps the chip in EM1 comes as a whole only with a time stamp**, which is when the script knows nothing: at the
+  start, and after it has lost words. After that, each start and stop has its event, and the script follows them. Before,
+  the program also wrote the words which had changed at each sleep, and had to look whether they had.
+- **A sleep tells its kind**: in EM1, or in EM2 or EM3, which is when the program waits for the script. The script took
+  that from what kept the chip in EM1 before.
+- **The ticks of a sleep and of a wake-up count from the one before**, and no longer from the last word with a whole
+  tick, which then came every 256 ticks.
+
+A wake-up for one task still takes 4 words, and 5 if an interrupt handler has woken up the task: the time driver's own
+handler is one of these. The demo writes 1940 words per second on the EFM32PG1B kit and 1560 on the EFM32GG11B kit, of
+3300 and 2900 before the day began.
 
 ### What it costs
 
@@ -211,53 +232,60 @@ build, see [below](#in-a-real-program). The RAM comes without the buffer of the 
 | `profile-stats`                                            | 285               | 350    | 310                | 410    | 0.9 KB | 68 bytes  |
 | `profile-tasks`                                            | 275               | 320    | 300                | 390    | 1.0 KB | 420 bytes |
 | `profile-stats`, `profile-tasks`                           | 425               | 525    | 440                | 595    | 1.9 KB | 464 bytes |
-| `profile-trace`, not started                               | 465               | 560    | 505                | 670    | 2.1 KB | 264 bytes |
-| `profile-trace`, running                                   | 670               | 815    | 730                | 940    | 2.1 KB | 264 bytes |
-| `profile-stats`, `profile-trace`, running                  | 710               | 865    | 785                | 1045   | 2.8 KB | 312 bytes |
-| `profile-tasks`, `profile-trace`, running                  | 725               | 895    | 790                | 1030   | 2.9 KB | 592 bytes |
-| `profile-stats`, `profile-tasks`, `profile-trace`, running | 765               | 965    | 865                | 1125   | 3.2 KB | 640 bytes |
-| `profile`, trace not started                               | 595               | 745    | 660                | 865    | 4.2 KB | 640 bytes |
-| `profile`, trace running                                   | 810               | 1010   | 900                | 1170   | 4.2 KB | 640 bytes |
+| `profile-trace`, not started                               | 470               | 590    | 510                | 680    | 2.1 KB | 248 bytes |
+| `profile-trace`, running                                   | 655               | 795    | 705                | 930    | 2.1 KB | 248 bytes |
+| `profile-stats`, `profile-trace`, running                  | 690               | 835    | 740                | 930    | 2.5 KB | 296 bytes |
+| `profile-tasks`, `profile-trace`, running                  | 705               | 880    | 760                | 990    | 2.7 KB | 576 bytes |
+| `profile-stats`, `profile-tasks`, `profile-trace`, running | 750               | 920    | 830                | 1065   | 3.1 KB | 624 bytes |
+| `profile`, trace not started                               | 600               | 740    | 665                | 870    | 4.0 KB | 624 bytes |
+| `profile`, trace running                                   | 795               | 980    | 870                | 1120   | 4.0 KB | 624 bytes |
 | `profile-interrupts` alone                                 | 30                | 50     | 30                 | 90     | none   | none      |
 
 Until that day, the hooks counted every poll of the executor as a wake-up and a sleep, also the one without a task. A
 wake-up then cost about 1150 cycles with `profile` and 1440 with a running trace (EFM32PG1B, 19 MHz), of which the table
-of that time only named the 775 and 945 of the first poll.
+of that time only named the 775 and 945 of the first poll. With format 3 of the trace, these two were 595 and 810.
 
 A **turn** for a task which another task has woken up, as after `yield_now`, has no sleep before it and no poll without a
 task after it. On the EFM32PG1B at 19 MHz it costs 220 cycles with `profile-stats`, 255 with `profile-tasks`, 355 with
-both, 415 with a running `profile-trace`, and 450 or 510 with `profile`.
+both, 410 with a running `profile-trace`, and 455 or 510 with `profile`.
 
-Each further task of a poll costs 70 cycles with `profile-stats` alone, 165 with `profile-tasks`, and up to 220, or 280
+Each further task of a poll costs 70 cycles with `profile-stats` alone, 165 with `profile-tasks`, and up to 225, or 275
 while a trace runs, with all the parts.
 
 A wake-up from EM2 or EM3 takes up to 135 cycles more than one from EM1 with `profile-stats`, which then reads the time
-driver for the length of the sleep (up to 215 on the EFM32GG11B at 50 MHz). Without it, there is no difference.
+driver for the length of the sleep (up to 195 on the EFM32GG11B at 50 MHz). Without it, there is no difference.
 
-`profile-interrupts` adds up to 60 cycles to a wake-up, and 0.5 to 1.0 KB of flash, depending on the other parts. Next to
+`profile-interrupts` adds up to 60 cycles to a wake-up, and 0.5 to 0.9 KB of flash, depending on the other parts. Next to
 `profile-tasks` alone it adds nothing. For each interrupt whose handler is bound, during a task:
 
 | With                                    | EFM32PG1B, 19 MHz | 40 MHz | EFM32GG11B, 19 MHz | 50 MHz |
 |-----------------------------------------|-------------------|--------|--------------------|--------|
-| `profile-stats`                         | 130               | 130    | 135                | 170    |
-| `profile-stats`, `profile-tasks`        | 130               | 135    | 135                | 170    |
-| `profile-trace`, running                | 175               | 185    | 180                | 225    |
-| `profile-stats`, `profile-trace`        | 205               | 220    | 225                | 270    |
-| `profile`, trace not started            | 155               | 165    | 160                | 200    |
-| `profile`, trace running                | 210               | 230    | 220                | 280    |
+| `profile-stats`                         | 125               | 125    | 130                | 165    |
+| `profile-stats`, `profile-tasks`        | 125               | 130    | 130                | 165    |
+| `profile-trace`, running                | 150               | 160    | 150                | 185    |
+| `profile-stats`, `profile-trace`        | 185               | 190    | 190                | 240    |
+| `profile`, trace not started            | 140               | 145    | 150                | 190    |
+| `profile`, trace running                | 175               | 180    | 185                | 230    |
 
-An interrupt which wakes up the CPU takes more than that, since the wake-up and the next sleep are accounted in it: 70
-cycles more with `profile-stats`, 145 with `profile`, and 270 while a trace runs (EFM32PG1B at 19 MHz, and up to 385 on
+With format 3 of the trace, which had a word for the start of a handler and one for its end, the last row was 210, 230,
+220 and 280.
+
+An interrupt which wakes up the CPU takes more than that, since the wake-up and the next sleep are accounted in it: 80
+cycles more with `profile-stats`, 160 with `profile`, and 270 while a trace runs (EFM32PG1B at 19 MHz, and up to 360 on
 the EFM32GG11B at 50 MHz).
 
-- With `profile-trace`, a start or an end of something which keeps the chip in EM1 takes about 50 cycles, and about 100
-  while the trace runs (80 and 130 to 150 on the EFM32GG11B at 50 MHz).
+- With `profile-trace`, a start or an end of something which keeps the chip in EM1 takes about 20 cycles, and about 90
+  while the trace runs (35 and 120 on the EFM32GG11B at 50 MHz). Without a running trace it was 50 before: the check for
+  one is in the caller now, and nothing is noted for the next sleep.
 - A poll without a task takes 20 cycles with `profile-tasks` alone, 70 with `profile-stats`, and 80 to 100 with the
   trace: it has to look whether a sleep in EM2 is over.
-- Calling `stats()`, `tasks()` and `reset()` adds up to 2.2 KB of flash, mostly for the conversions to a `Duration`.
-- The hooks are nearly all of it: with `profile` and a running trace, the four of a wake-up take 130 (end of a task), 240
-  (idle), 10 (start of a poll) and 315 cycles (first task of a poll) on the EFM32PG1B at 19 MHz, and the poll without a
+- Calling `stats()`, `tasks()` and `reset()` adds up to 2.3 KB of flash, mostly for the conversions to a `Duration`.
+- The hooks are nearly all of it: with `profile` and a running trace, the four of a wake-up take 125 (end of a task), 230
+  (idle), 10 (start of a poll) and 320 cycles (first task of a poll) on the EFM32PG1B at 19 MHz, and the poll without a
   task 90. The executor with empty hooks takes 30 cycles for a wake-up, which is what `profile-interrupts` alone costs.
+- A word of the trace costs 50 to 70 cycles where it's all that a hook does (a start or stop of what keeps the chip in
+  EM1: 70 more than without a trace). About 35 of them are the word itself: the cycle counter, the time since the last
+  event, the check whether the script wants a time stamp, the place in the buffer, and the count of the words.
 - What every hook needs at least, measured by itself: 8 cycles for an empty critical section, 11 to read the cycle counter,
   21 to 34 for the time of the time driver, 7 for the flag of the EMU which tells a wake-up from EM2.
 
@@ -267,9 +295,9 @@ one of 16 and something has started or stopped to keep the chip in EM1:
 
 |                                                  | EFM32PG1B, 19 MHz | 40 MHz     | EFM32GG11B, 19 MHz | 50 MHz     |
 |--------------------------------------------------|-------------------|------------|--------------------|------------|
-| `profile-stats` alone                            | 70 to 80          | 80 to 85   | 75 to 85           | 90 to 110  |
-| The other parts, without a running trace         | 220 to 305        | 235 to 350 | 220 to 330         | 235 to 390 |
-| While a trace runs                               | 375 to 415        | 405 to 470 | 390 to 450         | 445 to 545 |
+| `profile-stats` alone                            | 70 to 80          | 80 to 85   | 75 to 85           | 90 to 105  |
+| The other parts, without a running trace         | 220 to 315        | 235 to 350 | 220 to 330         | 235 to 365 |
+| While a trace runs                               | 365 to 415        | 405 to 460 | 375 to 430         | 435 to 500 |
 
 `reset()` keeps them off for 250 cycles, `stats()` for 75, and `tasks()` 16 times for 30 (EFM32PG1B at 19 MHz): the test
 `latency` in `testsuite/tests/profile.rs` has a limit of 500 cycles for them.
@@ -305,54 +333,57 @@ does with the HAL. Since 2026-12-31 it has a feature for each part, a report of 
 | `profile-stats`                                   | 0.9 KB         | 1.1 KB     | 2.6 KB                   | 68 bytes  |
 | `profile-tasks`                                   | 1.0 KB         | 1.4 KB     |                          | 420 bytes |
 | `profile-stats`, `profile-tasks`                  | 1.9 KB         | 2.4 KB     | 4.1 KB                   | 464 bytes |
-| `profile-trace`                                   | 2.1 KB         | 5.2 KB     |                          | 264 bytes |
-| `profile-stats`, `profile-trace`                  | 2.8 KB         | 5.6 KB     | 4.5 KB                   | 312 bytes |
-| `profile-tasks`, `profile-trace`                  | 2.9 KB         | 6.2 KB     |                          | 592 bytes |
-| `profile-stats`, `profile-tasks`, `profile-trace` | 3.2 KB         | 6.6 KB     | 5.4 KB                   | 640 bytes |
-| `profile`                                         | 4.2 KB         | 7.4 KB     | 6.4 KB                   | 640 bytes |
+| `profile-trace`                                   | 2.1 KB         | 3.9 KB     |                          | 248 bytes |
+| `profile-stats`, `profile-trace`                  | 2.5 KB         | 4.3 KB     | 4.3 KB                   | 296 bytes |
+| `profile-tasks`, `profile-trace`                  | 2.7 KB         | 4.8 KB     |                          | 576 bytes |
+| `profile-stats`, `profile-tasks`, `profile-trace` | 3.1 KB         | 5.3 KB     | 5.4 KB                   | 624 bytes |
+| `profile`                                         | 4.0 KB         | 6.2 KB     | 6.3 KB                   | 624 bytes |
 | `profile-interrupts` alone                        | none           | none       |                          | none      |
 
 - Before the hooks got cheaper on 2026-12-31, the release build had 0.8, 1.2, 1.7, 3.3, 4.0, 4.3, 4.7 and 6.1 KB in
-  these rows, and 0.7 KB for `profile-interrupts` alone. The dev build had about the same as now: with `opt-level = 2`
-  the compiler copies what several hooks share into each of them, and the trace is 2.5 times as large as when built for
-  size.
+  these rows, and 0.7 KB for `profile-interrupts` alone. With format 3 of the trace it had 2.1, 2.8, 2.9, 3.2 and 4.2 KB
+  in the rows with the trace, and the dev build 5.2, 5.6, 6.2, 6.6 and 7.4 KB.
+- With `opt-level = 2` the compiler copies what several hooks share into each of them: the trace is nearly twice as
+  large as when built for size. It was 2.5 times as large before `record` got its rare path as a function of its own.
 - The blinky gave the same RAM to within 4 bytes, and up to 0.6 KB more flash, with the hooks of before: the numbers
   hold for two programs. Not measured again.
-- `profile-interrupts` adds 0.5 to 1.0 KB in the release build, and 0.6 to 1.5 KB in the dev build. Next to
+- `profile-interrupts` adds 0.5 to 0.9 KB in the release build, and 0.5 to 1.7 KB in the dev build. Next to
   `profile-tasks` alone, and by itself, it adds nothing.
-- The report itself, with its task and its logs, is 1.7 to 2.2 KB and 64 bytes of RAM.
+- The report itself, with its task and its logs, is 1.7 to 2.3 KB and 64 bytes of RAM.
 - On the SLSTK3701A, the parts with the trace need 0.8 to 0.9 KB more, and the rest the same.
 
 **Time.** `stats().active` of a build with more parts, against the one with `profile-stats` alone, in ms for each 10 s.
-"Before" are the hooks until 2026-12-31, where two numbers are two builds of the same program:
+"At first" are the hooks until 2026-12-31, where two numbers are two builds of the same program. "Step 1" are the
+cheaper hooks with format 3 of the trace, and "now" is format 4:
 
-| Added to `profile-stats`           | SLSTK3401A, 40 MHz, dev: before | now  | Release: before | now  | SLSTK3701A, 50 MHz, dev: before | now  |
-|------------------------------------|---------------------------------|------|-----------------|------|---------------------------------|------|
-| Nothing: the active time           | 1350, 1348                      | 1347 | 2011            | 2010 | 1342, 1326                      | 1328 |
-| `profile-interrupts`               | 43, 47                          | 29   | 28              | 28   | 12, 25                          | 24   |
-| `profile-tasks`                    | 31, 50                          | 16   | 29              | 20   | 11, 38                          | 8    |
-| `profile-trace`, running           | 68, 72                          | 84   | 81              | 59   | 35, 42                          | 24   |
-| `profile-tasks`, `profile-trace`   | 100, 86                         | 84   | 86              | 71   | 37, 69                          | 27   |
-| All the parts                      | 161, 145                        | 129  | 150             | 119  | 87, 96                          | 75   |
+| Added to `profile-stats`         | SLSTK3401A, 40 MHz, dev: at first | step 1 | now  | Release: at first | step 1 | now  | SLSTK3701A, 50 MHz, dev: at first | step 1 | now  |
+|----------------------------------|-----------------------------------|--------|------|-------------------|--------|------|-----------------------------------|--------|------|
+| Nothing: the active time         | 1350, 1348                        | 1347   | 1347 | 2011              | 2010   | 2009 | 1342, 1326                        | 1328   | 1327 |
+| `profile-interrupts`             | 43, 47                            | 29     | 31   | 28                | 28     | 31   | 12, 25                            | 24     | 26   |
+| `profile-tasks`                  | 31, 50                            | 16     | 15   | 29                | 20     | 20   | 11, 38                            | 8      | 8    |
+| `profile-trace`, running         | 68, 72                            | 84     | 77   | 81                | 59     | 62   | 35, 42                            | 24     | 24   |
+| `profile-tasks`, `profile-trace` | 100, 86                           | 84     | 63   | 86                | 71     | 75   | 37, 69                            | 27     | 31   |
+| All the parts                    | 161, 145                          | 129    | 119  | 150               | 119    | 105  | 87, 96                            | 75     | 66   |
 
-- All the parts cost the demo 1.2 to 1.3 % of the time more than `profile-stats` alone on the EFM32PG1B, and 0.75 % on
-  the EFM32GG11B. Before, it was 1.5 to 1.6 % and 0.9 to 1.0 %: a fifth less, where a wake-up in the test got cheaper by
-  two fifths.
+- All the parts cost the demo 1.05 to 1.2 % of the time more than `profile-stats` alone on the EFM32PG1B, and 0.66 % on
+  the EFM32GG11B. At first it was 1.5 to 1.6 % and 0.9 to 1.0 %: a quarter to a third less, where a wake-up in the test
+  got cheaper by nearly a half.
+- The second step alone, format 4, took 8 to 12 % off the total, and nothing which can be seen off a single part: its
+  gain is in the words of the trace, a fifth fewer, and those cost the reader more than the program.
 - The demo wakes up for a task 146 times in a second on the EFM32PG1B kit, and 232 times on the other one, counted by
-  `Stats::wakeups`. For each of them, all the parts cost 3250 to 3530 cycles on the EFM32PG1B, where the test says 1010
-  for a wake-up. The rest are the interrupts (about 375 in a second) and what starts and stops to keep the chip in EM1
-  (810 times): counted from a trace of the demo on 2026-12-31, not by this measurement. The price list for a wake-up is
-  a third of the bill, and these two are the rest.
+  `Stats::wakeups`. For each of them, all the parts cost 2870 to 3270 cycles on the EFM32PG1B, where the test says 980
+  for a wake-up. The rest are the interrupts (about 370 in a second), what starts and stops to keep the chip in EM1 (590
+  times), and the tasks which another task has woken up (190): counted from a trace of the demo on 2026-12-31, not by
+  this measurement. The price list for a wake-up is a third of the bill.
 - The single parts can't be told apart this way. A build repeats its active time to within 1 ms (6 ms on the EFM32GG11B),
   but two builds with the same parts were 2 and 16 ms apart: with the wait states of the flash, the whole program takes
   more or fewer cycles with where its code ends up. So less than 20 ms means little, which is all a single part costs:
-  the running trace of the dev build on the EFM32PG1B seems to cost more than before, and the one of the release build
-  less.
+  in the dev build on the EFM32PG1B, the trace with `profile-tasks` now seems to cost less than the trace alone.
 - The EFM32GG11B kit measures its pads with the capacitive sense module, with a fifth of the starts and stops of the
   other kit.
 - What `profile-stats` takes itself can't be measured this way either, since nothing measures the demo without it: 0.1
   to 0.2 % of the time by the numbers of the test.
-- The active time with `profile-stats` alone is the same as before, to within 2 ms. So what the hooks no longer count
+- The active time with `profile-stats` alone is the same in all three, to within 2 ms. So what the hooks no longer count
   (the polls without a task) and what they count now (the time between an interrupt handler and its task) are both small
   next to what the demo does.
 - The release build of the demo is optimized for size, and active for 20 % of the time instead of 13.5 %.
@@ -364,23 +395,23 @@ does with the HAL. Since 2026-12-31 it has a feature for each part, a report of 
 
 Where the code doesn't follow the principles yet:
 
-- **Principle 1, the timeline alone.** `profile-trace` is built on what the counters need, so it costs 670 cycles for a
-  wake-up without them, five sixths of everything. Not started, it still costs 465.
+- **Principle 1, the timeline alone.** `profile-trace` is built on what the counters need, so it costs 655 cycles for a
+  wake-up without them, five sixths of everything. Not started, it still costs 470.
 - **Principle 1, the price is known.** A test checks the cycles since 2026-12-31, for every set of the parts. The flash and
   the RAM are still measured by hand, and the profiler doesn't tell its own share in the program of the user.
 - **Principle 2, cycles.** The cost still comes with the hooks more than with what they count: one which has something
-  to do takes 90 to 315 cycles, and the operations which it can't do without take 20 to 60. The rest is what the parts
+  to do takes 90 to 320 cycles, and the operations which it can't do without take 20 to 60. The rest is what the parts
   share: the executors which interrupt each other, the search for the task, sums of 64 bits, the words of the trace. And
   in a program, most of the bill is no longer the wake-ups, but the interrupts and what starts and stops to keep the chip
   in EM1, see [the demo](#in-a-real-program).
-- **Principle 2, interrupt latency.** The hooks keep the interrupts off for up to 415 cycles while a trace runs (545 on
-  the EFM32GG11B at 50 MHz), which are 22 µs at 19 MHz and 11 to 12 µs at 40 and 50 MHz.
+- **Principle 2, interrupt latency.** The hooks keep the interrupts off for up to 415 cycles while a trace runs (500 on
+  the EFM32GG11B at 50 MHz), which are 22 µs at 19 MHz and 10 to 12 µs at 40 and 50 MHz.
 - **Principle 3.** Tier 1 only works with a J-Link and the library of its vendor. A board with another probe gets tier 0.
   Tier 0 has no answer for the questions about the interrupts, about a section of the code, and about late tasks.
 - **Principle 4.** The timeline loses events when the computer is slow. A demo program with seven tasks, a display and touch
   pads wrote 2900 to 3400 words per second into a buffer of 1024: that's 0.3 s of room. On an idle computer, five runs of 40
-  to 85 s lost nothing. With all of its cores busy, a run of 42 s had two gaps. Since 2026-12-31 it writes 1900 to 2400
-  words, which leaves 0.4 to 0.5 s, and wasn't tried with a busy computer again. The gaps are shown, but the user can't
+  to 85 s lost nothing. With all of its cores busy, a run of 42 s had two gaps. Since 2026-12-31 it writes 1560 to 1940
+  words, which leaves 0.5 to 0.65 s, and wasn't tried with a busy computer again. The gaps are shown, but the user can't
   choose to wait instead.
 - **Principle 5.** Where a task waits isn't shown. Tasks are told apart by their address, and named by the script.
 
@@ -396,10 +427,22 @@ None of these is decided. Each has a recommendation, which is only that.
 - The first step is done, on 2026-12-31, see [what counts as awake](#what-counts-as-awake): a wake-up costs 595 cycles
   with `profile` instead of 1150, and 810 instead of 1440 while a trace runs. The interrupts and the starts and stops of
   what keeps the chip in EM1 only got a quarter to a third cheaper, and they are what a program like the demo has most of.
-- Next, by what the demo pays for: the two hooks of an interrupt (155 cycles, 210 with a running trace), a start or stop
-  of what keeps the chip in EM1 (50 and 100, and the demo has 810 of them in a second on the EFM32PG1B), and the first
-  task of a poll (315). Candidates: the tick from the counter of the timer instead of the 64 bits of the time driver, one
-  word for an interrupt which is over within 4096 cycles, and the own path of the trace.
+- The second step is done too, on the same day, see [the words of the trace](#the-words-of-the-trace): one word for an
+  interrupt, and what keeps the chip in EM1 only as events. An interrupt during a task costs 140 cycles instead of 155,
+  and 175 instead of 210 while a trace runs. A start or stop of what keeps the chip in EM1 costs about 20 instead of 50,
+  and 90 instead of 100. The wake-up stayed where it was: 600 cycles, and 795 with a running trace. So the cycles moved
+  little, and the gain of this step is in the words: a fifth fewer for the demo.
+- Looked at in that step, and dropped. The tick from the counter of the timer instead of the 64 bits of the time driver:
+  50 of the 800 cycles of a wake-up, and the script aligns its clock with these ticks. Ticks only around a sleep in EM2
+  or EM3: the script places the current with the ticks of every sleep, and most of its clock would have to be written
+  again. A wider field for the ticks: the words with a whole tick are 62 of the demo's 1940 in a second. One word for a
+  start and a stop of the same user of EM1 wasn't tried: how often the two follow each other isn't counted yet.
+- With that, the hooks are near what this design can do: a word costs about 35 cycles by itself, and a hook with
+  something to do 90 to 320. What's left is fewer events and not cheaper ones. The mask below is one way. The other one
+  is `emu` itself: a `WakeGuard` which is created and dropped takes 220 cycles without the profiler, and a transfer of
+  the SPI over DMA starts and stops each of its two channels on its own, with an event for each. The demo on the
+  EFM32PG1B kit has 590 such events in a second, a third of its words.
+- The own path of the trace, without what the counters need, isn't started.
 - A mask at runtime for the kinds of events in the timeline, which the script can change from the page: costs a check for each
   event, and lets a user look closer without flashing again.
 - The cost program is a test of the testsuite since 2026-12-31, so each step is measured the same way, and has to change
@@ -420,15 +463,17 @@ None of these is decided. Each has a recommendation, which is only that.
 
 - Fewer words: of the demo's words, a quarter to a third were pairs of a sleep and a wake-up which are less than 1000 cycles
   apart (the executor polls once more without a task), and which the script joins anyway. They are gone since
-  2026-12-31, without a new format: the demo writes 2400 instead of 3300 words per second on the EFM32PG1B kit, and 1900
-  instead of 2900 on the other one. Of these, 730 and 590 are interrupts, of which most start and end within 4096 cycles
-  and could be one word, and 590 on the EFM32PG1B kit are starts and stops of what keeps the chip in EM1. One word for
-  an interrupt needs a new format.
+  2026-12-31, without a new format: the demo then wrote 2400 instead of 3300 words per second on the EFM32PG1B kit, and
+  1900 instead of 2900 on the other one. Format 4, of the same day, has one word for an interrupt instead of two, and
+  none for what keeps the chip in EM1 at a sleep: 1940 and 1560 words. Of these, 670 and 620 are the tasks, 590 and 120
+  the starts and stops of what keeps the chip in EM1, 370 and 290 the interrupts, and 260 and 460 the sleeps. The next
+  ones to go would be the starts and stops, see above.
 - A reader which is late less often: on the busy computer, it only tried again 60 to 90 ms after a read which had failed,
   and it spends a quarter of its time asking for the current. Its own process for the probe would take the page out of the way.
 - Waiting instead of losing, which the script turns on: the program then stops at a full buffer until it was read, as RTT does
   in its blocking mode. It changes the timing of the program, so it's never the default.
-- Recommended: fewer words and a faster retry first, since they cost the program nothing. Waiting as an option after that.
+- Recommended: the faster retry next, since it costs the program nothing, and a run with a busy computer to see what
+  the fewer words have changed. Waiting as an option after that.
 
 **Tier 1 without the J-Link library.**
 
@@ -507,3 +552,11 @@ something to learn from:
   1.5 % of the time on top of `profile-stats`: its interrupts and its starts and stops of what keeps the chip in EM1 got
   less cheap than its wake-ups. `Stats::wakeups` no longer counts a task which another task has woken up, and the time
   of a poll without a task is sleep now.
+- 2026-12-31: cheaper hooks, the second step, and format 4 of the trace. An interrupt is one word, which its end writes,
+  what keeps the chip in EM1 only comes as a whole with a time stamp, and a sleep tells whether it's a deep one. The
+  demo writes a fifth fewer words: 1940 in a second on the EFM32PG1B kit and 1560 on the other one, of 3300 and 2900
+  when the day began. The cycles moved less: an interrupt costs 175 instead of 210 with a running trace, a start or stop
+  of what keeps the chip in EM1 20 instead of 50 without one, and a wake-up the same 600 and 795. `profile` has 4.0
+  instead of 4.2 KB of flash, and in the demo all the parts cost 1.05 to 1.2 % of the time on top of `profile-stats`,
+  a tenth less than with format 3. A word costs 35 cycles by itself, so the hooks are near what this design can do, and
+  the next gain is in fewer events.

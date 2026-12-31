@@ -9,18 +9,24 @@
 //! The buffer holds words of 32 bits, with the [`Kind`] in the upper 4 bits. The probe needs about 60 µs for each word,
 //! whatever the speed of the debug port is, so there is one word for each event if possible:
 //!
-//! | Kind                                | Bits 20 to 27                                    | Bits 0 to 19                 |
-//! |-------------------------------------|--------------------------------------------------|------------------------------|
-//! | `WakeUp`, `WakeUpDeep`, `Sleep`     | embassy ticks since the last `Tick`              | time since the last of these |
-//! | `TaskStart`, `TaskEnd`              | index of the task in [`Header::tasks`], or `255` | the same                     |
-//! | `InterruptStart`, `InterruptEnd`    | number of the interrupt                          | the same                     |
-//! | `Blocker`                           | whether it starts, its word, and its bit there   | the same                     |
-//! | `Stamp`, `Tick`, `Blockers`         | 28 bits: see [`Kind`]                            |                              |
+//! | Kind                                         | Bits 20 to 27                                        | Bits 0 to 19              |
+//! |----------------------------------------------|------------------------------------------------------|---------------------------|
+//! | `WakeUp`, `WakeUpDeep`, `Sleep`, `SleepDeep` | embassy ticks since the last of these, or the `Tick` | time since the last event |
+//! | `TaskStart`, `TaskEnd`                       | index of the task in [`Header::tasks`], or `255`     | the same                  |
+//! | `Blocker`                                    | whether it starts, its word, and its bit there       | the same                  |
+//! | `LongInterrupt`                              | number of the interrupt                              | the same                  |
+//! | `Interrupt`                                  | see below                                            |                           |
+//! | `Stamp`, `Tick`, `Blockers`, `Took`          | 28 bits: see [`Kind`]                                |                           |
 //!
 //! The time is the cycle counter of the core, divided by 16. A `Stamp` has all of it, and the events after it the difference to
 //! the event before. There is a new `Stamp` if this difference is too large, and when the script asks for one: it does when it
 //! starts to read, and after it has missed words. A `Stamp` also starts the other values again which the script has to know from
-//! earlier words: it comes before the next `Tick`, and before the next `Blockers` which aren't `0`.
+//! earlier words: the `Blockers` which aren't `0` follow it, and a `Tick` comes before the next event which has one.
+//!
+//! An interrupt handler is one word, which is written when it's done: the number of the interrupt in the bits 21 to 27, for
+//! how long the handler ran in the bits 14 to 20, and the time of its end in the bits 0 to 13, all as above. So the words of
+//! what happened during the handler come before it, and the script puts its start where it belongs. If the handler ran for
+//! too long, or too long after the last event, there are two words instead: `Took` and `LongInterrupt`.
 
 use super::{MAX_TASKS, Profiler};
 use crate::emu;
@@ -31,7 +37,7 @@ use embassy_time_driver::{TICK_HZ, now};
 /// Buffer for [`start_trace`], with the last `N` words
 ///
 /// An event takes one word, which are 4 bytes, and some take a second one. A wake-up in which one task runs takes about 4
-/// words, and 2 more for each interrupt.
+/// words, and each interrupt one more.
 /// `N` has to be a power of two. Of any other number, only the largest power of two in it is used. A buffer without a word
 /// doesn't build.
 pub struct TraceBuffer<const N: usize>([AtomicU32; N]);
@@ -102,7 +108,7 @@ pub fn start_trace<const N: usize>(buffer: &'static TraceBuffer<N>) {
         HEADER.magic.store(MAGIC, Relaxed);
 
         // The trace starts while the CPU is awake
-        profiler.record_wake_up(DWT::cycle_count(), Kind::WakeUp, now());
+        profiler.record_sleep(DWT::cycle_count(), Kind::WakeUp, now());
     });
 }
 
@@ -114,25 +120,32 @@ pub(super) enum Kind {
     WakeUp = 1,
     /// The CPU woke up from EM2 or EM3
     WakeUpDeep = 2,
-    /// The CPU falls asleep
+    /// The CPU falls asleep, in EM1
     Sleep = 3,
     TaskStart = 4,
     TaskEnd = 5,
+    /// An interrupt handler is done, and when it started
     #[cfg_attr(not(feature = "profile-interrupts"), allow(dead_code))]
-    InterruptStart = 6,
+    Interrupt = 6,
+    /// The same for a handler whose times don't fit into an [`Self::Interrupt`]: the word before is a [`Self::Took`]
     #[cfg_attr(not(feature = "profile-interrupts"), allow(dead_code))]
-    InterruptEnd = 7,
+    LongInterrupt = 7,
     /// The time of the next event: the cycle counter, divided by [`CYCLES`]
     Stamp = 8,
-    /// The lowest 28 bits of an embassy tick. The next events which have one count from it
+    /// The lowest 28 bits of an embassy tick. The next event which has one counts from it
     Tick = 9,
-    /// Why the CPU only sleeps in EM1 after the next `Sleep`: the number of a word of [`emu::blockers`] in the upper 2 bits, and
-    /// its lowest 26 bits. Only the words which changed since the sleep before
+    /// What keeps the chip in EM1 at the time of the `Stamp` before: the number of a word of [`emu::blockers`] in the upper 2
+    /// bits, and its lowest 26 bits. Only the words which aren't `0`
     Blockers = 10,
     /// Something starts or stops to keep the chip in EM1, at this time: whether it starts in bit 27, the number of the word of
     /// [`emu::blockers`] in the bits 25 and 26, and the number of its bit there in the bits 20 to 24. For the number of
     /// guards, that's the bit 0
     Blocker = 11,
+    /// For how long the handler of the [`Self::LongInterrupt`] ran which is the next word, as the time of the events
+    #[cfg_attr(not(feature = "profile-interrupts"), allow(dead_code))]
+    Took = 12,
+    /// The CPU falls asleep, in EM2 or EM3: it waits for the script first, if that wants to read
+    SleepDeep = 13,
 }
 
 /// What the script needs to find and to understand the events
@@ -166,9 +179,9 @@ struct Header {
     tasks: [AtomicU32; MAX_TASKS],
 }
 
-const MAGIC: u32 = 0x7ACE_0003;
+const MAGIC: u32 = 0x7ACE_0004;
 
-#[unsafe(export_name = "EFM32_S1_HAL_TRACE_V3")]
+#[unsafe(export_name = "EFM32_S1_HAL_TRACE_V4")]
 static HEADER: Header = Header {
     magic: AtomicU32::new(0),
     events: AtomicPtr::new(core::ptr::null_mut()),
@@ -339,19 +352,22 @@ const TIME_BITS: u32 = 20;
 const MAX_ID: u32 = VALUE >> TIME_BITS;
 /// Bits of a word of the blockers, and position of its number
 const BLOCKER_BITS: u32 = 26;
+/// In a [`Kind::Interrupt`]: the bits of the time of its end, the bits of the time which it took above them, and the
+/// largest number of an interrupt above those
+#[cfg(feature = "profile-interrupts")]
+const INTERRUPT_END_BITS: u32 = 14;
+#[cfg(feature = "profile-interrupts")]
+const INTERRUPT_TOOK_BITS: u32 = 7;
+#[cfg(feature = "profile-interrupts")]
+const MAX_INTERRUPT: u32 = VALUE >> (INTERRUPT_END_BITS + INTERRUPT_TOOK_BITS);
 
 /// What the trace needs to know from its earlier words
 pub(super) struct State {
     /// Time of the last event
     stamp: u32,
-    /// Value of the last [`Kind::Tick`], if there was one since the last [`Kind::Stamp`]
+    /// Tick of the last event which has one, if there was one since the last [`Kind::Stamp`]
     tick: u32,
     has_tick: bool,
-    /// The words of the blockers as they were recorded last, and whether that was before EM2 or EM3
-    blockers: [u32; emu::REASON_WORDS],
-    is_deep: bool,
-    /// Whether these are still the ones which the script knows
-    has_blockers: bool,
 }
 
 impl State {
@@ -359,9 +375,6 @@ impl State {
         stamp: 0,
         tick: 0,
         has_tick: false,
-        blockers: [0; emu::REASON_WORDS],
-        is_deep: false,
-        has_blockers: false,
     };
 }
 
@@ -372,54 +385,97 @@ impl Profiler {
         !self.trace.is_empty()
     }
 
-    /// Add an event to the trace, at this value of the cycle counter. The `id` is a task or an interrupt
+    /// Add an event to the trace, at this value of the cycle counter. The `id` is a task, or what the [`Kind`] says
     #[inline]
     pub(super) fn record(&mut self, count: u32, kind: Kind, id: u32) {
         if !self.is_tracing() {
             return;
         }
-        let time = self.time(count);
+        let stamp = count / CYCLES;
+        let time = stamp.wrapping_sub(self.state.stamp) & VALUE;
+        if time > TIME || HEADER.sync.load(Relaxed) != 0 {
+            // Not `Self::time`: as the last call of a function, this one costs the usual path nothing
+            return self.record_with_stamp(stamp, kind, id);
+        }
+        self.state.stamp = stamp;
         self.push(kind, id.min(MAX_ID) << TIME_BITS | time);
     }
 
-    /// Add [`Kind::WakeUp`] or [`Kind::WakeUpDeep`] to the trace. Has to be called while [`Self::is_tracing`]
-    #[inline]
-    pub(super) fn record_wake_up(&mut self, count: u32, kind: Kind, tick: u64) {
-        let time = self.time(count);
-        self.push_sleep(kind, tick, time);
+    /// An event which needs a [`Kind::Stamp`] before it
+    #[cold]
+    #[inline(never)]
+    fn record_with_stamp(&mut self, stamp: u32, kind: Kind, id: u32) {
+        self.state.stamp = stamp;
+        self.push_stamp(stamp);
+        self.push(kind, id.min(MAX_ID) << TIME_BITS);
     }
 
-    /// Add [`Kind::Sleep`] to the trace, before EM2 or EM3 if it `is_deep`. Has to be called while [`Self::is_tracing`]
+    /// Add [`Kind::WakeUp`], [`Kind::WakeUpDeep`], [`Kind::Sleep`] or [`Kind::SleepDeep`] to the trace, with the tick. Has
+    /// to be called while [`Self::is_tracing`]
     #[inline]
-    pub(super) fn record_sleep(&mut self, count: u32, tick: u64, is_deep: bool) {
+    pub(super) fn record_sleep(&mut self, count: u32, kind: Kind, tick: u64) {
         let time = self.time(count);
-        // Most of the time, nothing has changed since the last sleep
-        let is_known = self.state.has_blockers && self.state.is_deep == is_deep;
-        if emu::have_blockers_changed() || !is_known {
-            self.push_blockers(is_deep);
-        }
-        self.push_sleep(Kind::Sleep, tick, time);
-    }
-
-    /// [`Kind::WakeUp`], [`Kind::WakeUpDeep`] or [`Kind::Sleep`], with the tick
-    #[inline]
-    fn push_sleep(&mut self, kind: Kind, tick: u64, time: u32) {
         let tick = tick as u32 & VALUE;
         let mut since = tick.wrapping_sub(self.state.tick) & VALUE;
         if since > MAX_ID || !self.state.has_tick {
             self.push_tick(tick);
             since = 0;
         }
+        self.state.tick = tick;
         self.push(kind, since << TIME_BITS | time);
     }
 
-    /// Add [`Kind::Blocker`] to the trace, at this value of the cycle counter
-    pub(super) fn record_blocker(&mut self, count: u32, word: usize, bit: u32, is_on: bool) {
-        self.record(
-            count,
-            Kind::Blocker,
-            (is_on as u32) << 7 | (word as u32 & 3) << 5 | bit & 31,
-        );
+    /// Add an interrupt handler to the trace, which ran from one value of the cycle counter to the other one
+    #[cfg(feature = "profile-interrupts")]
+    #[inline]
+    pub(super) fn record_interrupt(&mut self, start: u32, end: u32, number: u32) {
+        if !self.is_tracing() {
+            return;
+        }
+        let stamp = end / CYCLES;
+        let took = stamp.wrapping_sub(start / CYCLES) & VALUE;
+        let time = stamp.wrapping_sub(self.state.stamp) & VALUE;
+        let is_short = took >> INTERRUPT_TOOK_BITS == 0 && time >> INTERRUPT_END_BITS == 0;
+        if is_short && HEADER.sync.load(Relaxed) == 0 {
+            self.state.stamp = stamp;
+            let took = took << INTERRUPT_END_BITS;
+            let number = number.min(MAX_INTERRUPT) << (INTERRUPT_END_BITS + INTERRUPT_TOOK_BITS);
+            self.push(Kind::Interrupt, number | took | time);
+        } else {
+            self.push_long_interrupt(end, took, number);
+        }
+    }
+
+    /// [`Kind::Took`] and [`Kind::LongInterrupt`]
+    #[cfg(feature = "profile-interrupts")]
+    #[cold]
+    fn push_long_interrupt(&mut self, end: u32, took: u32, number: u32) {
+        // First, since it can add a time stamp
+        let time = self.time(end);
+        self.push(Kind::Took, took);
+        self.push(Kind::LongInterrupt, number.min(MAX_ID) << TIME_BITS | time);
+    }
+
+    /// Add a [`Kind::Blocker`] to the trace for each bit of a word of [`emu::blockers`] which has `changed`, at this value
+    /// of the cycle counter. `after` is the word as it is now
+    #[inline]
+    pub(super) fn record_blockers(&mut self, count: u32, word: usize, changed: u32, after: u32) {
+        let id = |bit: u32| (after.wrapping_shr(bit) & 1) << 7 | (word as u32 & 3) << 5 | bit & 31;
+        if changed & changed.wrapping_sub(1) != 0 {
+            return self.record_many_blockers(count, word, changed, after);
+        }
+        // Nearly always: one thing starts or stops
+        self.record(count, Kind::Blocker, id(changed.trailing_zeros()));
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn record_many_blockers(&mut self, count: u32, word: usize, mut changed: u32, after: u32) {
+        while changed != 0 {
+            let bit = changed & changed.wrapping_neg();
+            changed ^= bit;
+            self.record_blockers(count, word, bit, after);
+        }
     }
 
     /// The time since the last event for the next one, after a [`Kind::Stamp`] if it's needed
@@ -441,35 +497,21 @@ impl Profiler {
         HEADER.sync.store(0, Relaxed);
         self.push(Kind::Stamp, stamp);
         self.state.has_tick = false;
-        self.state.blockers = [0; emu::REASON_WORDS];
-        self.state.has_blockers = false;
-    }
-
-    /// The next events count their ticks from this one
-    #[cold]
-    fn push_tick(&mut self, tick: u32) {
-        self.push(Kind::Tick, tick);
-        self.state.tick = tick;
-        self.state.has_tick = true;
-    }
-
-    /// Why the CPU doesn't enter EM2 or EM3 with the next sleep, or that nothing keeps it from that
-    #[cold]
-    fn push_blockers(&mut self, is_deep: bool) {
-        let words = match is_deep {
-            true => [0; emu::REASON_WORDS],
-            false => emu::blockers().words(),
-        };
-        for (number, word) in words.into_iter().enumerate() {
+        // What keeps the chip in EM1 at the moment. From here on, the script follows it with each `Kind::Blocker`
+        for (number, word) in emu::blockers().words().into_iter().enumerate() {
             // The number of guards could be higher
             let word = word.min((1 << BLOCKER_BITS) - 1);
-            if word != self.state.blockers[number] {
-                self.state.blockers[number] = word;
+            if word != 0 {
                 self.push(Kind::Blockers, (number as u32) << BLOCKER_BITS | word);
             }
         }
-        self.state.is_deep = is_deep;
-        self.state.has_blockers = true;
+    }
+
+    /// The next event which has a tick counts its ticks from this one
+    #[cold]
+    fn push_tick(&mut self, tick: u32) {
+        self.push(Kind::Tick, tick);
+        self.state.has_tick = true;
     }
 
     #[inline]

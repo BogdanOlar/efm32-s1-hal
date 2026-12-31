@@ -38,40 +38,40 @@
 //!
 //! | Features                                          | A wake-up | Each further task | An interrupt | Flash  | RAM       |
 //! |---------------------------------------------------|-----------|-------------------|--------------|--------|-----------|
-//! | `profile-stats`                                   | 290       | 70                | 130          | 0.9 KB | 70 bytes  |
-//! | `profile-tasks`                                   | 280       | 170               | 0            | 1.0 KB | 420 bytes |
-//! | `profile-stats`, `profile-tasks`                  | 430       | 200               | 130          | 1.9 KB | 460 bytes |
-//! | `profile-trace`                                   | 470, 670  | 160, 220          | 120, 180     | 2.1 KB | 260 bytes |
-//! | `profile-stats`, `profile-trace`                  | 500, 710  | 170, 230          | 150, 210     | 2.8 KB | 310 bytes |
-//! | `profile-tasks`, `profile-trace`                  | 520, 730  | 210, 270          | 130, 180     | 2.9 KB | 590 bytes |
-//! | `profile-stats`, `profile-tasks`, `profile-trace` | 550, 770  | 220, 280          | 150, 210     | 3.2 KB | 640 bytes |
+//! | `profile-stats`                                   | 290       | 70                | 125          | 0.9 KB | 70 bytes  |
+//! | `profile-tasks`                                   | 280       | 165               | 0            | 1.0 KB | 420 bytes |
+//! | `profile-stats`, `profile-tasks`                  | 430       | 200               | 125          | 1.9 KB | 460 bytes |
+//! | `profile-trace`                                   | 470, 660  | 165, 215          | 115, 150     | 2.1 KB | 250 bytes |
+//! | `profile-stats`, `profile-trace`                  | 500, 690  | 170, 225          | 145, 185     | 2.5 KB | 300 bytes |
+//! | `profile-tasks`, `profile-trace`                  | 515, 705  | 205, 260          | 115, 150     | 2.7 KB | 580 bytes |
+//! | `profile-stats`, `profile-tasks`, `profile-trace` | 550, 750  | 220, 275          | 140, 175     | 3.1 KB | 620 bytes |
 //!
 //! - The interrupts only cost something with `profile-interrupts`, and only the ones whose handler is bound with
-//!   [`bind_interrupts!`](crate::bind_interrupts). One which wakes up the CPU takes up to 150 cycles more, and up to 270
-//!   more while a trace runs. The feature itself adds up to 60 cycles to a wake-up, 0.5 to 1.0 KB of flash and 8 bytes of
-//!   RAM: `profile` has 4.2 KB. Without `profile-stats` and `profile-trace` it adds nothing, since only these two want to
+//!   [`bind_interrupts!`](crate::bind_interrupts). One which wakes up the CPU takes up to 160 cycles more, and up to 275
+//!   more while a trace runs. The feature itself adds up to 60 cycles to a wake-up, 0.5 to 0.9 KB of flash and 8 bytes of
+//!   RAM: `profile` has 4.0 KB. Without `profile-stats` and `profile-trace` it adds nothing, since only these two want to
 //!   know when a handler runs.
 //! - A wake-up from EM2 or EM3 takes up to 135 cycles more with `profile-stats`, which then reads the time driver.
 //! - A task which another task has woken up, as after `yield_now`, is polled without a sleep before it, which costs less
 //!   than a wake-up: 20 cycles less with `profile-tasks` alone, 70 less with `profile-stats`, and with `profile-trace`
 //!   100 less, or 250 less while a trace runs.
 //! - The flash and the RAM are what a program with seven tasks got larger by, built for size (`opt-level = "s"`, with
-//!   LTO). With `opt-level = 2` it was up to 2.5 times as much flash, and on the EFM32GG11B up to 0.9 KB more for the
+//!   LTO). With `opt-level = 2` it was up to twice as much flash, and on the EFM32GG11B up to 0.9 KB more for the
 //!   trace. The buffer of the trace comes on top of the RAM, with 4 bytes for each word.
-//! - A task which logs [`stats`] and [`tasks`] every few seconds, and calls [`reset`], adds 1.7 to 2.2 KB of flash, mostly
+//! - A task which logs [`stats`] and [`tasks`] every few seconds, and calls [`reset`], adds 1.7 to 2.3 KB of flash, mostly
 //!   for the divisions of 64 bits, and its own RAM.
-//! - Whenever something starts or stops to keep the chip in EM1, `profile-trace` takes about 50 cycles, and about 100
+//! - Whenever something starts or stops to keep the chip in EM1, `profile-trace` takes about 20 cycles, and about 90
 //!   while a trace runs.
-//! - All of this runs with the interrupts off: for up to 80 cycles at once with `profile-stats` alone, up to 300 with the
-//!   other parts, and up to 410 while a trace runs. Without `profile-interrupts`, the handlers themselves aren't delayed.
+//! - All of this runs with the interrupts off: for up to 80 cycles at once with `profile-stats` alone, up to 315 with the
+//!   other parts, and up to 415 while a trace runs. Without `profile-interrupts`, the handlers themselves aren't delayed.
 //! - With a wait state of the flash, the same code takes more cycles, and how many more also depends on where it ends up
 //!   in the flash. The EFM32PG1B has one above 25 MHz, and then needs 15 to 25 % more: at 40 MHz, `profile` with a running
-//!   trace adds 1010 cycles to a wake-up, which are 25 µs. The EFM32GG11B needs up to 10 % more than the table at 19 MHz,
+//!   trace adds 980 cycles to a wake-up, which are 25 µs. The EFM32GG11B needs up to 10 % more than the table at 19 MHz,
 //!   and 35 to 45 % more at 50 MHz.
 //! - A program has more than wake-ups: that one with seven tasks, a display and touch pads wakes up for a task 150 times
-//!   in a second, and has more than twice as many interrupts, and five times as many starts and stops of what keeps the
-//!   chip in EM1. At 40 MHz, `profile` with a running trace took 1.2 % of the time more than `profile-stats` alone, most
-//!   of it for these two. What `profile-stats` takes itself can't be measured that way: 0.1 to 0.2 %, by the table.
+//!   in a second, and has more than twice as many interrupts, and four times as many starts and stops of what keeps the
+//!   chip in EM1. At 40 MHz, `profile` with a running trace took 1.1 to 1.2 % of the time more than `profile-stats` alone,
+//!   most of it for these two. What `profile-stats` takes itself can't be measured that way: 0.1 to 0.2 %, by the table.
 //! - The test `profile_cost` of the testsuite measures the cycles of the table, with each set of the features.
 //!
 //! ## Accuracy
@@ -117,6 +117,7 @@ use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 #[cfg(any(feature = "profile-stats", feature = "profile-tasks"))]
 use core::time::Duration;
 use cortex_m::peripheral::{DCB, DWT};
+use critical_section::CriticalSection;
 #[cfg(feature = "_profile-cpu")]
 use embassy_time_driver::now;
 #[cfg(feature = "profile-trace")]
@@ -348,11 +349,15 @@ unsafe impl Sync for Shared {}
 /// Not a `RefCell`: its check costs each hook about 15 cycles
 #[inline]
 fn with<R>(f: impl FnOnce(&mut Profiler) -> R) -> R {
-    critical_section::with(|_| {
-        // SAFETY: nothing else runs during the critical section, and no `f` calls `with` again: only this module and
-        // `trace` can, and what they call there (the time driver and `emu`) doesn't call back
-        f(unsafe { &mut *PROFILER.0.get() })
-    })
+    critical_section::with(|cs| with_cs(cs, f))
+}
+
+/// For a caller which is in a critical section already
+#[inline]
+fn with_cs<R>(_cs: CriticalSection, f: impl FnOnce(&mut Profiler) -> R) -> R {
+    // SAFETY: nothing else runs during the critical section, and no `f` calls this again: only this module and `trace`
+    // can, and what they call there (the time driver, and the functions of `emu` which only read) doesn't call back
+    f(unsafe { &mut *PROFILER.0.get() })
 }
 
 /// A bit for each poll which hasn't ended, the lowest one for the newest: whether it has polled a task. The others are
@@ -508,7 +513,7 @@ impl Profiler {
                 true => Kind::WakeUpDeep,
                 false => Kind::WakeUp,
             };
-            self.record_wake_up(count, kind, now());
+            self.record_sleep(count, kind, now());
         }
         #[cfg(not(feature = "profile-trace"))]
         let _ = count;
@@ -567,7 +572,11 @@ impl Profiler {
             }
             #[cfg(feature = "profile-trace")]
             if is_traced {
-                self.record_sleep(_count, _now, is_deep);
+                let kind = match is_deep {
+                    true => Kind::SleepDeep,
+                    false => Kind::Sleep,
+                };
+                self.record_sleep(_count, kind, _now);
             }
         }
     }
@@ -643,28 +652,34 @@ impl Profiler {
         false
     }
 
+    /// Returns the value of the cycle counter, for [`Self::interrupt_end`]
     #[cfg(all(feature = "_profile-cpu", feature = "profile-interrupts"))]
     #[inline]
-    fn interrupt_start(&mut self, _number: u16) {
-        let count = self.count();
+    fn interrupt_start(&mut self) -> u32 {
+        // Whatever runs has already looked whether the cycle counter is on
+        let count = match self.is_awake() {
+            true => DWT::cycle_count(),
+            false => self.count(),
+        };
         self.account(count);
 
         if !self.is_awake() {
             self.wake_up(count);
         }
         self.interrupts = self.interrupts.wrapping_add(1);
-        #[cfg(feature = "profile-trace")]
-        self.record(count, Kind::InterruptStart, _number as u32);
+        count
     }
 
     #[cfg(all(feature = "_profile-cpu", feature = "profile-interrupts"))]
     #[inline]
-    fn interrupt_end(&mut self, _number: u16) {
+    fn interrupt_end(&mut self, _number: u16, _start: u32) {
         let count = DWT::cycle_count();
         self.account(count);
 
+        // Only now, as one word: a handler is short, and what it does to the tasks and to the sleep modes comes with
+        // words of its own
         #[cfg(feature = "profile-trace")]
-        self.record(count, Kind::InterruptEnd, _number as u32);
+        self.record_interrupt(_start, count, _number as u32);
         self.interrupts = self.interrupts.saturating_sub(1);
         if !self.is_awake() {
             self.rest(count);
@@ -800,24 +815,32 @@ fn duration(ticks: u64, frequency: u64) -> Duration {
     Duration::new(ticks / frequency, nanos as u32)
 }
 
-/// Something starts or stops to keep the chip in EM1: a bit of a word of the blockers, see [`crate::emu`]
+/// Whether a trace runs, which is all that wants to know what keeps the chip in EM1
 #[cfg(feature = "profile-trace")]
-pub(crate) fn blocker_changed(word: usize, bit: u32, is_on: bool) {
-    if trace::is_started() {
-        with(|profiler| profiler.record_blocker(DWT::cycle_count(), word, bit, is_on));
-    }
+#[inline]
+pub(crate) fn is_tracing() -> bool {
+    trace::is_started()
 }
 
-/// An interrupt handler starts to run, see [`crate::handle_interrupt`]
+/// Something starts or stops to keep the chip in EM1: the bits of a word of the blockers which have `changed`, and the
+/// word as it is now, see [`crate::emu`]. Only while [`is_tracing`]
+#[cfg(feature = "profile-trace")]
+pub(crate) fn blockers_changed(cs: CriticalSection, word: usize, changed: u32, after: u32) {
+    with_cs(cs, |profiler| {
+        profiler.record_blockers(DWT::cycle_count(), word, changed, after)
+    });
+}
+
+/// An interrupt handler starts to run, see [`crate::handle_interrupt`]. Returns what [`interrupt_end`] needs
 #[cfg(all(feature = "_profile-cpu", feature = "profile-interrupts"))]
-pub(crate) fn interrupt_start(number: u16) {
-    with(|profiler| profiler.interrupt_start(number));
+pub(crate) fn interrupt_start() -> u32 {
+    with(|profiler| profiler.interrupt_start())
 }
 
 /// An interrupt handler is done
 #[cfg(all(feature = "_profile-cpu", feature = "profile-interrupts"))]
-pub(crate) fn interrupt_end(number: u16) {
-    with(|profiler| profiler.interrupt_end(number));
+pub(crate) fn interrupt_end(number: u16, start: u32) {
+    with(|profiler| profiler.interrupt_end(number, start));
 }
 
 // Trace hooks of the executor, see the docs of `embassy_executor::raw::trace`
