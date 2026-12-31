@@ -23,6 +23,8 @@
   `timer::Config`, `timer::ChannelConfig`, `timer_le::Config`, `rtcc::Config`, `rtcc::ChannelConfig`, `usart::spi::Error`,
   `gpio::Error`, `crc::Algorithm`, `dma::list::FinMode`, and for the settings of `acmp`, the signals of `prs` and the
   descriptors of `dma`.
+* `cortex-m-rt` is no longer a dependency of the crate, which never used it. The PAC still brings it for the chip, and the
+  builds for the computer and for a browser no longer compile it.
 * The crate names the oldest compiler which builds it: Rust 1.89 (`rust-version`). An older one failed with errors about
   unstable features.
 * The build says what's wrong with the features if `profile` is enabled without an Embassy time driver, or more than one
