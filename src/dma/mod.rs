@@ -131,15 +131,6 @@ impl<'d> Dma<'d> {
 
         Self::channels(&peri)
     }
-
-    /// The name of [`Self::new`] up to the version 0.1.0
-    #[deprecated(note = "use `Dma::new`, which is the same")]
-    pub fn init(
-        peri: Peri<'d, peripherals::Ldma>,
-        irq: impl interrupt::typelevel::Binding<interrupt::typelevel::LDMA, InterruptHandler> + 'static,
-    ) -> Self {
-        Self::new(peri, irq)
-    }
 }
 
 /// DMA channel singleton

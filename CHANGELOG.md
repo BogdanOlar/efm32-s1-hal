@@ -29,8 +29,6 @@
 * The compiler warns if the result of a `with_*` of the settings or of the DMA descriptors isn't used, or the one of
   `I2c::with_dma` or of `into_output` of the PWM, and if an `emu::WakeGuard` is dropped at once. `config.with_speed(..);`
   changed nothing, and `WakeGuard::new();` kept nothing awake, both without a warning.
-* `Dma::new` is the new name of `Dma::init`, like the constructors of the other drivers. The old name still works, with
-  a warning.
 * `Timer::set_config` and `Timer::with_config` give a timer another configuration, as `LeTimer` and `RtTimer` have them.
   The channels keep theirs.
 * All the settings and errors can be copied and compared now. `Clone`, `Copy`, `PartialEq` or `Eq` were missing for
@@ -45,6 +43,7 @@
   time driver. The first errors were "mismatched types" and "the name `TICK_HZ` is defined multiple times" before.
 * **Breaking**: the features `efm32pg1b100f128im32` and `efm32pg1b200f128im32` are gone, since the datasheet has no such
   parts. `efm32pg1b100f128gm32` and `efm32pg1b200f128gm32` select the same code.
+* **Breaking**: `Dma::new` is the new name of `Dma::init`, like the constructors of the other drivers.
 * **Breaking**: the types of `dma::list` and `dma::transfer` no longer repeat the name of their module. `list::DescList`
   is now `list::List`, and `list::ListDescriptor` is `list::Item`. `transfer::ChannelTransfer` is `transfer::Transfer`,
   also as `dma::Transfer`, `transfer::TransferParams` is `transfer::Params`, and `transfer::MemoryTransferParams` is
