@@ -406,6 +406,103 @@ mod tests {
         }
     }
 
+    /// A timer gets another configuration, and counts with it after the next start. It has the interrupts of the new
+    /// configuration alone, and its channels stay as they are.
+    #[test]
+    #[timeout(5)]
+    fn set_config(mut p: Peripherals) {
+        use efm32_s1_hal::emu::{blockers, Blocker};
+
+        /// Whether a timer is all that keeps the chip in EM1
+        fn is_timer_awake() -> bool {
+            let mut all = blockers();
+            matches!(all.next(), Some(Blocker::Timer(_))) && all.next().is_none()
+        }
+
+        // Other timers can start this one, so it needs its clock all the time
+        let first = Config {
+            synchronized: true,
+            top: TOP,
+            interrupts: Interrupts::new(Interrupt::Overflow),
+            ..Default::default()
+        };
+        let mut timer = Timer::new(peri!(p, TIMER_3CH).reborrow(), Irqs, &first);
+        timer.channels.ch1.set_config(&ChannelConfig {
+            mode: ChannelMode::Compare,
+            ..Default::default()
+        });
+        timer.channels.ch1.set_compare(TOP / 2);
+        assert!(is_timer_awake());
+        timer.start();
+        asm::delay(4 * u32::from(TOP));
+        assert!(TIMER0_CALLS.load(Ordering::Relaxed) > 0);
+        assert!(timer.get_interrupt(Interrupt::Cc1));
+
+        // Slower, once from another value up to another top value, and without interrupts
+        let second = Config {
+            one_shot: true,
+            prescaler: efm32_s1_hal::timer::Prescaler::Div8,
+            count: 100,
+            top: 2 * TOP,
+            ..Default::default()
+        };
+        // An overflow of the running timer is pending when its configuration changes
+        critical_section::with(|_| {
+            asm::delay(2 * u32::from(TOP));
+            TIMER0_CALLS.store(0, Ordering::Relaxed);
+            timer.set_config(&second);
+        });
+        assert!(!timer.is_running());
+        assert!(blockers().is_empty());
+        assert_eq!(timer.count(), second.count);
+        assert_eq!(timer.enabled_interrupts(), Interrupts::default());
+        assert!(!timer.get_interrupt(Interrupt::Overflow));
+        assert!(!timer.get_interrupt(Interrupt::Cc1));
+        assert_eq!(timer.channels.ch1.compare(), TOP / 2);
+
+        timer.start();
+        let before = (timer.count(), DWT::cycle_count());
+        asm::delay(4_000);
+        let after = (timer.count(), DWT::cycle_count());
+        assert!(is_timer_awake());
+        // It has just started
+        assert!(
+            (second.count..second.count + 20).contains(&before.0),
+            "{}",
+            before.0
+        );
+        // One tick for each 8 cycles. The two counters aren't read at the same moment.
+        let (ticks, cycles) = (after.0 - before.0, after.1.wrapping_sub(before.1));
+        assert!(
+            u32::from(ticks).abs_diff(cycles / 8) <= 2,
+            "{} ticks in {} cycles",
+            ticks,
+            cycles
+        );
+
+        // The rest of its only period, in which the channel still compares
+        asm::delay(8 * u32::from(second.top));
+        assert!(!timer.is_running());
+        assert!(timer.get_interrupt(Interrupt::Overflow));
+        assert!(timer.get_interrupt(Interrupt::Cc1));
+        assert_eq!(TIMER0_CALLS.load(Ordering::Relaxed), 0);
+
+        // Back to the first configuration
+        let mut timer = timer.with_config(&first);
+        assert!(!timer.is_running());
+        assert!(is_timer_awake());
+        assert_eq!(timer.count(), 0);
+        assert_eq!(timer.enabled_interrupts(), first.interrupts);
+        assert!(!timer.get_interrupt(Interrupt::Overflow));
+        timer.start();
+        asm::delay(4 * u32::from(TOP));
+        assert!(TIMER0_CALLS.load(Ordering::Relaxed) > 0);
+        assert!(timer.count() <= TOP);
+
+        drop(timer);
+        assert!(blockers().is_empty());
+    }
+
     /// Capture the selected edges of an unconnected pin, which are created with its pull resistor
     macro_rules! check_capture {
         ($p:ident, $timer:ident: $($channel:ident $flag:ident $pin:ident),+) => {

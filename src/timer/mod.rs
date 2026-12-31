@@ -66,11 +66,10 @@ macro_rules! impl_instances {
 }
 pub(crate) use impl_instances;
 
-/// Enable the clock of the timer, and stop it, with the reset values in the registers which don't belong to a channel:
-/// it counts all the 16 bits up, without a prescaler
+/// Enable the clock of the timer, and stop it, with its interrupts disabled and their flags cleared
 ///
 /// The interrupt is disabled in the NVIC.
-fn reset<T: Instance>(peri: &Peri<'_, T>) {
+fn halt<T: Instance>(peri: &Peri<'_, T>) {
     let p = peri.regs();
 
     T::Interrupt::disable();
@@ -80,9 +79,17 @@ fn reset<T: Instance>(peri: &Peri<'_, T>) {
     HfUser::Timer(T::INDEX).stop();
     p.ien().write_value(Default::default());
     p.ifc().write_value(Ifs(Interrupts::ALL.into()));
-    // The ones of an earlier driver
+    // The ones of an earlier driver, or of the configuration before
     #[cfg(feature = "_efemb")]
     efemb::clear(T::INDEX, Interrupts::ALL);
+}
+
+/// [`halt`] the timer, with the reset values in the registers which don't belong to a channel: it counts all the 16 bits
+/// up, without a prescaler
+fn reset<T: Instance>(peri: &Peri<'_, T>) {
+    let p = peri.regs();
+
+    halt(peri);
     p.routepen().write_value(Default::default());
     p.ctrl().write_value(Default::default());
     p.cnt().write_value(Default::default());
@@ -212,8 +219,30 @@ impl<'d, T: Instance> Timer<'d, T> {
             },
             peri,
         };
+        instance.configure(config);
+        instance
+    }
 
-        let p = instance.peri.regs();
+    /// The timer with another configuration, see [`Self::set_config`]
+    #[must_use]
+    pub fn with_config(mut self, config: &Config) -> Self {
+        self.set_config(config);
+        self
+    }
+
+    /// Change the configuration
+    ///
+    /// The timer stops, and counts from [`Config::count`] after the next [`Self::start`]. Only the interrupts of the new
+    /// configuration are enabled, and all the flags are cleared, also the ones which `Timer::interrupt` hasn't returned
+    /// yet. The channels keep their configuration, their values and their pins.
+    pub fn set_config(&mut self, config: &Config) {
+        halt(&self.peri);
+        self.configure(config);
+    }
+
+    /// Write the configuration to the timer, which is stopped and has no interrupts, and enable its interrupt in the NVIC
+    fn configure(&mut self, config: &Config) {
+        let p = self.peri.regs();
         p.ctrl().write(|w| {
             w.set_mode(config.mode.to_pac());
             w.set_sync(config.synchronized);
@@ -227,12 +256,10 @@ impl<'d, T: Instance> Timer<'d, T> {
             HfUser::Timer(T::INDEX).start();
         }
 
-        instance.enable_interrupts(config.interrupts);
+        self.enable_interrupts(config.interrupts);
         T::Interrupt::unpend();
-        // SAFETY: the interrupt is bound to `InterruptHandler` (checked by the `Binding`)
+        // SAFETY: the interrupt is bound to `InterruptHandler` (checked by the `Binding` given to `Timer::new()`)
         unsafe { T::Interrupt::enable() };
-
-        instance
     }
 
     /// Start Timer
