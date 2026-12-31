@@ -481,6 +481,8 @@ Actions page of the repository, with the tag.
   - `tests/`: chip tests, one file per driver. `tests/board/`: board tests
   - `src/chip/`, `src/board/`: what differs between the chips and between the boards. The rest of `src/`: shared checks
 - `tools/`: scripts for the computer. `live/` has its own `README.md`, and `test_live.py` for what `live.py` calculates
+- `doc/profiling.md`: what the profiling is for, its rules, its gaps and what isn't decided yet. Change it with every
+  decision, before the code
 - `.github/`: the workflow which makes the releases on GitHub, and its script for the text
 - `*.svd`: register descriptions for debuggers. The datasheets, reference manuals (RM) and errata of the vendor aren't in the
   repository: `README.md` has the links to them
