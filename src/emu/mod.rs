@@ -84,7 +84,7 @@ pub use supply::Capacitor;
 pub use supply::Supply;
 
 use core::cell::Cell;
-#[cfg(feature = "profile")]
+#[cfg(feature = "profile-trace")]
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use cortex_m::{asm::dsb, peripheral::SCB};
 use critical_section::Mutex;
@@ -357,7 +357,7 @@ impl Blockers {
     }
 
     /// The words of [`REASONS`], for the trace of the profiler
-    #[cfg(feature = "profile")]
+    #[cfg(feature = "profile-trace")]
     pub(crate) fn words(&self) -> [u32; REASON_WORDS] {
         self.words
     }
@@ -469,11 +469,11 @@ pub fn blockers() -> Blockers {
 }
 
 /// Whether [`REASONS`] have changed since the profiler asked the last time
-#[cfg(feature = "profile")]
+#[cfg(feature = "profile-trace")]
 static HAVE_CHANGED: AtomicBool = AtomicBool::new(true);
 
 /// Whether [`blockers`] may return something else than at the last call of this. Has to be called in a critical section
-#[cfg(feature = "profile")]
+#[cfg(feature = "profile-trace")]
 #[inline]
 pub(crate) fn have_blockers_changed() -> bool {
     let have_changed = HAVE_CHANGED.load(Relaxed);
@@ -501,7 +501,7 @@ fn update(word: usize, change: impl FnOnce(u32) -> u32) {
         let had_reason = any();
         let before = reasons[word].get();
         reasons[word].set(change(before));
-        #[cfg(feature = "profile")]
+        #[cfg(feature = "profile-trace")]
         trace_change(word, before, reasons[word].get());
         let has_reason = any();
         if had_reason != has_reason {
@@ -511,7 +511,7 @@ fn update(word: usize, change: impl FnOnce(u32) -> u32) {
 }
 
 /// Tell the profiler which reasons started or ended with a change of a word of [`REASONS`]. Has to be called in a critical section
-#[cfg(feature = "profile")]
+#[cfg(feature = "profile-trace")]
 #[inline]
 fn trace_change(word: usize, before: u32, after: u32) {
     if before == after {

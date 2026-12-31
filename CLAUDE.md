@@ -133,7 +133,11 @@ async fn main(_spawner: embassy_executor::Spawner) {
 | `memory-x`                                                      | Provides the `memory.x`, with the memory sizes of the part                                                                                             |
 | `efemb-timdrv-letim0-hz-32_768`, `efemb-timdrv-letim0-hz-1_000` | Embassy support, with LETIMER0 as the time driver                                                                                                      |
 | `efemb-timdrv-rtcc-hz-32_768`, `efemb-timdrv-rtcc-hz-1_000`     | Embassy support, with the RTCC as the time driver                                                                                                      |
-| `profile`                                                       | Measures how long the CPU is active and asleep, and how long each Embassy task runs. Needs one of the `efemb-timdrv-*` features                        |
+| `profile-stats`                                                 | Measures how long the CPU is active, asleep and in deep sleep. Each `profile-*` needs one of the `efemb-timdrv-*` features                             |
+| `profile-tasks`                                                 | Measures how long each Embassy task runs                                                                                                               |
+| `profile-trace`                                                 | Records when the tasks run and the CPU sleeps, and what keeps the chip in EM1, for the live view                                                       |
+| `profile-interrupts`                                            | Tells the three above when the interrupt handlers run, which delays each of them by 5 to 10 µs                                                         |
+| `profile`                                                       | All four of them                                                                                                                                       |
 | `defmt` or `log`                                                | Logging, and `defmt::Format` for the HAL types. Enable at most one                                                                                     |
 | `crc-lib-compat`                                                | Conversions from the algorithms of the `crc` crate                                                                                                     |
 | `use_debug_pins_as_gpio`                                        | Lets `gpio::debug` release PF0..PF3 (EFM32GG11B and EFM32GG12B: PF0..PF2 and PF5). **Can lock the debugger out**, read its docs first                  |
@@ -170,11 +174,13 @@ be bound. Features which start with `_` are private.
 
 - `tools/sample.py <elf>` shows in which functions the CPU spends its time, for any program which runs on a kit. Add `--flash`
   to start the program first. It uses the J-Link tools.
-- With the feature `profile`, a program measures itself: `profile::stats()` returns the time awake, asleep (EM1) and in deep
-  sleep (EM2 or EM3), and `profile::tasks()` the time of each task. Both can be logged with `defmt`.
+- A program can measure itself: with the feature `profile-stats`, `profile::stats()` returns the time awake, asleep (EM1) and
+  in deep sleep (EM2 or EM3), and with `profile-tasks`, `profile::tasks()` the time of each task. Both can be logged with
+  `defmt`. `profile` has all the parts. Each has its price, from 280 to 1120 cycles of the core clock whenever the executor
+  wakes up for a task: the docs of `profile` have the numbers.
 - `tools/live/live.py` shows the current consumption in the browser, in real time, for any program which runs on a kit. For a
-  program with the feature `profile` which calls `profile::start_trace`, it also shows when each task and interrupt runs, when
-  the CPU sleeps, and what keeps the chip in EM1. The chip can still enter EM2 and EM3 meanwhile. `examples/src/bin/blinky.rs` is
+  program with the feature `profile-trace` which calls `profile::start_trace`, it also shows when each task runs, when
+  the CPU sleeps, and what keeps the chip in EM1, and with `profile-interrupts` the interrupts too. The chip can still enter EM2 and EM3 meanwhile. `examples/src/bin/blinky.rs` is
   such a program, and `tools/live/README.md` tells how to use it, also as `cargo live` in another project.
 - The script has to be the one of the HAL which the program is built with: the format of the trace has a version, and the
   script says so if it can't read it.
@@ -375,6 +381,7 @@ cargo test-gg11                                            # same options, on th
 cargo test -p testsuite --features efm32pg1b               # only the chip tests, on any board with this chip
 cargo test -p testsuite --features efm32pg1b,efemb         # same, with the async tests
 cargo test-pg1 --features profile                          # the async tests with the profiler, and its own tests
+cargo test-pg1 --features profile-stats --test profile     # one part of the profiler alone, see "Tests"
 cargo test-pg1 --features td-rtcc-1k --test time_driver    # another time driver than the one of `efemb`, see "Tests"
 
 # Tests on the computer: these need no board
@@ -405,7 +412,7 @@ tests only exist without it. After a change to a test, also run the chip tests a
 
 Before finishing a change, also run the tests on the computer, the build for a browser, and clippy for the feature sets which
 it can affect, each with a part of every family: only the part number, `defmt`, `log`, each time driver, `profile`, and
-`use_debug_pins_as_gpio`. After a change to `build.rs` or to the peripherals and pins in `src/chip/`, build all of the parts:
+`use_debug_pins_as_gpio`. After a change to the profiler, run clippy with each of the 15 sets of its four features. After a change to `build.rs` or to the peripherals and pins in `src/chip/`, build all of the parts:
 
 ```sh
 for part in $(grep -oE '^efm32\w+b[0-9]\w+' Cargo.toml); do
@@ -472,7 +479,8 @@ Actions page of the repository, with the tag.
 - `src/<module>/mod.rs`: driver. `efemb.rs`: its Embassy parts
 - `src/serial/`: what the drivers of the USART's UART and of the LEUART have in common: buffer, interrupts, DMA. The registers are
   behind the trait `PortRegisters`
-- `src/profile/`: profiler. `trace.rs`: the events for `tools/live/live.py`. If their format changes, count up its version in
+- `src/profile/`: profiler, with a feature for each part: a `cfg` for it is next to everything which only that part needs.
+  `trace.rs`: the events for `tools/live/live.py`. If their format changes, count up its version in
   the symbol `EFM32_S1_HAL_TRACE_V<n>`, and change the script and `testsuite/tests/profile.rs` too
 - `examples/`: programs for the kits, a separate workspace member. A feature selects the kit
 - `tests/host.rs`: what an application can use of the HAL in its tests on the computer. The other tests for the computer are in
@@ -549,6 +557,9 @@ Actions page of the repository, with the tag.
   can.
 - Features select the tests: one per chip (`efm32pg1b`, `efm32gg11b`), one per board (`slstk3401a`, `slstk3701a`, which select
   their chip), `efemb` for the async ones, and `profile` for the ones of the profiler.
+- `profile` is the whole profiler. `profile-stats`, `profile-tasks`, `profile-trace` and `profile-interrupts` select one of
+  its parts instead, for the tests of the profiler only (`--test profile`): each test there exists with the parts which it
+  needs. The other tests only know `profile`. After a change to the profiler, run these tests with `profile` and with each part.
 - `efemb` has LETIMER0 at 32768 Hz as the time driver. `td-letim0-1k`, `td-rtcc-32k` and `td-rtcc-1k` select one of the other
   three instead of `efemb`, for the tests of the time drivers only (`--test time_driver`, and `--test board_time_driver` at
   32768 Hz). The other tests don't build with them. After a change to a time driver, run these tests with all four.

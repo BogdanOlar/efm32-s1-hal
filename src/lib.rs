@@ -36,7 +36,7 @@ pub mod emu;
 pub mod gpio;
 pub mod i2c;
 pub mod leuart;
-#[cfg(feature = "profile")]
+#[cfg(feature = "_profile")]
 pub mod profile;
 pub mod prs;
 pub mod rtcc;
@@ -205,12 +205,12 @@ macro_rules! bind_interrupts {
 #[doc(hidden)]
 #[inline(always)]
 pub fn handle_interrupt(_interrupt: interrupt::Interrupt, handlers: impl FnOnce()) {
-    #[cfg(feature = "profile")]
+    #[cfg(feature = "profile-interrupts")]
     profile::interrupt_start(_interrupt as u16);
 
     handlers();
 
-    #[cfg(feature = "profile")]
+    #[cfg(feature = "profile-interrupts")]
     profile::interrupt_end(_interrupt as u16);
 }
 
@@ -282,7 +282,7 @@ pub fn init(config: Config) -> Peripherals {
     rtcc::efemb::time_driver::Ticker::init();
 
     // The time and the frequency of the core clock are only known from now on
-    #[cfg(feature = "profile")]
+    #[cfg(feature = "_profile")]
     profile::reset();
 
     if config.deep_sleep {

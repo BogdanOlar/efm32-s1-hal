@@ -60,7 +60,13 @@ _td-rtcc = ["_td"]
 # It counts 32768 ticks per second, so that it can use a crystal
 _td-32k = []
 # The profiler of the HAL, which adds its tests
-profile = ["efemb", "efm32-s1-hal/profile"]
+profile = ["profile-stats", "profile-tasks", "profile-trace", "profile-interrupts"]
+# One part of the profiler, for the tests of `profile` only (`--test profile`). The other tests only know `profile`
+profile-stats = ["_profile", "efm32-s1-hal/profile-stats"]
+profile-tasks = ["_profile", "efm32-s1-hal/profile-tasks"]
+profile-trace = ["_profile", "efm32-s1-hal/profile-trace"]
+profile-interrupts = ["_profile", "efm32-s1-hal/profile-interrupts"]
+_profile = ["efemb"]
 
 # Pass-through features for rust-analyzer compatibility (the root crate defines these,
 # and rust-analyzer may forward them to all workspace members).
@@ -134,7 +140,7 @@ harness = false
 [[test]]
 name = "profile"
 harness = false
-required-features = ["profile"]
+required-features = ["_profile"]
 
 [[test]]
 name = "prs"

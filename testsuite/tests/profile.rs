@@ -4,12 +4,16 @@
 
 #![no_std]
 #![no_main]
+// Each part of the profiler has its feature, and a test only exists with the parts which it needs
+#![cfg_attr(not(feature = "profile"), allow(dead_code, unused_imports))]
 
 use core::{
     sync::atomic::{AtomicU32, Ordering::Relaxed},
     time::Duration,
 };
-use efm32_s1_hal::{bind_interrupts, interrupt, peripherals, profile, profile::Task, timer};
+#[cfg(feature = "profile-tasks")]
+use efm32_s1_hal::profile::Task;
+use efm32_s1_hal::{bind_interrupts, interrupt, peripherals, profile, timer};
 use embassy_executor::{InterruptExecutor, Spawner};
 use embassy_time::{Instant, Ticker};
 
@@ -61,11 +65,13 @@ fn work(ms: u64) {
     while Instant::now() < end {}
 }
 
+#[cfg(feature = "profile-tasks")]
 fn task(id: u32) -> Task {
     defmt::unwrap!(profile::tasks().find(|task| task.id == id))
 }
 
 /// The trace as `tools/live/live.py` sees it, see `src/profile/trace.rs` of the HAL
+#[cfg(feature = "profile-trace")]
 mod trace {
     use super::*;
 
@@ -209,6 +215,7 @@ mod tests {
 
     /// The time is split between EM0, EM1 and EM2
     #[test]
+    #[cfg(feature = "profile-stats")]
     #[timeout(5)]
     async fn sleep(_p: Peripherals) {
         for deep in [false, true, false] {
@@ -240,6 +247,7 @@ mod tests {
 
     /// Each task has its own time, which is part of the active time
     #[test]
+    #[cfg(feature = "profile-tasks")]
     #[timeout(5)]
     async fn tasks(_p: Peripherals) {
         let tokens = [unwrap!(worker(10, 2).ok()), unwrap!(worker(20, 6).ok())];
@@ -251,8 +259,6 @@ mod tests {
         Timer::after_millis(9).await;
         profile::reset();
         Timer::after_millis(200).await;
-        let stats = profile::stats();
-        info!("{}", stats);
 
         for (id, polls, work_ms) in [(ids[0], 20, 2), (ids[1], 10, 6)] {
             let task = task(id);
@@ -261,16 +267,20 @@ mod tests {
             assert!(is_close(task.active, polls as u64 * work_ms));
             assert!(is_close(task.longest_poll, work_ms));
         }
-        assert!(is_close(stats.active, 100));
-        assert!(
-            profile::tasks().map(|task| task.active).sum::<Duration>() <= profile::stats().active
-        );
+        #[cfg(feature = "profile-stats")]
+        {
+            let stats = profile::stats();
+            info!("{}", stats);
+            assert!(is_close(stats.active, 100));
+            assert!(profile::tasks().map(|task| task.active).sum::<Duration>() <= stats.active);
+        }
         // These two, and the test
         assert_eq!(profile::tasks().count(), 3);
     }
 
     /// The time in which the executor of an interrupt interrupts a task isn't counted twice
     #[test]
+    #[cfg(feature = "profile-tasks")]
     #[timeout(5)]
     async fn interrupt_executor(_p: Peripherals) {
         let _ = Irqs;
@@ -283,15 +293,19 @@ mod tests {
         Timer::after_millis(7).await;
         profile::reset();
         work(100);
+        #[cfg(feature = "profile-stats")]
         let stats = profile::stats();
         let interrupting = task(id);
         let own = unwrap!(profile::tasks().find(|task| task.id != id));
-        info!("{}", stats);
         info!("{}", interrupting);
         info!("{}", own);
 
-        assert!(is_close(stats.active, 100));
-        assert!(stats.sleep < Duration::from_millis(10));
+        #[cfg(feature = "profile-stats")]
+        {
+            info!("{}", stats);
+            assert!(is_close(stats.active, 100));
+            assert!(stats.sleep < Duration::from_millis(10));
+        }
         assert_eq!(interrupting.polls, 10);
         assert!(is_close(interrupting.active, 40));
         assert!(is_close(interrupting.longest_poll, 4));
@@ -303,6 +317,7 @@ mod tests {
 
     /// A debug probe switches off the cycle counter when it disconnects
     #[test]
+    #[cfg(feature = "profile-stats")]
     #[timeout(5)]
     async fn cycle_counter_disabled(_p: Peripherals) {
         profile::reset();
@@ -331,6 +346,7 @@ mod tests {
 
     /// The tasks which don't fit are only part of the active time
     #[test]
+    #[cfg(feature = "profile-tasks")]
     #[timeout(5)]
     async fn too_many_tasks(_p: Peripherals) {
         for _ in 0..20 {
@@ -339,16 +355,24 @@ mod tests {
         Timer::after_millis(10).await;
         profile::reset();
         Timer::after_millis(100).await;
+        #[cfg(feature = "profile-stats")]
         let stats = profile::stats();
-        info!("{}", stats);
 
-        assert!(is_close(stats.active, 40));
         assert_eq!(profile::tasks().count(), profile::MAX_TASKS);
-        assert!(profile::tasks().map(|task| task.active).sum::<Duration>() < stats.active);
+        let active = profile::tasks().map(|task| task.active).sum::<Duration>();
+        // Two polls of the 15 which fit next to the test
+        assert!(is_close(active, 30));
+        #[cfg(feature = "profile-stats")]
+        {
+            info!("{}", stats);
+            assert!(is_close(stats.active, 40));
+            assert!(active < stats.active);
+        }
     }
 
     /// Interrupts count as active time, also if they don't wake up a task
     #[test]
+    #[cfg(all(feature = "profile-stats", feature = "profile-interrupts"))]
     #[timeout(5)]
     async fn interrupts(p: Peripherals) {
         let mut timer = timer::Timer::new(
@@ -377,6 +401,7 @@ mod tests {
 
     /// The events are complete and in the right order
     #[test]
+    #[cfg(feature = "profile-trace")]
     #[timeout(5)]
     async fn trace(_p: Peripherals) {
         static TRACE: profile::TraceBuffer<128> = profile::TraceBuffer::new();
@@ -467,6 +492,7 @@ mod tests {
     /// Reading the results keeps the interrupts off for no longer than the profiler does anyway: the numbers are
     /// converted after the critical section
     #[test]
+    #[cfg(any(feature = "profile-stats", feature = "profile-tasks"))]
     #[timeout(30)]
     async fn latency(_p: Peripherals) {
         /// Cycles of the core clock. The profiler itself takes up to 660 of them at once, with a trace
@@ -477,23 +503,32 @@ mod tests {
             spawner().await.spawn(token);
         }
         Timer::after_millis(1).await;
-        assert_eq!(profile::tasks().count(), profile::MAX_TASKS);
 
-        let stats = testsuite::race::longest_delay(|| {
-            core::hint::black_box(profile::stats());
-        });
-        let tasks = testsuite::race::longest_delay(|| {
-            core::hint::black_box(profile::tasks().count());
-        });
+        #[cfg(feature = "profile-stats")]
+        {
+            let stats = testsuite::race::longest_delay(|| {
+                core::hint::black_box(profile::stats());
+            });
+            info!("stats {} cycles", stats);
+            assert!(stats < LIMIT);
+        }
+        #[cfg(feature = "profile-tasks")]
+        {
+            assert_eq!(profile::tasks().count(), profile::MAX_TASKS);
+            let tasks = testsuite::race::longest_delay(|| {
+                core::hint::black_box(profile::tasks().count());
+            });
+            info!("tasks {} cycles", tasks);
+            assert!(tasks < LIMIT);
+        }
         let reset = testsuite::race::longest_delay(profile::reset);
-        info!("stats {}, tasks {}, reset {} cycles", stats, tasks, reset);
-        assert!(stats < LIMIT);
-        assert!(tasks < LIMIT);
+        info!("reset {} cycles", reset);
         assert!(reset < LIMIT);
     }
 
     /// The oldest words are overwritten. The rest can be read from the next time on
     #[test]
+    #[cfg(feature = "profile-trace")]
     #[timeout(5)]
     async fn trace_wrap(_p: Peripherals) {
         // Only a power of two is used
@@ -522,6 +557,7 @@ mod tests {
 
     /// The script gets the time when it asks for it, and for an event which is too long after the one before
     #[test]
+    #[cfg(feature = "profile-trace")]
     #[timeout(5)]
     async fn trace_stamps(_p: Peripherals) {
         static TRACE: profile::TraceBuffer<128> = profile::TraceBuffer::new();
@@ -565,6 +601,7 @@ mod tests {
 
     /// The trace tells for each sleep what keeps the chip in EM1
     #[test]
+    #[cfg(feature = "profile-trace")]
     #[timeout(5)]
     async fn trace_blockers(p: Peripherals) {
         use efm32_s1_hal::emu::{blockers, WakeGuard};
@@ -634,6 +671,7 @@ mod tests {
 
     /// The CPU waits for `tools/live/live.py` before it enters EM2, for up to 50 ms, unless a task is ready
     #[test]
+    #[cfg(feature = "profile-trace")]
     #[timeout(5)]
     async fn trace_wait(_p: Peripherals) {
         static TRACE: profile::TraceBuffer<128> = profile::TraceBuffer::new();
@@ -669,15 +707,19 @@ mod tests {
         set_deep_sleep(false);
 
         // Counted as if it had been asleep
-        let stats = profile::stats();
-        info!("{}", stats);
-        assert!(stats.sleep < Duration::from_millis(10));
-        // One for each timer. After waiting, the CPU can wake up once more before it sleeps
-        assert!((26..=31).contains(&stats.deep_sleeps));
+        #[cfg(feature = "profile-stats")]
+        {
+            let stats = profile::stats();
+            info!("{}", stats);
+            assert!(stats.sleep < Duration::from_millis(10));
+            // One for each timer. After waiting, the CPU can wake up once more before it sleeps
+            assert!((26..=31).contains(&stats.deep_sleeps));
+        }
     }
 
     /// The CPU goes on waiting as long as the script shows that it's still reading, also for longer than 50 ms
     #[test]
+    #[cfg(feature = "profile-trace")]
     #[timeout(5)]
     async fn trace_wait_while_reading(_p: Peripherals) {
         static TRACE: profile::TraceBuffer<128> = profile::TraceBuffer::new();
@@ -702,6 +744,7 @@ mod tests {
 
     /// The script can find out when the CPU wakes up again
     #[test]
+    #[cfg(feature = "profile-trace")]
     #[timeout(5)]
     async fn trace_next_alarm(_p: Peripherals) {
         let at = Instant::now() + embassy_time::Duration::from_millis(20);

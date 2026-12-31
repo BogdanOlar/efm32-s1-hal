@@ -94,8 +94,9 @@ live = [
 
 ## Your own program
 
-It needs the `embassy-executor`, and the features `profile` and one of `efemb-timdrv-*` of the HAL. Start the trace right after
-`init()`:
+It needs the `embassy-executor`, and the features `profile` and one of `efemb-timdrv-*` of the HAL. `profile-trace` instead of
+`profile` is enough for the tasks, the sleep modes and what keeps the chip in EM1, and `profile-interrupts` adds the
+interrupts. Start the trace right after `init()`:
 
 ```rust
 use efm32_s1_hal::profile;
@@ -178,8 +179,8 @@ which are open, and to the ones which are opened later.
 - **Programs without deep sleep:** the script reads whenever there are new events, for a busy program half of the time. The chip
   needs about 0.4 mA more meanwhile (EFM32PG1B with a crystal). "Without probe" can't remove that: it only knows the current of a
   sleeping chip.
-- **Profiler:** the measurement itself takes about 1000 cycles for each poll of a task, and 350 for each interrupt. The trace adds
-  about 200 and 70 cycles to that.
+- **Profiler:** with the feature `profile`, the measurement itself takes about 1100 cycles of the core clock whenever the executor
+  wakes up for a task, and 330 for each interrupt. With only `profile-trace`, it's about 900 and nothing.
 - **Waiting:** when the script wants to read, the program waits for it before it sleeps: for up to about 50 ms until the script
   comes, then for as long as it reads, and 2 ms more, in which the script turns the probe off. To find the program at the start, the
   script may also halt the CPU once, for about 5 ms.
@@ -201,6 +202,7 @@ powered and the LDMA is enabled (errata EMU_E209).
 | Can't open the J-Link, or can't connect to the chip     | Stop other programs which use it. Check the cable and the power switch |
 | The target doesn't respond (`probe-rs`)                 | Run `probe-rs read --connect-under-reset b32 0 1`, then try again      |
 | The program has no trace                                | Build it with the feature `profile`, and call `profile::start_trace`   |
+| The interrupts have no rows                             | Build it with the feature `profile`, or with `profile-interrupts`      |
 | The trace has another format                            | Use the `live.py` of the version of the HAL which the program uses     |
 | No events yet                                           | Use `--flash`: another program may be on the chip                      |
 | The program on the chip is another version              | Use `--flash`                                                          |

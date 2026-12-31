@@ -305,9 +305,24 @@ efemb-timdrv-rtcc-hz-32_768 = ["_timdrv-rtcc", "embassy-time-driver/tick-hz-32_7
 ## Use the RTCC as embassy timer base with 1000 Hz tick rate (ULFRCO)
 efemb-timdrv-rtcc-hz-1_000 = ["_timdrv-rtcc", "embassy-time-driver/tick-hz-1_000"]
 
-## Measure how long the CPU is active and asleep, and how long each task runs, see the `profile` module. This needs one of
-## the features above, and takes the trace hooks of `embassy-executor`, so no other tracer can be used
-profile = ["_efemb", "dep:embassy-executor"]
+#! ### Profiling
+#! Each of these adds a part of the `profile` module, whose documentation tells what it costs. They need one of the
+#! `efemb-timdrv-*` features, and take the trace hooks of `embassy-executor`, so no other tracer can be used.
+
+# What every part needs (private feature, use the ones below this one)
+_profile = ["_efemb", "dep:embassy-executor"]
+## Measure how long the CPU is active, asleep and in deep sleep: `profile::stats()`
+profile-stats = ["_profile"]
+## Measure how long each task runs: `profile::tasks()`
+profile-tasks = ["_profile"]
+## Record when the tasks run and when the CPU sleeps, and what keeps the chip in EM1, for `tools/live/live.py`:
+## `profile::start_trace()`
+profile-trace = ["_profile"]
+## Tell the three parts above when the interrupt handlers of `bind_interrupts!` run: their time is then part of the active
+## time, and they are part of the trace. This delays each of these interrupts by 5 to 10 µs at 40 MHz
+profile-interrupts = ["_profile"]
+## All four of them
+profile = ["profile-stats", "profile-tasks", "profile-trace", "profile-interrupts"]
 
 #! ### Misc
 

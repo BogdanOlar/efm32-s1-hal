@@ -117,7 +117,9 @@ pub(super) enum Kind {
     Sleep = 3,
     TaskStart = 4,
     TaskEnd = 5,
+    #[cfg_attr(not(feature = "profile-interrupts"), allow(dead_code))]
     InterruptStart = 6,
+    #[cfg_attr(not(feature = "profile-interrupts"), allow(dead_code))]
     InterruptEnd = 7,
     /// The time of the next event: the cycle counter, divided by [`CYCLES`]
     Stamp = 8,

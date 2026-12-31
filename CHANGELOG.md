@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+* Profiler: a feature for each of its parts, so that a program only pays for what it uses. `profile-stats` has
+  `profile::stats()`, `profile-tasks` has `profile::tasks()`, `profile-trace` has `profile::start_trace()` for the live
+  view, and `profile-interrupts` tells these three when the interrupt handlers run. `profile` still is all of it. Alone,
+  `profile-stats` costs 280 cycles of the core clock and 0.8 KB of flash instead of 910 and 6.1 KB, and no part but
+  `profile-interrupts` delays the interrupt handlers. The documentation of `profile` has the cost of each.
 * Profiler: `profile::stats()` and `profile::tasks()` keep the interrupts off for about 120 cycles of the core clock at
   once, and no longer for 1200 to 2000, which were up to 44 µs at 40 MHz. They converted their numbers in the critical
   section. `profile::reset()` and `profile::start_trace()` read the clocks before theirs.

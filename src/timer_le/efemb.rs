@@ -231,7 +231,7 @@ pub(crate) mod time_driver {
             }
 
             alarm.set(at);
-            #[cfg(feature = "profile")]
+            #[cfg(feature = "profile-trace")]
             crate::profile::set_next_alarm(at);
             true
         }

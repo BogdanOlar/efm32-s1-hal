@@ -119,9 +119,36 @@ What a user should be able to find out, and whether they can today:
 
 Not looked at so far: the use of the stack, and how full the queues and buffers of the drivers get.
 
+## The features (decided)
+
+Decided on 2026-12-31. Each part of the profiler has its Cargo feature, and a program only gets, and only pays for, the
+ones which it enables:
+
+| Feature              | What it adds                                                          | Hooks which it needs       |
+|----------------------|-----------------------------------------------------------------------|----------------------------|
+| `profile-stats`      | `profile::stats()`: how long the CPU is active, asleep, in deep sleep | of the executor            |
+| `profile-tasks`      | `profile::tasks()`: time, longest poll and polls of each task         | of the executor, of tasks  |
+| `profile-trace`      | `profile::start_trace()`: the timeline for the live view              | of the executor, of tasks  |
+| `profile-interrupts` | tells the three above when the handlers of `bind_interrupts!` run     | of the interrupts          |
+| `profile`            | all four                                                              |                            |
+
+- **Each of the first three stands alone.** None of them enables another one. An item of the API only exists with its
+  feature, and `reset()` with any of them.
+- **`profile-interrupts` is a source, not a result.** By itself it does nothing. With it, the time of the handlers is active
+  time for `stats()`, and they have their rows in the trace. Without it, an interrupt during a task still is part of the
+  task, and one which wakes up the CPU is sleep until the executor runs. It has its own feature because it's the part which
+  delays every bound interrupt, by 5 to 10 µs at 40 MHz.
+- **The names follow the functions**: `profile-stats` for `stats()`, `profile-tasks` for `tasks()`, `profile-trace` for
+  `start_trace()`.
+- **Each feature states its cost**, in the documentation of the `profile` module.
+- Any of them takes the trace hooks of `embassy-executor`, and needs a time driver of the HAL.
+- Not features: switches at runtime instead of these. The code and a check for each event would stay in every build. A mask
+  for the kinds of events of the trace can still come on top, see [Open decisions](#open-decisions).
+
 ## What exists today
 
-One Cargo feature, `profile`, which needs an Embassy time driver. It takes the trace hooks of `embassy-executor`.
+The features above, since 2026-12-31. The trace doesn't have its own path yet: it still runs what the counters need to
+find the task and the time, see [Gaps](#gaps).
 
 - **`profile::stats()`, `profile::tasks()`, `profile::reset()`**: the counters. Active time from the cycle counter of the
   core (`DWT`), sleep from the time driver.
@@ -137,51 +164,45 @@ One Cargo feature, `profile`, which needs an Embassy time driver. It takes the t
 ### What it costs
 
 Measured on 2026-12-31 on both kits with their crystals, the EFM32PG1B at 40 MHz and the EFM32GG11B at 50 MHz. All the
-numbers are cycles of the core clock which the profiler adds to a program without the feature. At 40 MHz, 1000 cycles are
-25 µs.
+numbers are cycles of the core clock which the profiler adds to a program without it. At 40 MHz, 1000 cycles are 25 µs.
 
 A **round** is one turn of the executor in which one task runs: it wakes up, polls the task and goes idle, which are four
-hooks. Each further task of the same turn adds its two.
+hooks. Each further task of the same turn adds its two. The flash is the one of a release build, and the RAM comes without
+the buffer of the trace, which has 4 bytes for each word:
 
-|                                                         | EFM32PG1B | EFM32GG11B |
-|---------------------------------------------------------|-----------|------------|
-| A round                                                 | 890       | 980        |
-| A round, with a running trace                           | 1120      | 1260       |
-| An interrupt during a task                              | 260       | 290        |
-| The same, with a running trace                          | 340       | 380        |
-| An interrupt which wakes up the CPU                     | 360       | 430        |
-| The same, with a running trace                          | 580       | 660        |
-| A start or an end of something which keeps it in EM1    | 80        | 100        |
-| The same, with a running trace                          | 175       | 205        |
+| Features                                     | Round, EFM32PG1B | Round, EFM32GG11B | Flash  | RAM       |
+|----------------------------------------------|------------------|-------------------|--------|-----------|
+| None, but the hooks of the executor, empty   | 60               | 65                |        |           |
+| `profile-stats`                              | 280              | 280               | 0.8 KB | 60 bytes  |
+| `profile-tasks`                              | 470              | 440               | 1.4 KB | 476 bytes |
+| `profile-stats`, `profile-tasks`             | 635              | 615               | 1.8 KB | 516 bytes |
+| `profile-trace`, not started                 | 685              | 755               | 3.3 KB | 328 bytes |
+| `profile-trace`, running                     | 895              | 975               | 3.9 KB | 328 bytes |
+| `profile-stats`, `profile-trace`, running    | 1030             |                   |        |           |
+| `profile`, trace not started                 | 910              | 1010              | 6.1 KB | 704 bytes |
+| `profile`, trace running                     | 1125             | 1270              | 6.7 KB | 704 bytes |
 
+`profile-interrupts` adds nothing to a round, 0.7 KB of flash and 12 bytes of RAM. For each interrupt:
+
+| With                                    | During a task, EFM32PG1B | EFM32GG11B | Which wakes up the CPU, EFM32PG1B | EFM32GG11B |
+|-----------------------------------------|--------------------------|------------|-----------------------------------|------------|
+| `profile-stats`                         | 170                      | 200        | 255                               | 290        |
+| `profile-trace`, running                | 230                      | 250        | 515                               | 585        |
+| `profile`, trace not started            | 260                      | 280        | 365                               | 435        |
+| `profile`, trace running                | 325                      | 355        | 580                               | 665        |
+
+- With `profile-trace`, a start or an end of something which keeps the chip in EM1 takes about 90 cycles, and 130 to 190
+  while the trace runs.
+- Calling `stats()`, `tasks()` and `reset()` adds up to 2.4 KB of flash, mostly for the conversions to a `Duration`.
 - The numbers change by about 20 cycles from one build to the next, with where the code ends up in the flash. The release
   profile, and the time drivers with the RTCC, give the same.
-- The EFM32PG1B needs 15 to 20 % fewer cycles at 19 MHz (730 and 910 for a round), where its flash has no wait state.
-- For the demo program of the [gaps](#gaps), that's about 2 % of all the cycles at 40 MHz. An estimate, from how many of each
-  event it has in a second.
-
-**The parts.** The same program, with parts of the profiler compiled out. EFM32PG1B, cycles for a round and for an interrupt
-during a task, and the flash of a release build. The EFM32GG11B needs 3 to 18 % more cycles, and as much flash:
-
-| What is compiled in                                | Round | Interrupt | Flash  |
-|----------------------------------------------------|-------|-----------|--------|
-| Only the hooks of the executor, all of them empty  | 60    | 0         |        |
-| Totals of the CPU (`stats()`)                      | 320   | 0         | 1.8 KB |
-| Time of each task (`tasks()`)                      | 525   | 0         | 2.3 KB |
-| Both                                               | 680   | 0         | 2.6 KB |
-| Totals, and the interrupts                         | 325   | 175       | 2.4 KB |
-| Both, and the interrupts                           | 685   | 215       | 3.3 KB |
-| Only the trace, running                            | 930   | 0         | 4.6 KB |
-| The trace and the interrupts, running              | 935   | 230       | 5.7 KB |
-| Everything, trace not started (today's `profile`)  | 890   | 260       | 6.1 KB |
-| Everything, trace running                          | 1120  | 340       | 6.6 KB |
-
-- Calling `stats()`, `tasks()` and `reset()` adds 2.4 KB of flash to each row, mostly for the conversions to a `Duration`.
-- RAM: 704 bytes, plus 4 bytes for each word of the trace buffer, whose length the program chooses. Of these, 384 are the
-  16 tasks, 120 the header of the trace, and 72 the executors which can interrupt each other. The switches of this
-  measurement didn't remove any of it.
+- The EFM32PG1B needs 15 to 20 % fewer cycles at 19 MHz, where its flash has no wait state.
+- For the demo program of the [gaps](#gaps), `profile` with a running trace is about 2 % of all the cycles at 40 MHz. An
+  estimate, from how many of each event it has in a second.
 - What every hook needs at least, measured by itself: 8 cycles for an empty critical section, 11 to read the cycle counter,
   21 to 34 for the time of the time driver, 7 for the flag of the EMU which tells a wake-up from EM2.
+- Before the features, on the same day, the same parts were measured with switches in a copy of the code: 320 cycles for
+  the totals, 525 for the tasks, 930 for the trace alone, and 890 and 1120 for everything.
 
 **Interrupt latency.** The hooks run with the interrupts off, except while the program waits for the script. The longest
 of these sections, with a running trace:
@@ -203,22 +224,17 @@ their numbers in the critical section. The test `latency` in `testsuite/tests/pr
 powered. On the EFM32PG1B the RAM can't be read in EM2, so the program waits for the script before it sleeps when a read is
 due: up to 50 ms, and for as long as the read takes.
 
-The program which measured this isn't in the repository yet: a test which calls the hooks as the executor does, and switches
-in the profiler which a variable of the build sets.
+The program which measured this isn't in the repository yet: a test which calls the hooks as the executor does.
 
 ## Gaps
 
 Where the code doesn't follow the principles yet:
 
-- **Principle 1, each part by itself.** There is one feature for everything. A program which only wants `stats()` pays 890
-  cycles for a round instead of 320, and 6.1 KB instead of 1.8.
-- **Principle 1, a part which is off costs nothing.** The trace which was never started costs 200 cycles for a round, 50 for
-  an interrupt, 80 whenever something starts or stops to keep the chip in EM1, and 2.8 KB of flash.
-- **Principle 1, the timeline alone.** It's built on the counters, so it costs 930 cycles for a round without them, almost
-  as much as with them.
-- **Principle 1, the price is known.** The numbers above are from a measurement by hand. Nothing checks them, and the
-  profiler doesn't tell its own share.
-- **Principle 2, cycles.** The cost comes with the hooks, not with what they count: each of them takes 180 to 320 cycles,
+- **Principle 1, the timeline alone.** `profile-trace` is built on what the counters need, so it costs 895 cycles for a
+  round without them, almost as much as everything. Not started, it still costs 685.
+- **Principle 1, the price is known.** The numbers above are from a measurement by hand, with a program which isn't in the
+  repository. Nothing checks them, and the profiler doesn't tell its own share.
+- **Principle 2, cycles.** The cost comes with the hooks, not with what they count: one which has something to do takes 75 to 320 cycles,
   and the operations which it can't do without take 20 to 60. The rest is what the parts share: the state behind a
   `RefCell`, the executors which interrupt each other, checks of indexes, sums of 64 bits.
 - **Principle 2, interrupt latency.** The hooks keep the interrupts off for up to 580 cycles (660 on the EFM32GG11B), which
@@ -235,19 +251,14 @@ Where the code doesn't follow the principles yet:
 
 None of these is decided. Each has a recommendation, which is only that.
 
-**Which parts can be selected, and how.**
+**Cheaper hooks, and a trace which needs no counters.**
 
-- Cargo features for the parts (counters of the CPU, time of each task, interrupts, timeline), so that a part which is off
-  isn't compiled. This is what principle 1 asks for.
+- A hook takes several times as long as what it has to do. So the hooks get cheaper, with the same program measuring each
+  step, and the trace gets its own path: a time and a word for each event. How far that goes isn't known: the floor of 60
+  cycles for a round and the basic operations are all there is.
 - A mask at runtime for the kinds of events in the timeline, which the script can change from the page: costs a check for each
   event, and lets a user look closer without flashing again.
-- Recommended: both, the features first. The measurement of 2026-12-31 says where the split goes: along the hooks. The
-  totals of the CPU are the hooks of the executor (320 cycles for a round), the time of each task the hooks of the tasks
-  (360 more), the interrupts their own two (175 to 260 for each interrupt, and nothing for a round), and the trace
-  comes on top of whichever of them are there.
-- The same measurement says that splitting isn't enough: a hook takes several times as long as what it has to do. So the
-  hooks get cheaper first, with the same program measuring each step, and the trace gets its own path which needs no counters.
-  How far that goes isn't known: the floor of 60 cycles for a round and the basic operations above are all there is.
+- Recommended: the cost program into the testsuite first, as a test, so that each step is measured the same way.
 
 **How the cost is reported.**
 
@@ -330,3 +341,6 @@ something to learn from:
   no part is cheap by itself.
 - 2026-12-31: `stats()`, `tasks()` and `reset()` no longer convert numbers or read the clocks with the interrupts off: 120,
   100 and 330 cycles instead of 1770, 1170 and 520.
+- 2026-12-31: decided, and done: a feature for each part, `profile-stats`, `profile-tasks`, `profile-trace` and
+  `profile-interrupts`, and `profile` for all of them. `profile-stats` alone costs 280 cycles for a round and 0.8 KB,
+  instead of the 890 and 6.1 KB of everything.
