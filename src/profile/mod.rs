@@ -31,27 +31,43 @@
 //!
 //! ## Cost
 //!
-//! In cycles of the core clock, measured on an EFM32PG1B at 40 MHz, where 1000 cycles are 25 µs. The EFM32GG11B needs up
-//! to 15 % more. A "turn" is one in which the executor wakes up, polls one task and goes idle. Each further task of the
-//! same turn adds 250 to 450 cycles with `profile-tasks` or `profile-trace`, and next to nothing without them:
+//! In cycles of the core clock which the profiler adds to a program without it, measured on an EFM32PG1B at 19 MHz, the
+//! clock after a reset, where 1000 cycles are 53 µs. A "turn" is one in which the executor wakes up, polls one task and
+//! goes idle. Where there are two numbers, the second one is while a trace runs:
 //!
-//! | Features                          | For a turn                        | Flash  | RAM                      |
-//! |-----------------------------------|-----------------------------------|--------|--------------------------|
-//! | `profile-stats`                   | 280                               | 0.8 KB | 60 bytes                 |
-//! | `profile-tasks`                   | 470                               | 1.4 KB | 480 bytes                |
-//! | `profile-stats`, `profile-tasks`  | 640                               | 1.8 KB | 520 bytes                |
-//! | `profile-trace`                   | 690, and 890 while the trace runs | 3.9 KB | 330 bytes and the buffer |
-//! | `profile`                         | 910, and 1120 while it runs       | 6.7 KB | 700 bytes and the buffer |
+//! | Features                                          | A turn   | Each further task | An interrupt | Flash  | RAM       |
+//! |---------------------------------------------------|----------|-------------------|--------------|--------|-----------|
+//! | `profile-stats`                                   | 270      | 10                | 170          | 0.8 KB | 60 bytes  |
+//! | `profile-tasks`                                   | 410      | 260               | 170          | 1.2 KB | 480 bytes |
+//! | `profile-stats`, `profile-tasks`                  | 550      | 290               | 210          | 1.7 KB | 520 bytes |
+//! | `profile-trace`                                   | 600, 770 | 220, 280          | 150, 210     | 3.3 KB | 330 bytes |
+//! | `profile-stats`, `profile-trace`                  | 680, 850 | 270, 330          | 190, 250     | 4.0 KB | 370 bytes |
+//! | `profile-tasks`, `profile-trace`                  | 700, 870 | 300, 370          | 210, 270     | 4.3 KB | 660 bytes |
+//! | `profile-stats`, `profile-tasks`, `profile-trace` | 760, 940 | 340, 400          | 230, 290     | 4.7 KB | 690 bytes |
 //!
-//! - `profile-interrupts` adds nothing to a turn, and 170 to 260 cycles to each interrupt whose handler is bound with
-//!   [`bind_interrupts!`](crate::bind_interrupts), depending on the other parts. That's 70 more while the trace runs, and 100
-//!   to 290 more for an interrupt which wakes up the CPU. 0.7 KB of flash, 12 bytes of RAM.
-//! - Whenever something starts or stops to keep the chip in EM1, the trace takes about 90 cycles, and 130 to 190 while
-//!   it runs.
-//! - [`stats`], [`tasks`] and [`reset`] add up to 2.4 KB of flash when the program calls them, mostly for the divisions of
-//!   64 bits.
-//! - All of this runs with the interrupts off, for up to 600 cycles at once. Without `profile-interrupts`, the handlers
-//!   themselves aren't delayed.
+//! - The interrupts only cost something with `profile-interrupts`, and only the ones whose handler is bound with
+//!   [`bind_interrupts!`](crate::bind_interrupts). One which wakes up the CPU takes up to 130 cycles more, and up to 250
+//!   more while a trace runs. The feature itself adds up to 20 cycles to a turn, 0.5 to 1.4 KB of flash and 12 bytes of
+//!   RAM: `profile` has 6.1 KB. Without the other parts, it still costs 130 cycles for a turn and 110 for an interrupt.
+//! - The flash and the RAM are what a program with seven tasks got larger by, built for size (`opt-level = "s"`, with
+//!   LTO). With `opt-level = 2` it was up to 50 % more flash, and on the EFM32GG11B up to 0.6 KB more for the trace. The
+//!   buffer of the trace comes on top of the RAM, with 4 bytes for each word.
+//! - A task which logs [`stats`] and [`tasks`] every few seconds, and calls [`reset`], adds 1.4 to 2.4 KB of flash, mostly
+//!   for the divisions of 64 bits, and its own RAM.
+//! - Whenever something starts or stops to keep the chip in EM1, `profile-trace` takes about 80 cycles, and 130 to 170
+//!   while a trace runs.
+//! - All of this runs with the interrupts off: for up to 80 cycles at once with `profile-stats` alone, up to 270 with the
+//!   other parts, and up to 440 while a trace runs. Without `profile-interrupts`, the handlers themselves aren't delayed.
+//! - With a wait state of the flash, the same code takes more cycles, and how many more also depends on where it ends up
+//!   in the flash. The EFM32PG1B has one above 25 MHz, and then needs 10 to 25 % more: at 40 MHz, `profile` with a running
+//!   trace adds 1160 cycles to a turn, which are 29 µs. The EFM32GG11B needs up to 10 % more than the table at 19 MHz, and
+//!   20 to 40 % more at 50 MHz.
+//! - A program has more than turns: that one with seven tasks, a display and touch pads wakes up 310 times in a second,
+//!   and is active for 13 % of the time. At 40 MHz, `profile` with a running trace took 1.6 % of the time more than
+//!   `profile-stats` alone, which are 2000 cycles for each wake-up: for its interrupts, for what starts and stops to keep
+//!   the chip in EM1, and for the turns in which the executor finds no task. What `profile-stats` takes itself can't be
+//!   measured that way: 0.2 to 0.5 %, by the table.
+//! - The test `profile_cost` of the testsuite measures the cycles of the table, with each set of the features.
 //!
 //! ## Accuracy
 //!

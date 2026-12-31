@@ -176,8 +176,8 @@ be bound. Features which start with `_` are private.
   to start the program first. It uses the J-Link tools.
 - A program can measure itself: with the feature `profile-stats`, `profile::stats()` returns the time awake, asleep (EM1) and
   in deep sleep (EM2 or EM3), and with `profile-tasks`, `profile::tasks()` the time of each task. Both can be logged with
-  `defmt`. `profile` has all the parts. Each has its price, from 280 to 1120 cycles of the core clock whenever the executor
-  wakes up for a task: the docs of `profile` have the numbers.
+  `defmt`. `profile` has all the parts. Each has its price, from 270 to 950 cycles of the core clock whenever the executor
+  wakes up for a task, and more with a wait state of the flash: the docs of `profile` have the numbers.
 - `tools/live/live.py` shows the current consumption in the browser, in real time, for any program which runs on a kit. For a
   program with the feature `profile-trace` which calls `profile::start_trace`, it also shows when each task runs, when
   the CPU sleeps, and what keeps the chip in EM1, and with `profile-interrupts` the interrupts too. The chip can still enter EM2 and EM3 meanwhile. `examples/src/bin/blinky.rs` is
@@ -381,7 +381,7 @@ cargo test-gg11                                            # same options, on th
 cargo test -p testsuite --features efm32pg1b               # only the chip tests, on any board with this chip
 cargo test -p testsuite --features efm32pg1b,efemb         # same, with the async tests
 cargo test-pg1 --features profile                          # the async tests with the profiler, and its own tests
-cargo test-pg1 --features profile-stats --test profile     # one part of the profiler alone, see "Tests"
+cargo test-pg1 --features profile-stats --test profile --test profile_cost   # one part of the profiler alone, see "Tests"
 cargo test-pg1 --features td-rtcc-1k --test time_driver    # another time driver than the one of `efemb`, see "Tests"
 
 # Tests on the computer: these need no board
@@ -558,8 +558,15 @@ Actions page of the repository, with the tag.
 - Features select the tests: one per chip (`efm32pg1b`, `efm32gg11b`), one per board (`slstk3401a`, `slstk3701a`, which select
   their chip), `efemb` for the async ones, and `profile` for the ones of the profiler.
 - `profile` is the whole profiler. `profile-stats`, `profile-tasks`, `profile-trace` and `profile-interrupts` select one of
-  its parts instead, for the tests of the profiler only (`--test profile`): each test there exists with the parts which it
-  needs. The other tests only know `profile`. After a change to the profiler, run these tests with `profile` and with each part.
+  its parts instead, for the tests of the profiler only (`--test profile --test profile_cost`): each test there exists with
+  the parts which it needs. The other tests only know `profile`. After a change to the profiler, run these tests with `profile`
+  and with each part.
+- `tests/profile_cost.rs` measures what the profiler costs, and fails if that isn't what the documentation of `profile` says:
+  change the numbers there and in the test together. It expects the cycles of the EFM32PG1B with its internal oscillator
+  (`--features efm32pg1b,..`) to within 7 %. The other chip and the crystals only have a wide range, since the wait states of
+  the flash make the same code slower there, by an amount which changes with the build. Without the profiler it checks its
+  own base (`TURN_CYCLES` and the constants next to it in `testsuite/src/chip/`), which the other builds subtract. After a
+  change to the hooks, run it with each of the 15 sets of the four features.
 - `efemb` has LETIMER0 at 32768 Hz as the time driver. `td-letim0-1k`, `td-rtcc-32k` and `td-rtcc-1k` select one of the other
   three instead of `efemb`, for the tests of the time drivers only (`--test time_driver`, and `--test board_time_driver` at
   32768 Hz). The other tests don't build with them. After a change to a time driver, run these tests with all four.

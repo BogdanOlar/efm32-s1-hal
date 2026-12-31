@@ -143,6 +143,11 @@ harness = false
 required-features = ["_profile"]
 
 [[test]]
+name = "profile_cost"
+harness = false
+required-features = ["efemb"]
+
+[[test]]
 name = "prs"
 harness = false
 

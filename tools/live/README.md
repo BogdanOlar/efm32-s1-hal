@@ -179,8 +179,9 @@ which are open, and to the ones which are opened later.
 - **Programs without deep sleep:** the script reads whenever there are new events, for a busy program half of the time. The chip
   needs about 0.4 mA more meanwhile (EFM32PG1B with a crystal). "Without probe" can't remove that: it only knows the current of a
   sleeping chip.
-- **Profiler:** with the feature `profile`, the measurement itself takes about 1100 cycles of the core clock whenever the executor
-  wakes up for a task, and 330 for each interrupt. With only `profile-trace`, it's about 900 and nothing.
+- **Profiler:** with the feature `profile`, the measurement itself takes about 950 cycles of the core clock whenever the executor
+  wakes up for a task, and 290 for each interrupt. With only `profile-trace`, it's about 770 and nothing. That's the EFM32PG1B at
+  19 MHz: the kits with their crystals need 25 to 40 % more cycles. The documentation of `profile` has the numbers.
 - **Waiting:** when the script wants to read, the program waits for it before it sleeps: for up to about 50 ms until the script
   comes, then for as long as it reads, and 2 ms more, in which the script turns the probe off. To find the program at the start, the
   script may also halt the CPU once, for about 5 ms.

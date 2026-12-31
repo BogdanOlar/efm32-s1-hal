@@ -33,7 +33,7 @@
 //!   of the HAL, and for the [PRS](crate::prs), whose signals don't reach their consumers in EM2 and EM3.
 //! - the CPU clock, if it comes from the LFXO or the LFRCO. EM1 needs little then, and the CPU would wake up with another clock.
 //!
-//! [`blockers`] tells which of them are active at the moment, for example in a log. With the feature `profile`,
+//! [`blockers`] tells which of them are active at the moment, for example in a log. With the feature `profile-trace`,
 //! `tools/live/live.py` shows them over time.
 //!
 //! The other drivers also work in EM2, and can wake up the CPU: the external interrupts of the [pins](crate::gpio::exti), the edges
@@ -460,7 +460,7 @@ impl defmt::Format for Blockers {
 /// }
 /// ```
 ///
-/// With the feature `profile`, `tools/live/live.py` shows from when to when each of them was there.
+/// With the feature `profile-trace`, `tools/live/live.py` shows from when to when each of them was there.
 pub fn blockers() -> Blockers {
     critical_section::with(|cs| Blockers {
         words: REASONS.borrow(cs).each_ref().map(Cell::get),

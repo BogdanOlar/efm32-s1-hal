@@ -495,7 +495,8 @@ mod tests {
     #[cfg(any(feature = "profile-stats", feature = "profile-tasks"))]
     #[timeout(30)]
     async fn latency(_p: Peripherals) {
-        /// Cycles of the core clock. The profiler itself takes up to 660 of them at once, with a trace
+        /// Cycles of the core clock. The hooks of the profiler take up to 575 of them at once with a trace, see
+        /// `profile_cost.rs`
         const LIMIT: u32 = 500;
 
         // All the tasks which the profiler can tell apart
