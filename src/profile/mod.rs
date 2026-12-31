@@ -62,11 +62,11 @@
 //!   in the flash. The EFM32PG1B has one above 25 MHz, and then needs 10 to 25 % more: at 40 MHz, `profile` with a running
 //!   trace adds 1160 cycles to a turn, which are 29 µs. The EFM32GG11B needs up to 10 % more than the table at 19 MHz, and
 //!   20 to 40 % more at 50 MHz.
-//! - A program has more than turns: that one with seven tasks, a display and touch pads wakes up 310 times in a second,
-//!   and is active for 13 % of the time. At 40 MHz, `profile` with a running trace took 1.6 % of the time more than
-//!   `profile-stats` alone, which are 2000 cycles for each wake-up: for its interrupts, for what starts and stops to keep
-//!   the chip in EM1, and for the turns in which the executor finds no task. What `profile-stats` takes itself can't be
-//!   measured that way: 0.2 to 0.5 %, by the table.
+//! - A program has more than turns: that one with seven tasks, a display and touch pads wakes up 310 times in a second.
+//!   At 40 MHz, `profile` with a running trace took 1.5 % of the time more than `profile-stats` alone, which are 1900
+//!   cycles for each wake-up: for its interrupts, for what starts and stops to keep the chip in EM1, and for the turns in
+//!   which the executor finds no task. What `profile-stats` takes itself can't be measured that way: 0.2 to 0.5 %, by the
+//!   table.
 //! - The test `profile_cost` of the testsuite measures the cycles of the table, with each set of the features.
 //!
 //! ## Accuracy

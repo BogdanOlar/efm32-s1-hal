@@ -257,8 +257,8 @@ every number with `COST` in front. The flash and the RAM aren't checked by anyth
 ### In a real program
 
 The demo program (`efm32-s1-demo`: seven tasks, a display, buttons and touch pads) is the nearest we have to what a user
-does with the HAL. Measured on 2026-12-31 with a copy of it which has a feature for each part, and a task which logs
-`stats()` and `tasks()` every 10 s and calls `reset()`.
+does with the HAL. Since 2026-12-31 it has a feature for each part, a report of `stats()` and `tasks()` every 10 s
+(`profile-report`), and a script which builds it with each set of the parts: `tools/profiler_cost.py pg1 --time`.
 
 **Size**, as the difference to the demo without the profiler, for the SLSTK3401A. "Release" is `opt-level = "s"`, and
 "dev" is `opt-level = 2`, which the demo's `cargo run-pg1` builds. Both have LTO:
@@ -281,28 +281,34 @@ does with the HAL. Measured on 2026-12-31 with a copy of it which has a feature 
 - The report itself, with its task and its logs, is 1.4 to 2.4 KB and 64 bytes of RAM.
 - On the SLSTK3701A, the parts with the trace need 0.4 to 0.6 KB more, and the rest the same.
 
-**Time.** The demo is active for 13.5 % of the time on both kits, and wakes up 310 times in a second. `stats().active` of
-a build with more parts, against the one with `profile-stats` alone, each over 10 s and repeated two or three times (the
-EFM32PG1B to within 1 ms, the EFM32GG11B to within 6 ms):
+**Time.** `stats().active` of a build with more parts, against the one with `profile-stats` alone, in ms for each 10 s.
+The demo wakes up 310 times in a second. Each column is another build:
 
-| Added to `profile-stats`                        | SLSTK3401A, 40 MHz      | SLSTK3701A, 50 MHz |
-|-------------------------------------------------|-------------------------|--------------------|
-| `profile-interrupts`                            | 43 ms                   | 12 ms              |
-| `profile-tasks`                                 | 31 ms                   | 11 ms              |
-| `profile-trace`, running                        | 68 ms                   | 35 ms              |
-| `profile-tasks`, `profile-trace`                | 100 ms                  | 37 ms              |
-| All the parts                                   | 161 ms, 1.6 % of 10 s   | 87 ms, 0.9 %       |
+| Added to `profile-stats`           | SLSTK3401A, 40 MHz: dev | dev  | release | SLSTK3701A, 50 MHz: dev | dev  |
+|------------------------------------|-------------------------|------|---------|-------------------------|------|
+| Nothing: the active time           | 1350                    | 1348 | 2011    | 1342                    | 1326 |
+| `profile-interrupts`               | 43                      | 47   | 28      | 12                      | 25   |
+| `profile-tasks`                    | 31                      | 50   | 29      | 11                      | 38   |
+| `profile-trace`, running           | 68                      | 72   | 81      | 35                      | 42   |
+| `profile-tasks`, `profile-trace`   | 100                     | 86   | 86      | 37                      | 69   |
+| All the parts                      | 161                     | 145  | 150     | 87                      | 96   |
 
-- On the EFM32PG1B, all the parts are 2070 cycles more for each wake-up than `profile-stats` alone. The test says 870 for
-  a turn: the rest are the interrupts (about 375 in a second), what starts and stops to keep the chip in EM1 (810 times),
-  and the turns in which the executor finds no task (about 400). The price list for a turn is less than half of the bill.
-- The EFM32GG11B kit measures its pads with the capacitive sense module, with a fifth of these starts and stops. By the
-  numbers of the test, that's more than half of the difference between the kits.
-- What `profile-stats` takes itself can't be measured this way, since nothing measures the demo without it: 0.2 to 0.5 %
-  of the time by the numbers of the test, depending on how many turns without a task there are.
+- All the parts cost the demo 1.5 to 1.6 % of the time more than `profile-stats` alone on the EFM32PG1B, and 0.9 to 1.0 %
+  on the EFM32GG11B. For each wake-up that's 1850 to 2070 cycles on the EFM32PG1B, where the test says 870 for a turn. The
+  rest are the interrupts (about 375 in a second), what starts and stops to keep the chip in EM1 (810 times), and the turns
+  in which the executor finds no task (about 400): counted from a trace of the demo on 2026-12-31, not by this
+  measurement. The price list for a turn is less than half of the bill.
+- The single parts can't be told apart this way. A build repeats its active time to within 1 ms (6 ms on the EFM32GG11B),
+  but two builds with the same parts were 2 and 16 ms apart: with the wait states of the flash, the whole program takes
+  more or fewer cycles with where its code ends up. So less than 20 ms means little, which is all a single part costs.
+- The EFM32GG11B kit measures its pads with the capacitive sense module, with a fifth of the starts and stops of the
+  other kit.
+- What `profile-stats` takes itself can't be measured this way either, since nothing measures the demo without it: 0.2
+  to 0.5 % of the time by the numbers of the test, depending on how many turns without a task there are.
+- The release build of the demo is optimized for size, and active for 20 % of the time instead of 13.5 %.
 - The EFM32PG1B ran in EM1 here, since a probe was attached for the logs, and the EFM32GG11B slept in EM2.
-- The copy of the demo isn't in a repository: the demo itself only has the feature `profile`. A feature for each part
-  there would make this a command, see the [open decisions](#open-decisions).
+- What would tell the parts apart in a program is the profiler counting its own events, see the
+  [open decisions](#open-decisions).
 
 ## Gaps
 
@@ -345,8 +351,8 @@ None of these is decided. Each has a recommendation, which is only that.
   if the documentation names other numbers. Done on 2026-12-31: `testsuite/tests/profile_cost.rs`.
 - Counters of the profiler's own events, so that `stats()` can tell its share of the active time.
 - A check of the flash and the RAM, which no test on the chip can make: a script which builds a program with each set of the
-  parts and compares the sizes. The demo program is the one to build, which takes a feature for each part there, as its
-  copy for the measurement of 2026-12-31 had. The same build can report `stats()` for the share of the time.
+  parts and compares the sizes. Done on 2026-12-31, in the demo program: `tools/profiler_cost.py` there, which also
+  measures the time. Nothing compares its numbers with the documentation yet.
 - Recommended: the counters. They are what makes the numbers true "in the context of the other parts", in the program of the
   user, and not only in a test.
 
@@ -429,6 +435,6 @@ something to learn from:
 - 2026-12-31: the cost program is a test, `testsuite/tests/profile_cost.rs`, which fails if the documentation of `profile`
   names other cycles than it measures. The documented numbers are the ones at 19 MHz now, where the flash has no wait
   state: with one, a build differs from the next one by up to 10 %, and no test can be strict.
-- 2026-12-31: sizes and time measured with the demo program, as the nearest to a real one. Its sizes are the ones of the
-  documentation now. All the parts cost it 1.6 % of the time on top of `profile-stats`, more than twice of what its
-  wake-ups alone would.
+- 2026-12-31: sizes and time measured with the demo program, as the nearest to a real one, which got a feature for each
+  part and a script for it. Its sizes are the ones of the documentation now. All the parts cost it 1.5 % of the time on
+  top of `profile-stats`, more than twice of what its wake-ups alone would.
