@@ -3,6 +3,8 @@ name = "efm32-s1-hal"
 version = "0.1.0"
 authors = ["Bogdan Olar <olar.bogdan.dev@gmail.com>"]
 edition = "2024"
+# The oldest compiler which builds the crate: checked with each release, see `CLAUDE.md`
+rust-version = "1.89"
 description = "Hardware abstraction layer (HAL) for the Silicon Labs EFM32 Gecko Series 1 microcontrollers"
 keywords = ["embedded-hal", "efm32", "hal", "silabs"]
 categories = ["embedded", "hardware-support", "no-std"]

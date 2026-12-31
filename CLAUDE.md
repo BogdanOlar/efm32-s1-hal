@@ -47,10 +47,10 @@ The application has to choose the implementation of `critical-section`, as with 
 
 The first feature is the part number, as it's printed on the chip, in lower case and without the revision (`-C0`).
 
-Build for `thumbv7em-none-eabihf`, or for `thumbv7m-none-eabi` if the core is a Cortex-M3. The binary crate has to pass the
-linker arguments itself: `-Tlink.x`, `--nmagic`, and `-Tdefmt.x` with the `defmt` feature, see `testsuite/build.rs`. The
-feature `memory-x` provides the `memory.x`. Leave it out if the application needs its own one, for example because of a
-bootloader.
+Build for `thumbv7em-none-eabihf`, or for `thumbv7m-none-eabi` if the core is a Cortex-M3, with Rust 1.89 or newer. The
+binary crate has to pass the linker arguments itself: `-Tlink.x`, `--nmagic`, and `-Tdefmt.x` with the `defmt` feature, see
+`testsuite/build.rs`. The feature `memory-x` provides the `memory.x`. Leave it out if the application needs its own one, for
+example because of a bootloader.
 
 The feature `disable-blocking-mode` lets new logs overwrite the oldest ones when their buffer is full. Without it, the program stops
 at a log as soon as the debug probe doesn't read them any more, since `probe-rs` turns the blocking mode on. A burst of logs can lose
@@ -434,6 +434,9 @@ minor version, as long as the major one is 0.
 # The documentation, as docs.rs builds it. `RUSTC_BOOTSTRAP` lets the stable compiler do that
 RUSTC_BOOTSTRAP=1 RUSTDOCFLAGS="--cfg docsrs" cargo doc --no-deps \
   --features efm32gg11b820f2048gl192,defmt,crc-lib-compat,efemb-timdrv-letim0-hz-32_768,profile,use_debug_pins_as_gpio
+# The oldest compiler, which is the `rust-version` in `Cargo.toml`. Needs `rustup toolchain install 1.89 --profile minimal --target thumbv7em-none-eabihf`
+cargo +1.89 check \
+  --features efm32gg11b820f2048gl192,defmt,crc-lib-compat,efemb-timdrv-letim0-hz-32_768,profile,use_debug_pins_as_gpio
 # Builds the package like crates.io gets it, and uploads nothing
 cargo publish --dry-run --features efm32pg1b200f256gm48
 ```
@@ -516,6 +519,9 @@ Actions page of the repository, with the tag.
 - Log with the macros of `src/fmt.rs`, so that both `defmt` and `log` work.
 - The interrupt handlers of the HAL itself are written like the ones of `bind_interrupts!`, not with `#[interrupt]`: only the
   builds for the chip (`target_os = "none"`) enable the `rt` feature of the PAC, since a browser can't build its vector table.
+- `rust-version` in `Cargo.toml` is the oldest compiler which builds the crate. Clippy warns about a function of `core` which
+  is newer than that, but not about a newer feature of the language: only the check under "Releases" finds those. If the code
+  needs a newer compiler, change the version there, in the documentation and in that check, and say so in the changelog.
 - All files are `rustfmt` clean: run `cargo fmt --all` before finishing a change. Use `#[rustfmt::skip]` only
   for tables and long lists.
 

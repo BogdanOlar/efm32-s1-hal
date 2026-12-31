@@ -36,7 +36,7 @@ crate targets the EFM32 families of Series 1. These are supported so far:
 [EFM32GG12B]: https://www.silabs.com/documents/public/data-sheets/efm32gg12-datasheet.pdf
 
 Every part number of these families has a feature. Build for the target `thumbv7em-none-eabihf`, or for `thumbv7m-none-eabi`
-if the core is a Cortex-M3.
+if the core is a Cortex-M3. The crate needs Rust 1.89 or newer.
 
 ## Live view
 
