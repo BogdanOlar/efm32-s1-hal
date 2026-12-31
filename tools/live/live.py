@@ -3,11 +3,12 @@
 
     tools/live/live.py [--flash] [--port N] [--no-browser] [<elf>]
 
-The current works with any program. The rest needs the ELF file of a program which was built with the feature `profile` of the
-HAL, and which calls `profile::start_trace`.
+The current needs a kit whose J-Link can measure it. The program makes no difference for it: any one will do, also one without
+the HAL. The rest needs a J-Link, and the ELF file of a program which was built with the feature `profile-trace` of the HAL
+(`profile-interrupts` too for the interrupts, or `profile` for all), and which calls `profile::start_trace`.
 
-It needs a kit whose J-Link can measure the current, the J-Link tools, nm, and Python 3.12. The probe and the chip are selected
-with the same environment variables as for the tests: PROBE_RS_PROBE, PROBE_RS_CHIP and PROBE_RS_SPEED.
+It also needs the J-Link tools, nm, and Python 3.12. The probe and the chip are selected with the same environment variables as
+for the tests: PROBE_RS_PROBE, PROBE_RS_CHIP and PROBE_RS_SPEED.
 
 See the README.md next to this file for the details.
 """
@@ -220,7 +221,7 @@ class Probe:
 
 
 class Current:
-    """The current measurement of the kit (AEM)
+    """The current measurement of the kit: its Advanced Energy Monitor (AEM)
 
     The protocol is from https://github.com/karlp/jlink-aem. The time of the page is the one of this measurement, in us.
     """

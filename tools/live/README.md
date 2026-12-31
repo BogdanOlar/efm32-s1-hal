@@ -4,7 +4,8 @@ Shows in the browser, in real time, how much current the chip needs, and what it
 
 ![The blinky example: each LED needs 0.5 mA. The task `heartbeat` lets LED1 blink, and `blink` does it with LED0. One blink of LED1 is selected. Most of the spikes are the current of the debug probe](screenshot.png)
 
-- **Current**, average, charge and energy, measured by the kit itself. This works with any program.
+- **Current**, average, charge and energy, measured by a kit which has the Advanced Energy Monitor (AEM), see
+  [the kits](#requirements). This works with any program on it, also one without the HAL.
 - **Tasks and interrupts** of a program which uses Embassy: when each one runs, and for how long.
 - **Sleep modes**: when the CPU is active, in EM1, or in EM2 or EM3. The chip really enters them while it's being watched.
 - **What keeps the chip in EM1**: from when to when each timer, transfer or other part of the program doesn't let it enter EM2 or
@@ -39,12 +40,29 @@ If both kits are connected, also set `PROBE_RS_PROBE`, see [below](#usage).
 
 ## Requirements
 
-- A Silicon Labs kit whose J-Link can measure the current (AEM). It was tested with the SLSTK3401A and the SLSTK3701A. The power
-  switch of the kit has to be in the position AEM. With another J-Link, the page only shows the tasks and interrupts.
+- A J-Link debug probe, such as the one of a kit. Other probes don't work: the script uses the library of the J-Link tools.
+- For the current: a Silicon Labs kit with the Advanced Energy Monitor (AEM), the part of its debug probe which measures the
+  current of the chip. The power switch of the kit has to be in the position "AEM". Without it, the script says that the probe
+  can't measure the current, and the page shows the other rows: the tasks, the interrupts, the sleep modes, and what keeps the
+  chip in EM1. Those are then placed by the clock of the computer, which is a few milliseconds off, and still exact against
+  each other.
 - The [J-Link tools](https://www.segger.com/downloads/jlink/), with `JLinkExe` in the `PATH`
 - Python 3.12 or newer, without any packages, and `nm`
 - `probe-rs`, only for `--flash`
 - It was only tested on Linux.
+
+The kits of the families which the HAL supports:
+
+| Family                 | Kit                               | Advanced Energy Monitor | Script tested with it |
+|------------------------|-----------------------------------|-------------------------|-----------------------|
+| EFM32PG1B, EFM32JG1B   | SLSTK3401A                        | Yes                     | Yes                   |
+| EFM32PG12B, EFM32JG12B | SLSTK3402A                        | Yes                     | No                    |
+| EFM32GG11B             | SLSTK3701A                        | Yes                     | Yes                   |
+| EFM32GG12B             | Thunderboard EFM32GG12 (SLTB009A) | No                      | No                    |
+
+The script without the current was tested on the SLSTK3401A, with its measurement left unused, and never with another J-Link
+or with the Thunderboard. A kit with the monitor can also measure another board, which gets its supply from the kit's `VMCU`
+pin: the user guide of the kit describes that, and it was never tried with the script.
 
 ## Usage
 
