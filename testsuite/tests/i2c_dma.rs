@@ -357,6 +357,27 @@ mod tests {
             ldma.reqdis().modify(|w| w.0 &= !mask);
             (seen, matches!(stage, Stage::Released), polls())
         }
+
+        /// A write whose TX channel isn't served from the start: the I2C sends the address, and then holds the bus with an
+        /// empty TX buffer. The channel is served `cycles` core clock cycles later. Also returns whether the DMA still had
+        /// all the bytes then.
+        fn late_from_the_start(&mut self, cycles: u32) -> (Seen, bool) {
+            let (ldma, i2c) = (pac::LDMA, chip::I2C_REGS);
+            let tx = 1 << self.tx;
+            ldma.reqdis().modify(|w| w.0 |= tx);
+            let (mut is_released, mut was_late) = (false, false);
+            let seen = transfer(&mut self.i2c, &self.slave, Kind::Write, Fault::None, || {
+                if !is_released && i2c.state().read().bushold() {
+                    let left = u32::from(ldma.ch(self.tx).ctrl().read().xfercnt()) + 1;
+                    was_late = left == LENGTH as u32;
+                    cortex_m::asm::delay(cycles);
+                    ldma.reqdis().modify(|w| w.0 &= !tx);
+                    is_released = true;
+                }
+            });
+            ldma.reqdis().modify(|w| w.0 &= !tx);
+            (seen, was_late)
+        }
     }
 
     /// The TX channel isn't served while the I2C sends the last bytes of a write, and is served again at any moment of the
@@ -399,6 +420,54 @@ mod tests {
             info!(
                 "{}, {}, late with {} bytes left: {} of {} transfers were wrong, {} were not late",
                 kind, fault, left, wrong, count, not_late
+            );
+            all_wrong += wrong + not_late;
+        }
+        assert_eq!(all_wrong, 0);
+    }
+
+    /// The TX channel isn't served from the start of a write, until the I2C has sent the address and holds the bus. The DMA
+    /// then finds the TX buffer and the shift register empty, and has more bytes than they take. With a faster and with
+    /// slower peripheral clocks, about which the driver doesn't know.
+    ///
+    /// When the DMA answered each single request of the I2C, it wrote a fourth byte at once if the peripheral clock was a
+    /// third of the core clock, in more than half of the writes on both kits. That byte was lost, and the write ended
+    /// without an error.
+    #[test]
+    #[timeout(30)]
+    fn write_with_a_channel_which_starts_late(State { p, clocks, pins }: State) {
+        /// For how many core clock cycles the I2C holds the bus before the channel is served: the DMA then starts at
+        /// other moments of the peripheral clock
+        const HELD: [u32; 5] = [0, 100, 301, 1_003, 5_007];
+        /// Writes for each of them
+        const ROUNDS: u32 = 4;
+        /// The slowest peripheral clock is the core clock divided by this
+        const SLOWEST: u16 = 4;
+
+        let mut bench = bench(p, &clocks, pins);
+        let mut all_wrong = 0;
+        // The fastest one with which the device keeps up
+        for divider in bench.slave.slowdown()..=SLOWEST {
+            divide_peripheral_clock(divider);
+            let expected = expected(&mut bench.i2c, &bench.slave, Kind::Write, Fault::None);
+            let (mut count, mut wrong, mut not_late) = (0, 0, 0);
+            for cycles in HELD {
+                for _ in 0..ROUNDS {
+                    let (first, was_late) = bench.late_from_the_start(cycles);
+                    let seen = [first, short_write(&mut bench.i2c, &bench.slave)];
+                    count += 1;
+                    not_late += u32::from(!was_late);
+                    if seen != expected {
+                        wrong += 1;
+                        if wrong <= EXAMPLES {
+                            warn!("held for {} cycles: {}", cycles, seen);
+                        }
+                    }
+                }
+            }
+            info!(
+                "Peripheral clock 1/{}: {} of {} writes were wrong, {} were not late",
+                divider, wrong, count, not_late
             );
             all_wrong += wrong + not_late;
         }

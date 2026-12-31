@@ -142,6 +142,12 @@ impl Bulk for Channels<'_> {
 
         // The DMA wakes the task when it has moved the bytes, like at the end of every list. The I2C still has to send the
         // last ones then, and only its own interrupts are enabled from there on.
+        //
+        // Without the single requests, the DMA only writes a byte when the TX buffer is empty, and not whenever one of its
+        // two bytes is free (RM 7.3.4.1, 15.3.13). With them, a channel which was served late wrote one byte too many when
+        // the peripheral clock was a third of the core clock: the three which the empty buffer and the shift register take,
+        // and at once a fourth one, which was lost (measured on the EFM32PG1B and the EFM32GG11B, with no other divider up
+        // to 16).
         let descriptor = TransferDescriptor::new(
             Addr::Absolute(bytes.as_ptr().addr()),
             Addr::Absolute(regs.txdata().as_ptr().addr()),
@@ -149,7 +155,8 @@ impl Bulk for Channels<'_> {
             UnitSize::Byte,
         )
         .with_src_inc(AddrInc::One)
-        .with_dst_inc(AddrInc::None);
+        .with_dst_inc(AddrInc::None)
+        .with_ignore_single_requests(true);
 
         compiler_fence(Ordering::Release);
         // SAFETY: the transfer borrows the bytes until it's dropped, which stops the channel

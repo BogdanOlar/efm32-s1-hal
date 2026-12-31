@@ -17,6 +17,9 @@
   copy on a channel with a lower number than the RX channel of the I2C, see the documentation of `i2c::dma::I2c`.
 * I2C over DMA: the task sleeps while the bus waits for a DMA channel which is served late. It was polled without a pause
   until then, which only cost time.
+* I2C over DMA: a write no longer loses a byte without an error if the peripheral clock is a third of the core clock
+  (`hf_per_prescaler` of 3) and its DMA channel is served late. The DMA then wrote one byte more than the TX buffer takes.
+  It now writes a byte when the buffer is empty, and no longer whenever one of its two bytes is free.
 * DMA: `Channel::memory_transfer` moves blocks of 32 units. A channel with a lower number is served after the current block,
   about 150 core clock cycles at most, and no longer after a whole descriptor of up to 2048 units. A UART receiver on such a
   channel then loses no bytes during a copy, up to 1/8 of its clock. A copy takes 2 to 4 % longer.

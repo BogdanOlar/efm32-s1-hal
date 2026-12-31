@@ -463,6 +463,12 @@ impl Slave {
         slave
     }
 
+    /// The divider of the peripheral clock which this has set: the bus is so much slower than the driver thinks. With a
+    /// faster clock, the slave doesn't keep up.
+    pub fn slowdown(&self) -> u16 {
+        unwrap!(self.slowdown.try_into().ok())
+    }
+
     /// Release the lines, clear the log, and set what goes wrong from now on
     pub fn reset(&self, fault: Fault) {
         with_state(|state| {
