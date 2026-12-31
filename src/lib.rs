@@ -245,7 +245,7 @@ pub struct Config {
 /// If embassy support feature is enabled, the embassy time driver will also be initialized. Its low frequency clock
 /// (`lfa` for the `efemb-timdrv-letim0-*` features, `lfe` for the `efemb-timdrv-rtcc-*` features) doesn't have to be
 /// configured: it defaults to the internal oscillator which matches the tick rate. A 32.768 kHz crystal can be selected
-/// for a more accurate time.
+/// for a more accurate time. This clock can't be changed afterwards: [`cmu::Cmu`] leaves it alone.
 ///
 /// # Panics
 ///
@@ -271,7 +271,7 @@ pub fn init(config: Config) -> Peripherals {
     }
 
     cmu::Cmu::new(unsafe { peripherals.Cmu.clone_unchecked() })
-        .with_config(&clocks)
+        .with_init_config(&clocks)
         .without_unused_lf_oscillators()
         .freeze();
 

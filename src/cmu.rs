@@ -97,9 +97,13 @@ impl Default for ClockConfig {
 /// CMU driver
 ///
 /// Created from the CMU peripheral singleton obtained from [`crate::init`]. The builder
-/// methods ([`Cmu::with_hf_clk`], [`Cmu::with_lfa_clk`], ...) configure the clock tree and return
+/// methods ([`Cmu::with_hf_clk`], [`Cmu::with_lfb_clk`], ...) configure the clock tree and return
 /// `Self` for chaining. Call [`Cmu::freeze`] to consume the driver and obtain the read-only
 /// [`Clocks`] snapshot.
+///
+/// With an Embassy time driver, the clock of its timer can't be changed here, since the time would then pass at another
+/// speed: `with_lfa_clk` is missing with the `efemb-timdrv-letim0-*` features, and `with_lfe_clk` with the
+/// `efemb-timdrv-rtcc-*` ones. Select that clock in [`Config::clocks`](crate::Config::clocks), for [`crate::init`].
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Cmu {
@@ -136,18 +140,39 @@ impl Cmu {
     }
 
     /// Configure the clock tree
+    ///
+    /// With an Embassy time driver, this leaves the clock of its timer as [`crate::init`] has set it, whatever `config` has
+    /// for it: [`ClockConfig::lfa`] with the `efemb-timdrv-letim0-*` features, and [`ClockConfig::lfe`] with the
+    /// `efemb-timdrv-rtcc-*` ones.
     pub fn with_config(self, config: &ClockConfig) -> Self {
+        self.configure(
+            config,
+            !cfg!(feature = "_timdrv-letim0"),
+            !cfg!(feature = "_timdrv-rtcc"),
+        )
+    }
+
+    /// [`Self::with_config`] for [`crate::init`], which also selects the clock of the timer of the time driver
+    pub(crate) fn with_init_config(self, config: &ClockConfig) -> Self {
+        self.configure(config, true, true)
+    }
+
+    fn configure(self, config: &ClockConfig, with_lfa: bool, with_lfe: bool) -> Self {
         let mut cmu = self
             .with_hf_clk(config.hf, config.hf_prescaler)
             .with_hf_per_clk(config.hf_per_prescaler);
-        if let Some(lfa) = config.lfa {
-            cmu = cmu.with_lfa_clk(lfa);
+        if let Some(lfa) = config.lfa
+            && with_lfa
+        {
+            cmu.set_lfa_clk(lfa);
         }
         if let Some(lfb) = config.lfb {
             cmu = cmu.with_lfb_clk(lfb);
         }
-        if let Some(lfe) = config.lfe {
-            cmu = cmu.with_lfe_clk(lfe);
+        if let Some(lfe) = config.lfe
+            && with_lfe
+        {
+            cmu.set_lfe_clk(lfe);
         }
         cmu
     }
@@ -315,7 +340,16 @@ impl Cmu {
     }
 
     /// Configure the Low Frequency A clock source.
+    ///
+    /// Missing with the `efemb-timdrv-letim0-*` features: the time driver counts this clock, and [`crate::init`] selects
+    /// it, from [`Config::clocks`](crate::Config::clocks).
+    #[cfg(not(feature = "_timdrv-letim0"))]
     pub fn with_lfa_clk(mut self, clk_src: LfClockSource) -> Self {
+        self.set_lfa_clk(clk_src);
+        self
+    }
+
+    fn set_lfa_clk(&mut self, clk_src: LfClockSource) {
         let p = self.peri.regs();
         PeripheralClock::Le.enable();
 
@@ -335,7 +369,6 @@ impl Cmu {
         }
 
         self.update_clocks();
-        self
     }
 
     /// Configure the Low Frequency B clock source.
@@ -371,7 +404,16 @@ impl Cmu {
     }
 
     /// Configure the Low Frequency E clock source.
+    ///
+    /// Missing with the `efemb-timdrv-rtcc-*` features: the time driver counts this clock, and [`crate::init`] selects
+    /// it, from [`Config::clocks`](crate::Config::clocks).
+    #[cfg(not(feature = "_timdrv-rtcc"))]
     pub fn with_lfe_clk(mut self, clk_src: LfClockSource) -> Self {
+        self.set_lfe_clk(clk_src);
+        self
+    }
+
+    fn set_lfe_clk(&mut self, clk_src: LfClockSource) {
         let p = self.peri.regs();
         match clk_src {
             LfClockSource::LfXO(freq) => {
@@ -391,7 +433,6 @@ impl Cmu {
         PeripheralClock::Le.enable();
 
         self.update_clocks();
-        self
     }
 
     /// Configure the watchdog clock source.
@@ -736,7 +777,7 @@ impl Clocks {
 
     /// Low Frequency A Clock, or `None` if it's off
     ///
-    /// Select its source in [`ClockConfig::lfa`], or with [`Cmu::with_lfa_clk`].
+    /// Select its source in [`ClockConfig::lfa`], or with `Cmu::with_lfa_clk` unless LETIMER0 is the Embassy time driver.
     pub fn lfa_clk(&self) -> Option<LfaClock> {
         self.lfa_clk.map(|frequency| LfaClock { frequency })
     }
@@ -750,7 +791,7 @@ impl Clocks {
 
     /// Low Frequency E Clock, or `None` if it's off
     ///
-    /// Select its source in [`ClockConfig::lfe`], or with [`Cmu::with_lfe_clk`].
+    /// Select its source in [`ClockConfig::lfe`], or with `Cmu::with_lfe_clk` unless the RTCC is the Embassy time driver.
     pub fn lfe_clk(&self) -> Option<LfeClock> {
         self.lfe_clk.map(|frequency| LfeClock { frequency })
     }

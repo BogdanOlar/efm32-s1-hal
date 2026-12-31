@@ -153,7 +153,8 @@ be bound. Features which start with `_` are private.
   Two comparators share an interrupt (`Acmp0` and `Acmp1` have `ACMP0`): bind the handler of each one which is used.
 - **Clocks:** set them in `Config::clocks`, or later with the `Cmu` builder. `Cmu::new(p.Cmu).freeze()` returns `Clocks`,
   with the current frequencies. The low frequency clocks are off by default: configure `lfa` before using the drivers
-  of `timer_le`, `lfb` before using the LEUART or `Csen::wait`, and `lfe` before using `RtTimer`. The embassy time driver configures its own.
+  of `timer_le`, `lfb` before using the LEUART or `Csen::wait`, and `lfe` before using `RtTimer`. The embassy time driver configures its own:
+  `lfa` with LETIMER0, `lfe` with the RTCC. That one can only be selected in `Config::clocks`, and its `with_*` is missing from the `Cmu` builder.
   These drivers take their clock, which only exists if it's on: `clocks.lfa_clk()`, `lfb_clk()` and `lfe_clk()` return an `Option`.
 - **Sleep modes:** the CPU sleeps in EM1 while it waits. With `Config::deep_sleep`, it's EM2 instead (3 to 11 µA on the kits)
   whenever nothing needs the high frequency clocks, or EM3 if the LFXO and the LFRCO are off too. The drivers take care of that:

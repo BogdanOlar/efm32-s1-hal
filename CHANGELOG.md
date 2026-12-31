@@ -14,6 +14,10 @@
 * DMA: `Channel::memory_transfer` moves blocks of 32 units. A channel with a lower number is served after the current block,
   about 150 core clock cycles at most, and no longer after a whole descriptor of up to 2048 units. A UART receiver on such a
   channel then loses no bytes during a copy, up to 1/8 of its clock. A copy takes 2 to 4 % longer.
+* **Breaking**, with an Embassy time driver: the `Cmu` builder no longer changes the clock of the timer of the time driver.
+  With another oscillator, the time passed about 33 times slower or faster afterwards. `Cmu::with_lfa_clk` is now missing
+  with the `efemb-timdrv-letim0-*` features, and `Cmu::with_lfe_clk` with the `efemb-timdrv-rtcc-*` ones, and
+  `Cmu::with_config` leaves that clock as `init()` has set it. Select it in `Config::clocks`.
 
 ## v0.1.0 - 2026-12-29
 

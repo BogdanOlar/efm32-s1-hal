@@ -238,8 +238,13 @@ mod tests {
             before_boundary, delay_cycles, jump_to, next_tick, now, tick_cycles, watch, HALF, MASK,
         },
     };
+    use cortex_m::peripheral::DWT;
     use defmt::{assert, assert_eq, info};
-    use efm32_s1_hal::{emu::WakeGuard, Peripherals};
+    use efm32_s1_hal::{
+        cmu::{ClockConfig, Cmu},
+        emu::WakeGuard,
+        Peripherals,
+    };
     use embassy_futures::select::select;
     use embassy_time::{Instant, Timer, TICK_HZ};
     use testsuite::time::{clock_config, delay_error_ppm, other_source};
@@ -274,6 +279,56 @@ mod tests {
             clocks: clock_config(Some(other_source())),
             ..Default::default()
         });
+    }
+
+    /// The clock builder leaves the clock of the time driver alone: with another oscillator, the time would pass at
+    /// another speed
+    #[test]
+    #[timeout(20)]
+    fn clock_stays() {
+        let p = setup();
+        let clocks = Cmu::new(p.Cmu).freeze();
+        // Ticks in a second of the core clock
+        let rate = || {
+            next_tick();
+            let (start, cycles) = (now(), DWT::cycle_count());
+            while DWT::cycle_count().wrapping_sub(cycles) < clocks.hf_core_clk() / 10 {}
+            (now() - start) * 10
+        };
+        let before = rate();
+
+        // An oscillator with another frequency, for both timers
+        let other = other_source();
+        let changed = Cmu::new(testsuite::uart::steal().Cmu)
+            .with_config(&ClockConfig {
+                lfa: Some(other),
+                lfe: Some(other),
+                ..testsuite::clock_config()
+            })
+            .freeze();
+
+        let after = rate();
+        info!(
+            "ticks per second: {} before, {} after the clocks were set to {}",
+            before, after, other
+        );
+        assert!(before.abs_diff(TICK_HZ) < TICK_HZ / 5);
+        assert!(
+            after.abs_diff(TICK_HZ) < TICK_HZ / 5,
+            "the time driver counts {} ticks per second instead of {}",
+            after,
+            TICK_HZ
+        );
+
+        // Only the clock of the other timer has changed
+        let lfa = changed.lfa_clk().map(|clock| clock.frequency());
+        let lfe = changed.lfe_clk().map(|clock| clock.frequency());
+        #[cfg(feature = "_td-letim0")]
+        let (kept, set) = (lfa, lfe);
+        #[cfg(feature = "_td-rtcc")]
+        let (kept, set) = (lfe, lfa);
+        assert_eq!(kept.map(u64::from), Some(TICK_HZ));
+        assert_eq!(set, Some(other.frequency()));
     }
 
     /// The time drivers rely on this: once a flag of the timer is set, the counter shows the value which sets it. A flag
