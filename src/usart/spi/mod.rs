@@ -539,24 +539,28 @@ impl Config {
     }
 
     /// Set the SPI [`Mode`] of this configuration.
+    #[must_use]
     pub fn with_mode(mut self, mode: Mode) -> Self {
         self.mode = mode;
         self
     }
 
     /// Set the clock [`Divider`] of this configuration.
+    #[must_use]
     pub fn with_divider(mut self, divider: Divider) -> Self {
         self.divider = divider;
         self
     }
 
     /// Set the [`BitOrder`] of this configuration.
+    #[must_use]
     pub fn with_bit_order(mut self, bit_order: BitOrder) -> Self {
         self.bit_order = bit_order;
         self
     }
 
     /// Enable or disable loopback mode in this configuration.
+    #[must_use]
     pub fn with_loopback(mut self, enabled: bool) -> Self {
         self.loopback = enabled;
         self
@@ -567,6 +571,7 @@ impl Config {
     /// When set, the master sample point is delayed to the next setup edge, which can improve
     /// timing margin and allow communication at higher speeds with some slaves. See
     /// [Reference Manual - 16.5.1](https://www.silabs.com/documents/public/reference-manuals/EFM32PG1-ReferenceManual.pdf#page=494).
+    #[must_use]
     pub fn with_sms_delay(mut self, enabled: bool) -> Self {
         self.sms_delay = enabled;
         self

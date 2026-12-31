@@ -100,6 +100,7 @@ use critical_section::Mutex;
 /// ```
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[must_use = "the chip only stays out of EM2 and EM3 as long as the guard exists"]
 pub struct WakeGuard {
     _private: (),
 }
@@ -188,6 +189,7 @@ impl HfUser {
 /// Keeps the chip out of EM2 and EM3 for a driver as long as it exists. Unlike with a [`WakeGuard`], [`blockers`] names the driver
 #[derive(Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[must_use = "the chip only stays out of EM2 and EM3 as long as the guard exists"]
 pub(crate) struct HfGuard(HfUser);
 
 impl HfGuard {

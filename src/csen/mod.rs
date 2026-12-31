@@ -279,12 +279,14 @@ impl Config {
     }
 
     /// Set the resolution of a sample, by default 12 bits
+    #[must_use]
     pub const fn with_resolution(mut self, resolution: Resolution) -> Self {
         self.resolution = resolution;
         self
     }
 
     /// Set how many samples are averaged for a value, by default one
+    #[must_use]
     pub const fn with_average(mut self, average: Average) -> Self {
         self.average = average;
         self
@@ -294,30 +296,35 @@ impl Config {
     ///
     /// The module then charges the pin for one sample and discharges it for the next one ("chopping"), which shifts the
     /// values a little. It needs at least two samples: with [`Average::None`], the driver uses [`Average::X2`].
+    #[must_use]
     pub const fn with_noise_filter(mut self, enabled: bool) -> Self {
         self.noise_filter = enabled;
         self
     }
 
     /// Set the gain, by default the highest one
+    #[must_use]
     pub const fn with_gain(mut self, gain: Gain) -> Self {
         self.gain = gain;
         self
     }
 
     /// Set the current which charges the pin, by default the full one
+    #[must_use]
     pub const fn with_drive(mut self, drive: Drive) -> Self {
         self.drive = drive;
         self
     }
 
     /// Set how long the pin is discharged for, by default the shortest time
+    #[must_use]
     pub const fn with_discharge(mut self, discharge: Discharge) -> Self {
         self.discharge = discharge;
         self
     }
 
     /// Set how long the analog part warms up for, by default the shortest time
+    #[must_use]
     pub const fn with_warm_up(mut self, warm_up: WarmUp) -> Self {
         self.warm_up = warm_up;
         self
@@ -327,6 +334,7 @@ impl Config {
     ///
     /// The resistance of the bus which charges the pin then makes no difference. Without it, the buses of `APORT2` and
     /// `APORT4` stay free for other peripherals.
+    #[must_use]
     pub const fn with_kelvin_sense(mut self, enabled: bool) -> Self {
         self.kelvin_sense = enabled;
         self
@@ -335,6 +343,7 @@ impl Config {
     /// Connect the other inputs of a [scan](CsenBlocking::scan) to ground while one of them is measured. By default disabled
     ///
     /// A finger on the pad next to the measured one then changes its value less.
+    #[must_use]
     pub const fn with_ground_inactive(mut self, enabled: bool) -> Self {
         self.ground_inactive = enabled;
         self

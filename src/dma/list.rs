@@ -127,6 +127,7 @@ impl<'a> DescList<'a> {
     /// NOTE: if the last added descriptor is a `LoopTransferDescriptor` and the finalize mode is `DoneIFS`, then the
     ///       done IRQ will fire on each loop completion. Usually, that's probably not what you want, so maybe add
     ///       another non-loop transfer descriptor to trigger the DONE interrupt
+    #[must_use]
     pub fn into_transfer_descriptor(
         mut self,
         mut transfer_descriptor: TransferDescriptor,

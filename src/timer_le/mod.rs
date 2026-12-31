@@ -436,6 +436,7 @@ impl Interrupts {
     }
 
     /// Bitfield builder with given interrupt flag
+    #[must_use]
     pub const fn with_flag(self, flag: Interrupt) -> Self {
         Self(self.0 | (1u32 << flag as u8))
     }

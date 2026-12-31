@@ -50,18 +50,21 @@ impl TransferDescriptor {
     }
 
     /// When a linked descriptor is loaded with this bit set, it will immediately trigger a transfer.
+    #[must_use]
     pub const fn with_struct_req(mut self, is_struct_req: bool) -> Self {
         self.descr.struct_req_set(is_struct_req);
         self
     }
 
     /// This bit-field controls the number of unit data transfers per arbitration cycle
+    #[must_use]
     pub const fn with_block_size(mut self, block_size: BlockSize) -> Self {
         self.descr.block_size_set(block_size);
         self
     }
 
     /// For word and half-word transfers, setting this bit will swap all bytes of each word or half-word.
+    #[must_use]
     pub const fn with_byte_swap(mut self, is_byte_swapped: bool) -> Self {
         self.descr.byte_swap_set(is_byte_swapped);
         self
@@ -69,6 +72,7 @@ impl TransferDescriptor {
 
     /// Setting this bit will set the interrupt flag when the transfer is done, or linked in the case where the LINK bit
     /// is set, or synchronized in the case of a SYNC transfer.
+    #[must_use]
     pub const fn with_done_ifs(mut self, is_done: bool) -> Self {
         self.descr.done_ifs_set(is_done);
         self
@@ -76,6 +80,7 @@ impl TransferDescriptor {
 
     /// `true`: One transfer request transfers all units as defined by the XFRCNT field.
     /// `false`: The LDMA transfers one BLOCKSIZE per transfer request.
+    #[must_use]
     pub const fn with_req_mode_all(mut self, is_req_mode_all: bool) -> Self {
         self.descr.req_mode_set(is_req_mode_all);
         self
@@ -83,6 +88,7 @@ impl TransferDescriptor {
 
     /// The channel arbiter will ignore single requests (SREQ) and only respond to multiple requests (REQ) when this bit
     /// is set.
+    #[must_use]
     pub const fn with_ignore_single_requests(mut self, is_ignored: bool) -> Self {
         self.descr.ignore_sreq_set(is_ignored);
         self
@@ -90,6 +96,7 @@ impl TransferDescriptor {
 
     /// This bit-field specifies the stride or number of unit data addresses to increment the source address after each
     /// [`UnitSize`] of data is transferred.
+    #[must_use]
     pub const fn with_src_inc(mut self, addr_inc: AddrInc) -> Self {
         self.descr.src_inc_set(addr_inc);
         self
@@ -97,12 +104,14 @@ impl TransferDescriptor {
 
     /// This bit-field specifies the stride or number of unit data addresses to increment the destination address after
     /// each [`UnitSize`] of data is transferred.
+    #[must_use]
     pub const fn with_dst_inc(mut self, addr_inc: AddrInc) -> Self {
         self.descr.dst_inc_set(addr_inc);
         self
     }
 
     /// Set the link register
+    #[must_use]
     pub const fn with_link(mut self, addr: Addr, is_linked: bool) -> Self {
         self.descr.link_set(is_linked);
 
@@ -122,6 +131,7 @@ impl TransferDescriptor {
     }
 
     /// Convert into a raw [`Descriptor`]
+    #[must_use]
     pub const fn into_inner(self) -> Descriptor {
         self.descr
     }
@@ -198,24 +208,28 @@ impl LoopTransferDescriptor {
     }
 
     /// When a linked descriptor is loaded with this bit set, it will immediately trigger a transfer.
+    #[must_use]
     pub const fn with_struct_req(mut self) -> Self {
         self.descr.struct_req_set(true);
         self
     }
 
     /// This bit-field controls the number of unit data transfers per arbitration cycle
+    #[must_use]
     pub const fn with_block_size(mut self, block_size: BlockSize) -> Self {
         self.descr.block_size_set(block_size);
         self
     }
 
     /// For word and half-word transfers, setting this bit will swap all bytes of each word or half-word.
+    #[must_use]
     pub const fn with_byte_swap(mut self) -> Self {
         self.descr.byte_swap_set(true);
         self
     }
 
     /// Set interrupt flag on each loop completion
+    #[must_use]
     pub const fn with_loop_done_ifs(mut self, is_done: bool) -> Self {
         self.descr.done_ifs_set(is_done);
         self
@@ -223,6 +237,7 @@ impl LoopTransferDescriptor {
 
     /// `true`: One transfer request transfers all units as defined by the XFRCNT field.
     /// `false`: The LDMA transfers one BLOCKSIZE per transfer request.
+    #[must_use]
     pub const fn with_req_mode_all(mut self) -> Self {
         self.descr.req_mode_set(true);
         self
@@ -230,6 +245,7 @@ impl LoopTransferDescriptor {
 
     /// The channel arbiter will ignore single requests (SREQ) and only respond to multiple requests (REQ) when this bit
     /// is set.
+    #[must_use]
     pub const fn with_ignore_single_requests(mut self) -> Self {
         self.descr.ignore_sreq_set(true);
         self
@@ -237,6 +253,7 @@ impl LoopTransferDescriptor {
 
     /// This bit-field specifies the stride or number of unit data addresses to increment the source address after each
     /// [`UnitSize`] of data is transferred.
+    #[must_use]
     pub const fn with_src_inc(mut self, addr_inc: AddrInc) -> Self {
         self.descr.src_inc_set(addr_inc);
         self
@@ -244,6 +261,7 @@ impl LoopTransferDescriptor {
 
     /// This bit-field specifies the stride or number of unit data addresses to increment the destination address after
     /// each [`UnitSize`] of data is transferred.
+    #[must_use]
     pub const fn with_dst_inc(mut self, addr_inc: AddrInc) -> Self {
         self.descr.dst_inc_set(addr_inc);
         self
@@ -251,12 +269,14 @@ impl LoopTransferDescriptor {
 
     /// Use this flag to determine if another descriptor (placed immediatelly after it) needs to be loaded if the
     /// DMA channel loop counter reaches `0`
+    #[must_use]
     pub const fn with_link(mut self, is_linked: bool) -> Self {
         self.descr.link_set(is_linked);
         self
     }
 
     /// Convert into a raw [`Descriptor`]
+    #[must_use]
     pub const fn into_inner(self) -> Descriptor {
         self.descr
     }
@@ -289,12 +309,14 @@ impl SyncDescriptor {
     }
 
     /// This bit-field is used to set corresponding bits within the SYNCTRIG bit-field.
+    #[must_use]
     pub const fn with_syncset(mut self, bits: u8) -> Self {
         self.descr.with_syncset_set(bits);
         self
     }
 
     /// This bit-field is used to clear corresponding bits within the SYNCTRIG field of the SYNC LDMA_SYNC register.
+    #[must_use]
     pub const fn with_syncclr(mut self, bits: u8) -> Self {
         self.descr.with_syncclr_set(bits);
         self
@@ -302,6 +324,7 @@ impl SyncDescriptor {
 
     /// This bit-field serves as the SYNCTRIG match enable. A sync match triggers the load of the next linked DMA
     /// structure as specified by link_mode, when: (SYNCTRIG & MATCHEN) == (MATCHVAL & MATCHEN).
+    #[must_use]
     pub const fn with_matchen(mut self, bits: u8) -> Self {
         self.descr.with_matchen_set(bits);
         self
@@ -309,6 +332,7 @@ impl SyncDescriptor {
 
     /// This bit-field serves as the SYNCTRIG match value. A sync match triggers the load of the next linked DMA
     /// structure as specified by link_mode, when: (SYNCTRIG & MATCHEN) == (MATCHVAL & MATCHEN).
+    #[must_use]
     pub const fn with_matchval(mut self, bits: u8) -> Self {
         self.descr.with_matchval_set(bits);
         self
@@ -316,6 +340,7 @@ impl SyncDescriptor {
 
     /// Setting this bit will set the interrupt flag when the transfer is done, or linked in the case where the LINK bit
     /// is set, or synchronized in the case of a SYNC transfer.
+    #[must_use]
     pub const fn with_done_ifs(mut self, is_done: bool) -> Self {
         self.descr.done_ifs_set(is_done);
         self
@@ -323,6 +348,7 @@ impl SyncDescriptor {
 
     /// Use this flag to determine if another descriptor (placed immediatelly after it) needs to be loaded if the
     /// DMA channel loop counter reaches `0`
+    #[must_use]
     pub const fn with_link(mut self, addr: Addr, is_linked: bool) -> Self {
         self.descr.link_set(is_linked);
 
@@ -342,6 +368,7 @@ impl SyncDescriptor {
     }
 
     /// Convert into a [`Descriptor`]
+    #[must_use]
     pub const fn into_inner(self) -> Descriptor {
         self.descr
     }
@@ -378,6 +405,7 @@ impl ImmediateDescriptor {
 
     /// Setting this bit will set the interrupt flag when the transfer is done, or linked in the case where the LINK bit
     /// is set, or synchronized in the case of a SYNC transfer.
+    #[must_use]
     pub const fn with_done_ifs(mut self, is_done: bool) -> Self {
         self.descr.done_ifs_set(is_done);
         self
@@ -385,6 +413,7 @@ impl ImmediateDescriptor {
 
     /// Use this flag to determine if another descriptor (placed immediatelly after it) needs to be loaded if the
     /// DMA channel loop counter reaches `0`
+    #[must_use]
     pub const fn with_link(mut self, addr: Addr, is_linked: bool) -> Self {
         self.descr.link_set(is_linked);
 
@@ -404,6 +433,7 @@ impl ImmediateDescriptor {
     }
 
     /// Convert into a [`Descriptor`]
+    #[must_use]
     pub const fn into_inner(self) -> Descriptor {
         self.descr
     }

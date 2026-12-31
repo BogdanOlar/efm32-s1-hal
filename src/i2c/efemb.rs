@@ -109,6 +109,7 @@ impl<'d, T: Instance> I2c<'d, T> {
     ///
     /// The channels can have any numbers, but lower ones than the channels which copy memory are better, see [`dma::I2c`].
     /// Pass `dma.ch0.reborrow()` to get a channel back when the driver is dropped.
+    #[must_use]
     pub fn with_dma(self, tx: Channel<'d>, rx: Channel<'d>) -> dma::I2c<'d, T> {
         dma::I2c::new(self.low_level, tx, rx)
     }

@@ -199,6 +199,7 @@ impl Config {
     }
 
     /// Set the speed of the bus
+    #[must_use]
     pub fn with_speed(mut self, speed: Speed) -> Self {
         self.speed = speed;
         self
@@ -207,6 +208,7 @@ impl Config {
     /// Enable or disable the pull-up resistors of the chip
     ///
     /// They are too weak for most buses, which should have their own ones.
+    #[must_use]
     pub fn with_pull_ups(mut self, enabled: bool) -> Self {
         self.pull_ups = enabled;
         self
@@ -220,6 +222,7 @@ impl Config {
     /// The time is measured by the I2C, in steps of about 1.3 ms at [`Speed::Standard`], and of less than that at the higher
     /// speeds. The timeout is never shorter than one step, also if it's zero. It can take twice as long, since the driver
     /// doesn't notice each byte.
+    #[must_use]
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self

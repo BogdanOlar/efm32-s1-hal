@@ -273,12 +273,14 @@ pub struct Config {
 
 impl Config {
     /// Set the parity, by default none
+    #[must_use]
     pub fn with_parity(mut self, parity: Parity) -> Self {
         self.parity = parity;
         self
     }
 
     /// Set the number of stop bits, by default one
+    #[must_use]
     pub fn with_stop_bits(mut self, stop_bits: StopBits) -> Self {
         self.stop_bits = stop_bits;
         self
@@ -287,6 +289,7 @@ impl Config {
     /// Enable or disable the pull-up resistor of the RX pin, by default disabled
     ///
     /// The receiver sees random bytes and errors while nothing is connected to the pin, unless it has a pull-up resistor.
+    #[must_use]
     pub fn with_pull_up(mut self, enabled: bool) -> Self {
         self.pull_up = enabled;
         self
@@ -295,6 +298,7 @@ impl Config {
     /// Enable or disable the loopback mode, by default disabled
     ///
     /// The receiver then listens to the TX pin instead of the RX pin, so it receives what the transmitter sends.
+    #[must_use]
     pub fn with_loopback(mut self, enabled: bool) -> Self {
         self.loopback = enabled;
         self

@@ -486,6 +486,8 @@ Actions page of the repository, with the tag.
 - `new` is the constructor which can't fail, unless every way to create the driver can. The others are named after what they
   take: `Pwm::new_with_frequency`. Rather than returning an error for a wrong value, take a type which can't hold one, and
   which the user creates: `pwm::Ticks`. Don't panic.
+- A function whose result is all it does has `#[must_use]`: the `with_*` of the settings and of the drivers, and `into_*`. The
+  `with_*` of the `Cmu` builder have already changed the clock, so they don't. A guard has it on its type.
 - Users never need the PAC for what the HAL covers: the public API takes and returns types of the HAL. A module also exports the
   types which its functions need from its parent module or from another crate: `timer::pwm::Prescaler`, `usart::spi::Mode`.
 - A driver which can't work without a clock that may be off takes a proof of it, instead of failing: `cmu::LfaClock`.

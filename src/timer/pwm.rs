@@ -217,6 +217,7 @@ impl<'d, T: Instance, const CN: u8> Channel<'d, T, CN> {
     /// Output the PWM on `pin`, with a duty cycle of 0
     ///
     /// The pin is configured as a push-pull output. Dropping the [`Output`] disconnects it.
+    #[must_use]
     pub fn into_output(self, pin: Peri<'d, impl ChannelPin<T, CN>>) -> Output<'d, T> {
         let p = self.peri.regs();
         let channel = CN as usize;
