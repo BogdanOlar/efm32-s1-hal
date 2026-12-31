@@ -503,6 +503,17 @@ impl Channel<'_> {
         src: &[W],
         dst: &mut [W],
     ) -> Result<Option<TransferDescriptor>, Error> {
+        let first_descriptor = Self::m2m_descriptor_list(src, dst)?;
+        // make sure all linked descriptors have been written before proceeding
+        cortex_m::asm::dsb();
+        Ok(first_descriptor)
+    }
+
+    /// [`Self::m2m_descriptors`], without waiting until the descriptors are in the memory
+    fn m2m_descriptor_list<W: Word>(
+        src: &[W],
+        dst: &mut [W],
+    ) -> Result<Option<TransferDescriptor>, Error> {
         if src.len() != dst.len() {
             return Err(Error::BufferSizeMismatch);
         }
@@ -513,9 +524,10 @@ impl Channel<'_> {
         }
 
         // The largest unit which the addresses and the size allow
+        let (src_addr, dst_addr) = (src.as_ptr().addr(), dst.as_ptr().addr());
         let fits = |size: usize| {
-            src.as_ptr().addr().is_multiple_of(size)
-                && dst.as_ptr().addr().is_multiple_of(size)
+            src_addr.is_multiple_of(size)
+                && dst_addr.is_multiple_of(size)
                 && byte_count.is_multiple_of(size)
         };
         let unit = if fits(size_of::<u32>()) {
@@ -526,14 +538,11 @@ impl Channel<'_> {
             UnitSize::Byte
         };
 
-        let dst_bytes: &mut [u8] =
-            unsafe { core::slice::from_raw_parts_mut(dst.as_mut_ptr() as *mut u8, byte_count) };
-
         // The size is a multiple of the unit, which was chosen for that
         let unit_byte_size = 1 << unit as u8;
-        let total_units = dst_bytes.len() / unit_byte_size;
+        let total_units = byte_count / unit_byte_size;
 
-        let arr_end = dst_bytes[dst_bytes.len()..].as_ptr().addr();
+        let arr_end = dst_addr + byte_count;
         let aligned_end_addr = arr_end - (arr_end % align_of::<Descriptor>());
 
         let last_descr_addr = aligned_end_addr - size_of::<Descriptor>();
@@ -546,17 +555,26 @@ impl Channel<'_> {
         let linked_list_count = descr_count - 1;
         let linked_list_start_addr =
             aligned_end_addr - (linked_list_count * size_of::<Descriptor>());
-        // Create the descriptor list at the end of the destination buffer
-        let descriptor_list = unsafe {
-            core::slice::from_raw_parts_mut(
-                linked_list_start_addr as *mut Descriptor,
-                linked_list_count,
-            )
+        // Create the descriptor list at the end of the destination buffer. Its pointer comes from the one of the buffer: one
+        // which is made from the address alone may not be used for this memory. `dst` isn't used again while the list is.
+        let descriptor_list: &mut [Descriptor] = match linked_list_count {
+            // A short buffer can begin after the aligned address
+            0 => &mut [],
+            // SAFETY: the list is inside the buffer, which is far longer: 16 bytes for each 2048 units of it. Its address is
+            // a multiple of 4, and every value of the bytes is a valid descriptor
+            _ => unsafe {
+                core::slice::from_raw_parts_mut(
+                    dst.as_mut_ptr()
+                        .byte_add(linked_list_start_addr - dst_addr)
+                        .cast::<Descriptor>(),
+                    linked_list_count,
+                )
+            },
         };
 
         build_m2m_descriptors(
-            src.as_ptr().addr(),
-            dst.as_ptr().addr(),
+            src_addr,
+            dst_addr,
             total_units,
             last_chunk_min_units,
             descriptor_list,
@@ -790,8 +808,132 @@ fn build_m2m_descriptors(
         return Err(Error::InvalidTransferSize);
     }
 
-    // make sure all linked descriptors have been written before proceeding
-    cortex_m::asm::dsb();
-
     Ok(first_descriptor)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `XFERCNT`, `SRC`, `DST` and `LINK` of a descriptor
+    fn fields(descriptor: &Descriptor) -> (usize, u32, u32, u32) {
+        let [ctrl, src, dst, link] = descriptor.raw;
+        ((ctrl >> 4 & 0x7FF) as usize + 1, src, dst, link)
+    }
+
+    /// The descriptors of a copy, as (units, source, destination, link): the one for the registers of the channel, and the
+    /// ones which it has put into the end of `dst`
+    fn descriptors<W: Word>(src: &[W], dst: &mut [W]) -> Vec<(usize, u32, u32, u32)> {
+        let first = Channel::m2m_descriptor_list(src, dst).unwrap().unwrap();
+        let mut all = vec![fields(&first.into_inner())];
+
+        let count = size_of_val(src).div_ceil(Descriptor::MAX_TRANSFER_UNITS * size_of::<W>()) - 1;
+        let end = dst.as_ptr_range().end.addr();
+        let list = end - end % 4 - count * size_of::<Descriptor>();
+        assert!(count == 0 || list >= dst.as_ptr().addr());
+        let offset = list.wrapping_sub(dst.as_ptr().addr());
+        for index in 0..count {
+            // SAFETY: inside the buffer, see the check above
+            let descriptor = unsafe {
+                dst.as_ptr()
+                    .byte_add(offset + index * size_of::<Descriptor>())
+                    .cast::<Descriptor>()
+                    .read_unaligned()
+            };
+            all.push(fields(&descriptor));
+        }
+        all
+    }
+
+    /// Each descriptor moves up to 2048 units, and links to the next one. All but the first one are in the end of the
+    /// destination, where the last one overwrites them, itself included: it's in the registers of the channel by then.
+    #[test]
+    fn copy_descriptors_of_words() {
+        const WORDS: usize = 5000;
+        let src = vec![0u32; WORDS];
+        let mut dst = vec![0u32; WORDS];
+        let (from, to) = (src.as_ptr().addr() as u32, dst.as_ptr().addr() as u32);
+        let list = to + (WORDS as u32 - 8) * 4;
+
+        // An absolute link to the list, then a relative one to the next descriptor, and none
+        assert_eq!(
+            descriptors(&src, &mut dst),
+            [
+                (2048, from, to, list | 0b10),
+                (2048, from + 2048 * 4, to + 2048 * 4, 16 | 0b11),
+                (904, from + 4096 * 4, to + 4096 * 4, 0),
+            ]
+        );
+    }
+
+    /// Bytes at an odd address: the list is at the last address before the end which is a multiple of 4, and the last
+    /// descriptor moves at least the bytes from itself on
+    #[test]
+    fn copy_descriptors_of_bytes() {
+        // The last descriptor alone would only have 3 bytes left
+        const BYTES: usize = 2 * 2048 + 3;
+        let src = vec![0u8; BYTES + 4];
+        let mut dst = vec![0u32; BYTES / 4 + 2];
+        for shift in 0..4 {
+            let src = &src[shift..shift + BYTES];
+            let dst = &mut bytemuck_bytes(&mut dst)[shift..shift + BYTES];
+            let (from, to) = (src.as_ptr().addr(), dst.as_ptr().addr());
+            let end = to + BYTES;
+            let list = end - end % 4 - 2 * 16;
+            let last = end - (list + 16);
+
+            let all = descriptors(src, dst);
+            let units: Vec<_> = all.iter().map(|descriptor| descriptor.0).collect();
+            assert_eq!(units, [2048, BYTES - 2048 - last, last]);
+            assert!((16..20).contains(&last));
+            assert_eq!(all[0].3, list as u32 | 0b10);
+            assert_eq!(all[1].3, 16 | 0b11);
+            assert_eq!(all[2].3, 0);
+            let mut offset = 0;
+            for (units, source, destination, _) in all {
+                assert_eq!(source, (from + offset) as u32);
+                assert_eq!(destination, (to + offset) as u32);
+                offset += units;
+            }
+        }
+    }
+
+    /// The bytes of words
+    fn bytemuck_bytes(words: &mut [u32]) -> &mut [u8] {
+        // SAFETY: the same memory, and every value is a valid byte
+        unsafe { core::slice::from_raw_parts_mut(words.as_mut_ptr().cast(), size_of_val(words)) }
+    }
+
+    /// A copy which fits into one descriptor needs no list, also if the buffer is shorter than a descriptor
+    #[test]
+    fn copy_descriptors_of_short_buffers() {
+        let src = [0u8; 2048];
+        let mut dst = [0u8; 2048];
+        for length in [1, 2, 3, 5, 16, 2047, 2048] {
+            for shift in 0..4.min(2048 - length + 1) {
+                let src = &src[shift..shift + length];
+                let dst = &mut dst[shift..shift + length];
+                let (from, to) = (src.as_ptr().addr(), dst.as_ptr().addr());
+                // In the largest units which the addresses and the length allow
+                let unit = [4, 2, 1]
+                    .into_iter()
+                    .find(|unit| from % unit == 0 && to % unit == 0 && length % unit == 0)
+                    .unwrap();
+                assert_eq!(
+                    descriptors(src, dst),
+                    [(length / unit, from as u32, to as u32, 0)]
+                );
+            }
+        }
+
+        let nothing: [u16; 0] = [];
+        assert!(matches!(
+            Channel::m2m_descriptor_list(&nothing, &mut []),
+            Ok(None)
+        ));
+        assert!(matches!(
+            Channel::m2m_descriptor_list(&[0u8; 2], &mut [0u8; 3]),
+            Err(Error::BufferSizeMismatch)
+        ));
+    }
 }

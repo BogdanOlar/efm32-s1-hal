@@ -376,6 +376,8 @@ cargo test-pg1 --features td-rtcc-1k --test time_driver    # another time driver
 cargo test --target $(rustc --print host-tuple) --features efm32pg1b200f256gm48
 cargo test --target $(rustc --print host-tuple) --features efm32gg11b820f2048gl192,efemb-timdrv-letim0-hz-32_768,crc-lib-compat
 tools/live/test_live.py                                    # what the script of the live view calculates
+# The same tests under Miri, which checks the unsafe code that they reach. Needs `rustup component add miri rust-src --toolchain nightly`
+cargo +nightly miri test --target $(rustc --print host-tuple) --features efm32gg11b820f2048gl192,efemb-timdrv-letim0-hz-32_768,crc-lib-compat
 
 # The build for a browser, which has no tests. Needs `rustup target add wasm32-unknown-unknown`
 cargo check --target wasm32-unknown-unknown --features efm32pg1b200f256gm48
