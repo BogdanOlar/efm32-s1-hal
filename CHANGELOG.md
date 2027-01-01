@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.2.0 - 2027-01-01
 
 * Profiler: a feature for each of its parts, so that a program only pays for what it uses. `profile-stats` has
   `profile::stats()`, `profile-tasks` has `profile::tasks()`, `profile-trace` has `profile::start_trace()` for the live
@@ -31,8 +31,8 @@
   program with another format. What keeps the chip in EM1 is only written when it changes, and a short interrupt
   handler or poll of a task is one word instead of two, unless something else happens during it: its end changes the
   word of its start. With the changes above and the one of the SPI over DMA below, a program with seven tasks, a
-  display and touch pads writes 2000 words in a second instead of 3300, which the debug probe has to read. An interrupt costs 200 cycles instead of 285 while a
-  trace runs.
+  display and touch pads writes 2000 words in a second instead of 3300, which the debug probe has to read. An
+  interrupt costs 200 cycles instead of 285 while a trace runs.
 * Profiler: `profile::stats()` and `profile::tasks()` keep the interrupts off for about 120 cycles of the core clock at
   once, and no longer for 1200 to 2000, which were up to 44 µs at 40 MHz. They converted their numbers in the critical
   section. `profile::reset()` and `profile::start_trace()` read the clocks before theirs.
@@ -117,8 +117,8 @@
   dropped one. It's the error of a read with the errata I2C_E207, which can be repeated: `Error::Dma` only means that the
   DMA can't access the bytes. A write also fails with it if a byte found no room in the TX buffer (`TXOF`), which no known
   case causes any more. The driver didn't look at that flag before, and such a write returned `Ok`.
-* CSEN: `read_bonded` and `wait` fail with the new `Error::NoInput` if the list of inputs is empty. They returned the
-  highest value before, which is what a touch looks like.
+* **Breaking**: `csen::Error::NoInput` is a new variant. `read_bonded` and `wait` fail with it if the list of inputs is
+  empty. They returned the highest value before, which is what a touch looks like.
 * **Breaking**, with an Embassy time driver: the `Cmu` builder no longer changes the clock of the timer of the time driver.
   With another oscillator, the time passed about 33 times slower or faster afterwards. `Cmu::with_lfa_clk` is now missing
   with the `efemb-timdrv-letim0-*` features, and `Cmu::with_lfe_clk` with the `efemb-timdrv-rtcc-*` ones, and

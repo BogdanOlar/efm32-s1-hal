@@ -32,7 +32,7 @@ The register access crate, [`efm32-s1-pac`](https://github.com/BogdanOlar/efm32-
 
 ```toml
 [dependencies]
-efm32-s1-hal = { version = "0.1", features = ["efm32pg1b200f256gm48", "memory-x", "defmt"] }
+efm32-s1-hal = { version = "0.2", features = ["efm32pg1b200f256gm48", "memory-x", "defmt"] }
 cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
 cortex-m-rt = "0.7"
 defmt = "1.2"
@@ -208,10 +208,10 @@ features do:
 
 ```toml
 [dependencies]
-efm32-s1-hal = { version = "0.1", features = ["efm32pg1b200f256gm48", "defmt"] }
+efm32-s1-hal = { version = "0.2", features = ["efm32pg1b200f256gm48", "defmt"] }
 
 [target.'cfg(target_os = "none")'.dependencies]
-efm32-s1-hal = { version = "0.1", features = ["memory-x", "efemb-timdrv-rtcc-hz-32_768"] }
+efm32-s1-hal = { version = "0.2", features = ["memory-x", "efemb-timdrv-rtcc-hz-32_768"] }
 
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]
 embassy-time = { version = "0.5", features = ["mock-driver"] }
