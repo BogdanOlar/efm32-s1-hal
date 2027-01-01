@@ -103,6 +103,9 @@ Names of tasks with their modules, names of interrupts, names of what keeps the 
 line. The debug information of the program has most of that already, so the chip doesn't have to store or send it: the
 computer looks it up.
 
+Its first part is decided, on 2027-01-01: a command which tells where each task waits, as the files and lines of its
+`.await`s, from the debug information and one byte of the RAM for each of them. It adds nothing to the program.
+
 ### 7. The program still behaves like itself (decided)
 
 The chip still enters EM2 and EM3 while it's watched, and the timings change by no more than the documented cost. A tool
@@ -134,7 +137,7 @@ What a user should be able to find out, and whether they can today:
 | How much charge does this part of my code need?                  | no: the program can't mark a section                                   | 2    |
 | How long does this part of my code take?                         | no, for the same reason                                                | 0    |
 | Why did a task run late (time from its wake-up to its poll)?     | no                                                                     | 0, 1 |
-| Where does each task wait: at which `.await`?                    | a prototype of a script, not part of the tools                         | 1    |
+| Where does each task wait: at which `.await`?                    | yes, at the moment of the question: `tools/live/waits.py`              | 1    |
 | What happened before a hang or a panic?                          | half: the last events are in the RAM, but only the live view reads it  | 1    |
 | What does the profiler itself cost in my program?                | only as numbers in the documentation, for the whole of it              | 0    |
 | Did my change make it worse?                                     | no: no report without a browser, nothing for CI                        | 0–2  |
@@ -182,6 +185,9 @@ find the task, see [Gaps](#gaps).
 - **`tools/live/live.py`**: reads the buffer through the debug probe and the current from the kit, and shows both on a page,
   in real time. It can record, and hand a recording to Perfetto. It needs the J-Link library of SEGGER, also for another
   board than a kit.
+- **`tools/live/waits.py`**: tells at which `.await` each task waits at the moment, as the files and lines from the task's
+  function down into the HAL, for any program with its debug information. Nothing on the chip, see
+  [below](#where-a-task-waits).
 - **`tools/sample.py`**: a sampling profiler for any program, without any feature: it asks the probe where the CPU is, many
   times. It answers "in which function", which the rest doesn't.
 
@@ -244,6 +250,22 @@ on the other one all the handlers and 64 % of the polls. The other handlers stop
 their start and their end, and the other polls start a transfer, are interrupted, or take longer, such as the ones
 which draw. Nothing was lost in 53 and 70 s.
 
+### Where a task waits
+
+Since 2027-01-01. The debug information has, for the future of each `async fn`, a variant for each `.await` with its file
+and line, and the type which it waits for there. One byte of the future tells which variant it is. The memory of a task
+is at an address which the debug information has too, so a script follows the futures from the task's function down, and
+reads one byte for each: all of it is known before the program runs, and the chip stores and sends nothing.
+
+- It follows `async fn`s and blocks, structs of futures (`select`, a timeout) and enums (`join`: the futures which aren't
+  done). It ends at a future which somebody wrote by hand, such as a `poll_fn`, and names its type.
+- A task which runs at that moment is shown where it waited last. Everything is read twice, and again if it changed.
+- Where the chip can be read at all times (the EFM32GG11B), that's all: the tasks of the demo take 3 to 7 ms each.
+- The EFM32PG1B answers with zeros while it sleeps in EM2 or EM3, also from the middle of a read on. So the script reads
+  one word at a time, and a word which is never 0 in an awake chip before and after it. The demo, which is awake for 13 %
+  of the time, is read like that in 4 to 27 ms for a task. A program which is only awake for a fraction of a ms at a time
+  isn't: for that one the script calls the program as the live view does, see below, which takes `profile-trace`.
+
 ### How the script reaches a program which sleeps
 
 The script never stops the CPU ([principle 7](#7-the-program-still-behaves-like-itself-decided)). Until 2027-01-01 it did
@@ -257,6 +279,8 @@ if the word of the script is there, it takes it away and waits for up to 50 ms, 
 trace in that time, and goes on as before. This is format 7 of the trace: nothing in the buffer has changed, but the
 script relies on the program's answer. It costs about 10 cycles for a wake-up of a program which isn't watched, and
 nothing while it is.
+
+`waits.py` uses the same call, and gives the program a sign every 10 ms while it reads, so that it stays awake.
 
 ### What it costs
 
@@ -477,7 +501,14 @@ Where the code doesn't follow the principles yet:
 - **Principle 5.** An interrupt handler which isn't bound with `bind_interrupts!` has no hook. If one never ends, the
   timeline shows what was there before it: the task which it has interrupted, or a sleep which doesn't end. The same
   goes for a fault handler.
-- **Principle 6.** Where a task waits isn't shown. Tasks are told apart by their address, and named by the script.
+- **Principle 6.** Where a task waits is only told by a command, at the moment of the question, and not in the live view.
+  It ends at a future which somebody wrote by hand, such as a `poll_fn`. Tasks are told apart by their address, and named
+  by the script.
+- **Principle 7.** An EFM32PG1B which is only awake for a fraction of a ms at a time can't be asked where its tasks wait,
+  unless it has a trace: the script can't reach such a program otherwise. Whether the memory of the EFM32PG12B, EFM32JG12B
+  and EFM32GG12B can be read in EM2 isn't known. And while a script reads, the chip needs the current of the debug
+  hardware, and a program which waits for the script is awake for longer: the page shows both, and only "Without probe"
+  takes them out of the current.
 
 ## Open decisions
 
@@ -594,8 +625,11 @@ None of these is decided. Each has a recommendation, which is only that.
 **Where a task waits.**
 
 - The debug information has, for each `async fn`, its states with the file and the line of each `.await`. A script which reads
-  one byte for each level of a task from the running program has shown that it works: all seven tasks of the demo in 7.6 ms,
-  and nothing on the chip. The poll which ends could also carry the state in its event, which has 8 unused bits.
+  one byte for each level of a task from the running program has shown that it works, and is a command since 2027-01-01.
+- Next, recommended: the same as a column in the live view, read at the moments at which the program waits for the script
+  anyway, when all the tasks are idle.
+- Dropped for now: the state in the event of the poll which ends, which has 8 unused bits. It would tell where a task
+  waited at each moment of the timeline, but only for the outermost `async fn`, and costs cycles in every poll.
 
 **After a hang or a panic.**
 
@@ -679,6 +713,9 @@ something to learn from:
   still the newest word and it took no longer than 2032 cycles. The start is written when it happens, as principle 5
   wants it, and the demo writes 1590 and 1320 words in a second, fewer than with format 4. Such an end costs what it
   did before, and one which has its own word 40 to 65 cycles more.
-- 2027-01-01: decided: no tool stops the CPU (principle 7). The live view did that once, when it looked for the trace
-  of an EFM32PG1B which slept, whose RAM can't be read then. Format 7 replaces it with a call through a register of the
-  debug hardware, which the program answers before its next sleep.
+- 2027-01-01: decided: no tool stops the CPU (principle 7). The first version of the command which tells where each task
+  waits did that for the EFM32PG1B, whose RAM can't be read while it sleeps. Now it reads one word at a time, and only
+  takes it if the chip was awake before and after: all the tasks of the demo on both kits, in 3 to 27 ms each. The live
+  view had such a halt too, when it looked for the trace of an EFM32PG1B which slept. Format 7 replaces it with a call
+  through a register of the debug hardware, which the program answers before its next sleep. The command uses the same
+  call, and so also reads a blinky which sleeps in EM2 nearly all the time.

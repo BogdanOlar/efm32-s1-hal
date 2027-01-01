@@ -15,6 +15,11 @@
   `Stats::wakeups` only counts how often the CPU woke up for a task. It also counted each turn of the executor before,
   so it's lower now for a program whose tasks wake up each other. The trace of such a program has a quarter to a third
   fewer words for that.
+* `tools/live/waits.py <elf>` tells at which `.await` each Embassy task of the program on the chip waits, as the files
+  and lines from the task's own function down into the HAL. It needs the debug information of the program and a
+  J-Link, and nothing of the profiler. The program isn't changed, and the CPU is never stopped. An EFM32PG1B or
+  EFM32JG1B which sleeps in EM2 or EM3 most of the time can only be read if the program has a trace of the profiler:
+  then it waits for the script before it sleeps.
 * Live view: the script no longer stops the CPU. It did once, for about 5 ms, to find the trace of an EFM32PG1B which
   slept in EM2 or EM3. Now it leaves a word in a register of the debug hardware, and a program with a trace looks at
   it before it sleeps, which costs about 10 cycles.

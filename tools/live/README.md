@@ -11,6 +11,9 @@ Shows in the browser, in real time, how much current the chip needs, and what it
 - **What keeps the chip in EM1**: from when to when each timer, transfer or other part of the program doesn't let it enter EM2 or
   EM3.
 
+The folder also has `waits.py`, which tells at which `.await` each task of a program waits: see
+[below](#where-each-task-waits).
+
 ## Quick start
 
 Everything here is run in the root of the repository. This builds the blinky example, flashes it, and opens the page:
@@ -47,7 +50,7 @@ If both kits are connected, also set `PROBE_RS_PROBE`, see [below](#usage).
   chip in EM1. Those are then placed by the clock of the computer, which is a few milliseconds off, and still exact against
   each other.
 - The [J-Link tools](https://www.segger.com/downloads/jlink/), with `JLinkExe` in the `PATH`
-- Python 3.12 or newer, without any packages, and `nm`
+- Python 3.12 or newer, without any packages, and `nm`. `waits.py` also needs `readelf`, which comes with it
 - `probe-rs`, only for `--flash`
 - It was only tested on Linux.
 
@@ -223,6 +226,50 @@ which are open, and to the ones which are opened later.
 The EFM32PG1B, EFM32JG1B, and revision A of the EFM32PG12B and EFM32JG12B can lock up if they enter EM2 while the debug hardware is
 powered and the LDMA is enabled (errata EMU_E209).
 
+## Where each task waits
+
+`waits.py` tells at which `.await` each Embassy task of the program on the chip waits at the moment:
+
+```sh
+tools/live/waits.py target/thumbv7em-none-eabihf/debug/blinky
+```
+
+```text
+blink
+   examples/src/bin/blinky.rs:81
+      examples/src/bin/blinky.rs:139
+         src/gpio/exti.rs:391  for efm32_s1_hal::gpio::exti::asynch::ExtiFuture
+heartbeat
+   examples/src/bin/blinky.rs:109  for embassy_futures::select::Select
+      examples/src/bin/blinky.rs:104  for embassy_time::timer::Timer
+      examples/src/bin/blinky.rs:129  for core::future::poll_fn::PollFn<embassy_sync::signal::{impl#2}::wait::{closure_env#0}>
+main  has ended
+switch
+   examples/src/bin/blinky.rs:121
+      examples/src/bin/blinky.rs:139
+         src/gpio/exti.rs:391  for efm32_s1_hal::gpio::exti::asynch::ExtiFuture
+```
+
+Each line is an `.await`, and the lines below it are the ones inside the function which it waits for: `blink` waits in its line
+81 for a function which waits in the line 139, for a function of the HAL which waits for an edge on a pin. The type at the end
+is the first future which is no `async fn`. A `select` or a timeout has a line for each of its futures, and a `join` for the ones
+which aren't done yet.
+
+- **The program** needs its debug information (`debug = 2`, which a dev build has), and nothing else: no feature of the
+  profiler, and no code. The debug information has the file and the line of each `.await`, and one byte of the memory tells at
+  which one an `async fn` is. The chip and the probe are selected as for `live.py`, see [Usage](#usage).
+- **The CPU is never stopped**, so the tasks go on while they are read. A task which runs at that moment is shown where it
+  waited before. Each task is read twice: if it changed in between, it's read again, and the script says so if it never held
+  still.
+- **EFM32PG1B and EFM32JG1B:** their memory can't be read while they sleep in EM2 or EM3. The script waits for the moments at
+  which the chip is awake, for up to 5 s (`--timeout`), and says which tasks it couldn't read. That works for a program which is
+  awake for some ms at a time. One which only wakes up for a moment needs a trace of the profiler: the feature `profile-trace`,
+  and `profile::start_trace`, as for the live view. It then waits for the script before it sleeps, for as long as that reads,
+  which is about 10 ms for each task.
+- **Limits:** the layout of the debug information is no promise of the compiler, and the memory of the tasks none of Embassy.
+  The script was tested with Rust 1.99 and `embassy-executor` 0.10, on the two kits above, and never on the other families. It
+  can't look into a future which somebody wrote by hand, such as the `poll_fn` above.
+
 ## Problems
 
 | Message                                                 | What to do                                                             |
@@ -232,7 +279,7 @@ powered and the LDMA is enabled (errata EMU_E209).
 | The target doesn't respond (`probe-rs`)                 | Run `probe-rs read --connect-under-reset b32 0 1`, then try again      |
 | The program has no trace                                | Build it with the feature `profile`, and call `profile::start_trace`   |
 | The interrupts have no rows                             | Build it with the feature `profile`, or with `profile-interrupts`      |
-| The trace has another format                            | Use the `live.py` of the version of the HAL which the program uses     |
+| The trace has another format                            | Use the scripts of the version of the HAL which the program uses       |
 | No events yet                                           | Use `--flash`: another program may be on the chip                      |
 | The program on the chip is another version              | Use `--flash`                                                          |
 | Something else runs on the chip, such as its bootloader | Press the reset button. It can happen on the EFM32GG11B after a reset  |
@@ -262,6 +309,9 @@ first four lines for the same time, the buffer is fine.
 - `live.py` reads the current and the events with the library of the J-Link tools, converts them to a common time, and serves the
   page. The class `Trace` describes how the two clocks are aligned.
 - `live.html` is the whole page. It gets the data from the script while it runs, so it can't be opened as a file.
+- `waits.py` reads the debug information as `readelf` prints it. The future of an `async fn` is a type with a variant for each
+  `.await`, which has its file and line, and the type which it waits for. The memory of the tasks of a function is a static
+  `POOL` of Embassy's `TaskStorage`, which has the future. The class `Memory` describes how a chip is read which may sleep.
 - [`src/profile/trace.rs`](../../src/profile/trace.rs) writes the events on the chip, and describes their format. The format has
   a version, which is part of the name of a symbol in the program. If it changes, `live.py` and `testsuite/tests/profile.rs`
   have to change too.

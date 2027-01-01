@@ -184,6 +184,10 @@ be bound. Features which start with `_` are private.
   such a program, and `tools/live/README.md` tells how to use it, also as `cargo live` in another project.
 - The script has to be the one of the HAL which the program is built with: the format of the trace has a version, and the
   script says so if it can't read it.
+- `tools/live/waits.py <elf>` tells at which `.await` each task of the program on the chip waits, as files and lines, down
+  into the HAL. For any program with Embassy tasks and its debug information, with a J-Link. Neither script ever stops the
+  CPU. An EFM32PG1B which sleeps in EM2 most of the time can only be read if the program has the feature `profile-trace`
+  and calls `profile::start_trace`.
 
 ### Testing an application on the computer
 
@@ -387,7 +391,7 @@ cargo test-pg1 --features td-rtcc-1k --test time_driver    # another time driver
 # Tests on the computer: these need no board
 cargo test --target $(rustc --print host-tuple) --features efm32pg1b200f256gm48
 cargo test --target $(rustc --print host-tuple) --features efm32gg11b820f2048gl192,efemb-timdrv-letim0-hz-32_768,crc-lib-compat
-tools/live/test_live.py                                    # what the script of the live view calculates
+tools/live/test_live.py                                    # what the scripts of the live view calculate
 # The same tests under Miri, which checks the unsafe code that they reach. Needs `rustup component add miri rust-src --toolchain nightly`
 cargo +nightly miri test --target $(rustc --print host-tuple) --features efm32gg11b820f2048gl192,efemb-timdrv-letim0-hz-32_768,crc-lib-compat
 
@@ -489,7 +493,8 @@ Actions page of the repository, with the tag.
 - `testsuite/`: on-device tests (`embedded-test`), a separate workspace member
   - `tests/`: chip tests, one file per driver. `tests/board/`: board tests
   - `src/chip/`, `src/board/`: what differs between the chips and between the boards. The rest of `src/`: shared checks
-- `tools/`: scripts for the computer. `live/` has its own `README.md`, and `test_live.py` for what `live.py` calculates
+- `tools/`: scripts for the computer. `live/` has its own `README.md`, and `test_live.py` for what `live.py` and `waits.py`
+  calculate
 - `doc/profiling.md`: what the profiling is for, its rules, its gaps and what isn't decided yet. Change it with every
   decision, before the code
 - `.github/`: the workflow which makes the releases on GitHub, and its script for the text

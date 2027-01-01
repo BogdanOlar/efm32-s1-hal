@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Tests of `live.py` which need no kit: what it calculates.
+"""Tests of `live.py` and `waits.py` which need no kit: what they calculate.
 
     tools/live/test_live.py
 """
 
 import contextlib
 import io
+import itertools
 import json
 import pathlib
+import re
 import struct
 import sys
+import time
 import types
 import unittest
 import unittest.mock
@@ -19,6 +22,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import live  # noqa: E402
+import waits  # noqa: E402
 
 
 def trace(capacity=1024):
@@ -575,6 +579,274 @@ class Find(unittest.TestCase):
         self.assertEqual(probe.memory[self.TRACE + live.Trace.READ_AT], 0)
         self.assertFalse(probe.is_powered)
         result.poll()
+
+
+def dump(entries, depth=0, lines=None, labels=None):
+    """What `readelf --debug-dump=info` prints for these entries: `(tag, attributes, entries inside)` each
+
+    The attribute `label` names an entry for the other ones: `@label` as a value refers to it.
+    """
+    is_outermost = lines is None
+    lines, labels = ([], {}) if is_outermost else (lines, labels)
+    for tag, attributes, *inside in entries:
+        offset = 0x100 + 0x10 * len([line for line in lines if "Abbrev Number: 1 " in line])
+        labels[attributes.get("label")] = offset
+        lines.append(f" <{depth}><{offset:x}>: Abbrev Number: 1 (DW_TAG_{tag})")
+        for key, value in attributes.items():
+            if key == "name":
+                value = f"(indirect string, offset: 0x1234): {value}"
+            if key != "label":
+                lines.append(f"    <{offset + 1:x}>   DW_AT_{key:<18}: {value}")
+        dump(inside[0] if inside else [], depth + 1, lines, labels)
+        lines.append(f" <{depth + 1}><{offset + 9:x}>: Abbrev Number: 0")
+    text = "\n".join(lines)
+    return re.sub(r"@(\w+)", lambda match: f"<{labels[match[1]]:#x}>", text) if is_outermost else None
+
+
+def future(label, state, awaits):
+    """The future of an `async fn`: where its state is, and the file, the line and the awaited type of each of its `.await`s"""
+    variants = [("variant", {"discr_value": 0}, [("member", {"name": "0", "type": "@unit", "data_member_location": 0})])]
+    suspends = []
+    for number, (file, line, awaited, offset) in enumerate(awaits):
+        member = {"name": str(3 + number), "type": f"@{label}{number}", "decl_file": file, "decl_line": line, "data_member_location": 0}
+        variants.append(("variant", {"discr_value": 3 + number}, [("member", member)]))
+        awaitee = [("member", {"name": "__awaitee", "type": f"@{awaited}", "data_member_location": offset})]
+        suspends.append(("structure_type", {"name": f"Suspend{number}", "label": f"{label}{number}"}, awaitee))
+    state = ("member", {"name": "__state", "type": "@u8", "data_member_location": state, "artificial": 1})
+    part = ("variant_part", {"discr": f"@{label}_state"}, [(state[0], {**state[1], "label": f"{label}_state"}), *variants])
+    return [("structure_type", {"name": "{async_fn_env#0}", "label": label, "byte_size": 24}, [part]), *suspends]
+
+
+# A program with one task function, `app::blink`, which has two tasks. `blink` waits for a timer in the line 12, and for
+# `app::wait` in the line 15. That one waits in another file for a join of two futures of `app::leaf`, of which each is
+# either still there (0) or done (1)
+MAYBE_DONE = [
+    ("variant_part", {"discr": "@done"}, [
+        ("member", {"label": "done", "type": "@u8", "data_member_location": 0, "artificial": 1}),
+        ("variant", {"discr_value": 0}, [("member", {"name": "Future", "type": "@there", "data_member_location": 0})]),
+        ("variant", {"discr_value": 1}, [("member", {"name": "Done", "type": "@unit", "data_member_location": 0})]),
+    ]),
+    ("structure_type", {"name": "Future", "label": "there"}, [("member", {"name": "__0", "type": "@leaf", "data_member_location": 4})]),
+]  # fmt: skip
+INFO = dump([
+    ("compile_unit", {"name": "src/main.rs", "stmt_list": "0x40", "comp_dir": "/work/app"}, [
+        ("base_type", {"name": "u8", "label": "u8", "byte_size": 1}),
+        ("structure_type", {"name": "()", "label": "unit", "byte_size": 0}),
+        ("namespace", {"name": "timer"}, [("structure_type", {"name": "Timer<app::Clock<u8>>", "label": "timer", "byte_size": 8})]),
+        ("namespace", {"name": "join"}, [
+            ("structure_type", {"name": "MaybeDone<app::leaf::{async_fn_env#0}>", "label": "maybe", "byte_size": 12}, MAYBE_DONE),
+            ("structure_type", {"name": "Join<app::leaf::{async_fn_env#0}>", "label": "join", "byte_size": 24}, [
+                ("member", {"name": "a", "type": "@maybe", "data_member_location": 0}),
+                ("member", {"name": "b", "type": "@maybe", "data_member_location": 12}),
+            ]),
+        ]),
+        ("namespace", {"name": "raw"}, [
+            ("structure_type", {"name": "TaskHeader", "label": "header", "byte_size": 40}, [
+                ("member", {"name": "poll_fn", "type": "@u8", "data_member_location": 36}),
+            ]),
+            ("structure_type", {"name": "TaskStorage<app::__blink_task::__blink_task_inner_function::{async_fn_env#0}>", "byte_size": 96}, [
+                ("template_type_param", {"name": "F", "type": "@blink"}),
+                ("member", {"name": "raw", "type": "@header", "data_member_location": 0}),
+                ("member", {"name": "future", "type": "@blink", "data_member_location": 40}),
+            ]),
+            ("structure_type", {"name": "TaskPoolHolder<192, 4>", "label": "pool", "byte_size": 192}),
+        ]),
+        ("namespace", {"name": "app"}, [
+            ("namespace", {"name": "__blink_task"}, [
+                ("namespace", {"name": "__blink_task_inner_function"}, future("blink", 40, [(1, 12, "timer", 0), (1, 15, "wait", 4)])),
+            ]),
+            ("namespace", {"name": "blink"}, [
+                ("variable", {"name": "POOL", "type": "@pool", "location": "5 byte block: 3 0 1 0 20 \t(DW_OP_addr: 20000100)"}),
+            ]),
+            ("namespace", {"name": "wait"}, future("wait", 0, [(2, 30, "join", 4)])),
+            ("namespace", {"name": "leaf"}, future("leaf", 0, [(2, 40, "timer", 4)])),
+        ]),
+    ]),
+])  # fmt: skip
+LINES = """
+  Offset:                      0x40
+ The Directory Table (offset 0x1c):
+  1\tsrc
+  2\t/home/me/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/helper-1.2.0
+
+ The File Name Table (offset 0x2ff):
+  Entry\tDir\tTime\tSize\tName
+  1\t1\t0\t0\tmain.rs
+  2\t2\t0\t0\tsrc/wait.rs
+
+ Line Number Statements:
+  [0x00000100]  Extended opcode 2: set Address to 0x8000
+"""
+POOL = 0x2000_0100
+# The offsets in a task: the function which polls it, its state, and inside `wait`: its state, the two futures of its join with
+# whether they are done, and the state of each
+POLL, BLINK, WAIT, DONE_A, LEAF_A, DONE_B, LEAF_B = 36, 80, 44, 48, 52, 60, 64
+
+
+class SleepyProbe(FakeProbe):
+    """A chip which is asleep during some of its reads, and then answers with 0. `naps` tells for each read whether it's one"""
+
+    def __init__(self, memory, naps=()):
+        super().__init__(memory)
+        self.naps, self.reads = iter(naps), 0
+
+    def read(self, address, count):
+        self.reads += 1
+        return [0] * count if next(self.naps, False) else super().read(address, count)
+
+
+def task_memory(number, poll=0x8001, **bytes_at):
+    """The memory of a task: the function which polls it, and bytes at some offsets"""
+    memory = {POOL + 96 * number + POLL: poll}
+    for name, value in bytes_at.items():
+        address = POOL + 96 * number + globals()[name.upper()]
+        memory[address & ~3] = memory.get(address & ~3, 0) | value << 8 * (address & 3)
+    return memory
+
+
+class Waits(unittest.TestCase):
+    """Where the tasks of a program wait, from its debug information and its memory"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tasks = waits.Debug(INFO, LINES).tasks()
+
+    def memory(self, memory, naps=(), timeout=5, **trace):
+        probe = SleepyProbe(memory, naps)
+        return probe, waits.Memory(probe, time.monotonic() + timeout, **trace)
+
+    def report(self, memory, naps=(), timeout=5):
+        probe, memory = self.memory(memory, naps, timeout)
+        out = io.StringIO()
+        return waits.report(self.tasks, memory, out=out), out.getvalue().splitlines(), probe
+
+    def test_tasks(self):
+        found = [(task.name, task.address, task.offset, task.spawned) for task in self.tasks]
+        self.assertEqual(found, [("blink #0", POOL, 40, 36), ("blink #1", POOL + 96, 40, 36)])
+
+    def test_names(self):
+        paths = [("app", "buttons", "task"), ("app", "display", "task"), ("app", "blink"), ("app", "kit", "main")]
+        self.assertEqual(waits.distinct(paths), ["buttons::task", "display::task", "blink", "main"])
+        self.assertEqual(waits.plain("a::Join<b::X<c>, d::Y<e<f>>>", 0), "a::Join")
+        self.assertEqual(waits.plain("a::Join<b::X<c>, d::Y<e<f>>>", 1), "a::Join<b::X, d::Y>")
+
+    def test_places(self):
+        """Each `.await` with its file and line, down to a type which is no `async fn`, also through the variants of an enum"""
+        memory = task_memory(0, blink=3) | task_memory(1, blink=4, wait=3, done_a=1, done_b=0, leaf_b=3)
+        is_complete, lines, _ = self.report(memory)
+        self.assertTrue(is_complete)
+        self.assertEqual(lines, [
+            "blink #0",
+            "   /work/app/src/main.rs:12  for timer::Timer<app::Clock>",
+            "blink #1",
+            "   /work/app/src/main.rs:15",
+            "      helper-1.2.0/src/wait.rs:30  for join::Join",
+            "         helper-1.2.0/src/wait.rs:40  for timer::Timer<app::Clock>",
+        ])  # fmt: skip
+
+    def test_tasks_which_do_not_wait(self):
+        memory = task_memory(0, poll=0) | task_memory(1, blink=1)
+        self.assertEqual(self.report(memory)[1], ["blink #0  wasn't spawned", "blink #1  has ended"])
+        memory = task_memory(0, blink=0) | task_memory(1, blink=4, wait=0)
+        lines = ["blink #0  was spawned, and hasn't run yet", "blink #1", "   /work/app/src/main.rs:15", "      hasn't run yet"]
+        self.assertEqual(self.report(memory)[1], lines)
+        # Not the program of this file
+        self.assertIn("is it the program on the chip?", self.report(task_memory(0, blink=9) | task_memory(1, blink=1))[1][0])
+
+    def test_another_program(self):
+        """The places of another build would be wrong ones: the start of the vector table tells"""
+        handlers = [0x8101, 0x8201, 0x8301]
+        memory = task_memory(0, blink=3) | task_memory(1, blink=3) | {4 * n: handler for n, handler in enumerate(handlers)}
+        for naps in ((), [False, False, True, True, False, True, True]):
+            probe, found = self.memory(dict(memory), naps)
+            out = io.StringIO()
+            self.assertTrue(waits.report(self.tasks, found, 0, handlers, out))
+            self.assertEqual(len(out.getvalue().splitlines()), 4)
+        probe, found = self.memory(memory | {4: 0x8205})
+        out = io.StringIO()
+        self.assertFalse(waits.report(self.tasks, found, 0, handlers, out))
+        self.assertEqual(out.getvalue().count("\n"), 1)
+        self.assertIn("another one than this file", out.getvalue())
+
+    def test_sleeping_chip(self):
+        """A word only counts if the chip was awake before and after it: it answers with zeros while it sleeps"""
+        memory = task_memory(0, blink=3) | task_memory(1, blink=3)
+        awake = ["blink #0", "   /work/app/src/main.rs:12  for timer::Timer<app::Clock>", "blink #1"]
+        # It sleeps for at least two reads at a time. A shorter sleep between two looks at the anchor would go unnoticed, and
+        # that's why everything is read twice
+        random = __import__("random").Random(1)
+        often = [nap for _ in range(100) for nap in [False] * random.randint(1, 6) + [True] * random.randint(2, 5)]
+        for naps in ([True] * 7, [False, False, True, True, False, True, True], often):
+            is_complete, lines, probe = self.report(memory, naps)
+            self.assertEqual((is_complete, lines[:3]), (True, awake), naps)
+        # Two sleeps which are shorter than a read, each right between two looks at the anchor: a word which is 0 is read more
+        # often than twice
+        self.assertEqual(self.report(memory, [False, False, True, False, True])[1][:3], awake)
+        # Never awake for long enough: nothing is told which wasn't read
+        is_complete, lines, _ = self.report(memory, itertools.cycle([False, True, True]), timeout=0.05)
+        self.assertFalse(is_complete)
+        self.assertEqual(lines[:2], ["blink #0  couldn't be read", "blink #1  couldn't be read"])
+        is_complete, lines, _ = self.report(memory, itertools.repeat(True), timeout=0.05)
+        self.assertFalse(is_complete)
+        self.assertIn("The chip can't be read", lines[0])
+
+    def test_task_which_runs(self):
+        """A task which changes while it's read is read again, so that all of its places are from one moment"""
+
+        class Busy(SleepyProbe):
+            """A chip whose memory changes before some of its reads: `steps` has what changes, by the number of the read"""
+
+            def read(self, address, count):
+                self.memory.update(self.steps.get(self.reads, {}))
+                return super().read(address, count)
+
+        def report(steps):
+            probe = Busy(task_memory(0, blink=3) | task_memory(1, poll=0))
+            probe.steps = steps
+            out = io.StringIO()
+            waits.report(self.tasks, waits.Memory(probe, time.monotonic() + 5), out=out)
+            return out.getvalue().splitlines()
+
+        # It goes on once, while its first place is read
+        later = task_memory(0, blink=4, wait=3, done_a=1, done_b=1)
+        for read in range(2, 8):
+            lines = report({read: later})
+            self.assertEqual(lines[:2], ["blink #0", "   /work/app/src/main.rs:15"])
+            self.assertEqual(lines[2], "      helper-1.2.0/src/wait.rs:30  for join::Join<app::leaf::{async_fn_env#0}>")
+
+        class Restless(SleepyProbe):
+            """A chip whose task is at another place whenever somebody looks"""
+
+            def read(self, address, count):
+                if address == POOL + BLINK:
+                    self.memory.update(later if self.memory[address] == 3 else task_memory(0, blink=3))
+                return super().read(address, count)
+
+        out = io.StringIO()
+        waits.report(self.tasks, waits.Memory(Restless(task_memory(0, blink=3)), time.monotonic() + 5), out=out)
+        self.assertEqual(out.getvalue().splitlines()[0], "blink #0  (it ran meanwhile: this may be a mix of two moments)")
+
+    def test_program_with_a_trace(self):
+        """It's called, and once it's known to be the one on the chip, it's asked to wait, and gets signs until it's released"""
+        header = 0x2000_0400
+        memory = task_memory(0, blink=3) | task_memory(1, blink=3) | {header: live.Trace.MAGIC}
+        probe, found = self.memory(memory, [True] * 5, header=header, layout=live.Trace)
+        self.assertEqual((probe.called, probe.memory), (live.Trace.MAGIC, memory))
+        found.SIGN = 0
+        found.find([POOL + POLL])
+        self.assertEqual((probe.called, probe.memory[header + live.Trace.READ_AT]), (0, 1))
+        waits.where(self.tasks[0], found)
+        self.assertGreater(probe.memory[header + live.Trace.READING], 2)
+        found.release()
+        self.assertEqual(probe.memory[header + live.Trace.READ_AT], 0)
+
+        # Another program: nothing is written to its memory
+        memory = task_memory(0, blink=3)
+        probe, found = self.memory(dict(memory), header=header, layout=live.Trace)
+        found.find([POOL + POLL])
+        waits.where(self.tasks[0], found)
+        found.release()
+        self.assertEqual(probe.memory, memory)
 
 
 if __name__ == "__main__":
