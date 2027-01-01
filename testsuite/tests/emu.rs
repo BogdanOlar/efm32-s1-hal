@@ -461,8 +461,12 @@ mod tests {
         let mut words: [u8; 80] = core::array::from_fn(|i| i as u8);
         let mut transfer = unwrap!(spi.transfer_in_place_nb(&mut words));
         assert!(!is_deep_sleep_next());
+        // One user for the whole transfer, and not each of its two channels
         defmt::info!("Keeps the chip in EM1: {}", blockers());
-        assert!(blockers().eq([Blocker::Dma(0), Blocker::Dma(1)]));
+        assert!(is_only_blocker(|blocker| matches!(
+            blocker,
+            Blocker::Usart(_)
+        )));
         assert!(!state.sleep());
         unwrap!(unwrap!(transfer.try_resolve(), "the transfer isn't done"));
         assert!(state.sleep());

@@ -11,6 +11,7 @@ use crate::{
         list::{self, FinMode, TargetAddr},
         transfer::{self, NoParams},
     },
+    emu::HfUser,
     usart::spi::{Config, Error, Instance, Parts, SpiLowLevel, TX_FILLER_BYTE, wait_idle},
 };
 use embassy_hal_internal::Peri;
@@ -100,12 +101,13 @@ impl<'d, T: Instance> Spi<'d, T> {
             let (tx_desc, rx_desc) =
                 self.build_descriptors(unit, write_addr, write_units, read_addr, read_units)?;
 
+            Self::start_transfer();
             let rx = self
                 .rx
-                .peripheral_transfer(&rx_desc, false, RxParam { _read: read })?;
+                .peripheral_transfer(&rx_desc, false, true, RxParam { _read: read });
             let tx = self
                 .tx
-                .peripheral_transfer(&tx_desc, true, TxParam { _write: write })?;
+                .peripheral_transfer(&tx_desc, true, false, TxParam { _write: write });
             Ok(Transfer::new(self.low_level.peri.reborrow(), tx, rx))
         } else {
             // Create a dummy spi transfer which resolves on the first poll with Transfer::try_resolve()
@@ -143,8 +145,13 @@ impl<'d, T: Instance> Spi<'d, T> {
         if units > 0 {
             let (tx_desc, rx_desc) = self.build_descriptors(unit, addr, units, addr, units)?;
 
-            let rx = self.rx.peripheral_transfer(&rx_desc, false, rx_params)?;
-            let tx = self.tx.peripheral_transfer(&tx_desc, true, tx_params)?;
+            Self::start_transfer();
+            let rx = self
+                .rx
+                .peripheral_transfer(&rx_desc, false, true, rx_params);
+            let tx = self
+                .tx
+                .peripheral_transfer(&tx_desc, true, false, tx_params);
             Ok(Transfer::new(self.low_level.peri.reborrow(), tx, rx))
         } else {
             // Create a dummy spi transfer which resolves on the first poll with Transfer::try_resolve()
@@ -154,6 +161,14 @@ impl<'d, T: Instance> Spi<'d, T> {
                 self.rx.dummy_peripheral_transfer(rx_params)?,
             ))
         }
+    }
+
+    /// A transfer starts: it keeps the chip in EM1 until [`Transfer::finish`], as one user for both of its channels
+    ///
+    /// Only the channel which receives has an interrupt. It's done last, since its last byte arrives after the other
+    /// channel has written its last one, and the task then finds both done: one interrupt and one poll for a transfer.
+    fn start_transfer() {
+        HfUser::Usart(T::INDEX).start();
     }
 
     /// Wait until all operations have completed and the bus is idle.
@@ -395,6 +410,8 @@ pub struct Transfer<'stl, T: Instance, TXP: transfer::Params<'stl>, RXP: transfe
     tx_res: Option<Result<(), dma::Error>>,
     rx: dma::Transfer<'stl, RXP>,
     rx_res: Option<Result<(), dma::Error>>,
+    /// Whether the bus is idle again, and nothing is left to stop
+    is_finished: bool,
 }
 
 impl<'stl, T: Instance, TXP: transfer::Params<'stl>, RXP: transfer::Params<'stl>>
@@ -411,6 +428,7 @@ impl<'stl, T: Instance, TXP: transfer::Params<'stl>, RXP: transfer::Params<'stl>
             tx_res: None,
             rx,
             rx_res: None,
+            is_finished: false,
         }
     }
 
@@ -454,8 +472,11 @@ impl<'stl, T: Instance, TXP: transfer::Params<'stl>, RXP: transfer::Params<'stl>
 
     /// Cancel the Spi transfer, and wait until the byte which is being sent is complete
     pub fn cancel(&mut self) {
-        // This only fails if the USART has no clock
-        let _ = self.finish();
+        // Nothing to do after the end of the transfer, which is when it's dropped
+        if !self.is_finished {
+            // This only fails if the USART has no clock
+            let _ = self.finish();
+        }
     }
 
     /// Stop the DMA channels, and wait until the bus is idle
@@ -476,6 +497,9 @@ impl<'stl, T: Instance, TXP: transfer::Params<'stl>, RXP: transfer::Params<'stl>
             w.set_clearrx(true)
         });
         p.cmd().write(|w| w.set_rxen(true));
+        self.is_finished = true;
+        // See `Spi::start_transfer`
+        HfUser::Usart(T::INDEX).stop();
         result
     }
 }

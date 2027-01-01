@@ -53,8 +53,8 @@ pub(crate) fn disabled(id: ChannelId) {
     ENABLED.fetch_and(!id.mask(), Ordering::AcqRel);
 }
 
-/// Report the result of a channel's transfer, if it's armed
-fn complete(id: ChannelId, result: TransferResult) {
+/// Report the result of a channel's transfer, if it's armed. With `wake`, also to the task which waits for it
+fn complete(id: ChannelId, result: TransferResult, _wake: bool) {
     if ARMED.load(Ordering::Acquire) & id.mask() == 0 {
         return;
     }
@@ -67,12 +67,14 @@ fn complete(id: ChannelId, result: TransferResult) {
 
     // Wake the task awaiting this transfer, if any
     #[cfg(feature = "_efemb")]
-    super::efemb::DMA_WAKERS[id as usize].wake();
+    if _wake {
+        super::efemb::DMA_WAKERS[id as usize].wake();
+    }
 }
 
 /// Report the transfers of `channels` (one bit each) which are done, and the ones of `errors` which have failed, and clear
-/// their interrupt flags
-fn service(channels: u32, errors: u32) {
+/// their interrupt flags. With `wake`, their tasks are woken up
+fn service(channels: u32, errors: u32, wake: bool) {
     let p = peripherals::Ldma::REGS;
     let ids = || (0..CHANNEL_COUNT as u8).filter_map(ChannelId::from_u8);
 
@@ -87,7 +89,7 @@ fn service(channels: u32, errors: u32) {
         for id in ids().filter(|id| failed & errors & id.mask() != 0) {
             // Only once
             disabled(id);
-            complete(id, Err(Error::Transfer));
+            complete(id, Err(Error::Transfer), wake);
         }
         // The other ones are for whoever looks at them
         if failed & !errors != 0 {
@@ -99,14 +101,17 @@ fn service(channels: u32, errors: u32) {
     let flags = p.if_().read().0 & channels;
     for id in ids().filter(|id| flags & id.mask() != 0) {
         p.ifc().write(|w| w.0 = id.mask());
-        complete(id, Ok(()));
+        complete(id, Ok(()), wake);
     }
 }
 
 /// Do the work of the interrupt handler for one channel, for a program which can't wait for the interrupt: inside a critical
 /// section, or in another interrupt handler
+///
+/// It wakes up no task: the caller takes the result itself, and is often that task, which would be polled once more for
+/// nothing.
 pub(crate) fn poll(_cs: CriticalSection, id: ChannelId) {
-    service(id.mask(), id.mask());
+    service(id.mask(), id.mask(), false);
 }
 
 /// LDMA interrupt handler, to be bound to the `LDMA` interrupt with [`crate::bind_interrupts!`]
@@ -122,6 +127,6 @@ impl interrupt::typelevel::Handler<interrupt::typelevel::LDMA> for InterruptHand
         let p = peripherals::Ldma::REGS;
         let all = (1 << CHANNEL_COUNT) - 1;
         // An error is always reported, since its interrupt can't be turned off for one channel
-        service(p.ien().read().0 & all, all);
+        service(p.ien().read().0 & all, all, true);
     }
 }

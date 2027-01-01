@@ -224,8 +224,9 @@ took one of its savings back:
 
 A wake-up for one task takes 4 words, and 6 if an interrupt handler has woken up the task: the time driver's own
 handler is one of these. With format 4 the demo wrote 1940 words per second on the EFM32PG1B kit and 1560 on the
-EFM32GG11B kit, of 3300 and 2900 before. With format 5 it writes 2340 and 1845, of which 367 and 292 are the starts of its
-interrupt handlers, and lost nothing in 53 and 55 s.
+EFM32GG11B kit, of 3300 and 2900 before. With format 5 it wrote 2340 and 1845, of which 367 and 292 were the starts of its
+interrupt handlers. Since the SPI over DMA has one interrupt and one user of EM1 for a transfer, it's 1920 and 1790,
+and nothing was lost in 53 and 55 s.
 
 ### What it costs
 
@@ -430,8 +431,8 @@ Where the code doesn't follow the principles yet:
   Tier 0 has no answer for the questions about the interrupts, about a section of the code, and about late tasks.
 - **Principle 4.** The timeline loses events when the computer is slow. A demo program with seven tasks, a display and touch
   pads wrote 2900 to 3400 words per second into a buffer of 1024: that's 0.3 s of room. On an idle computer, five runs of 40
-  to 85 s lost nothing. With all of its cores busy, a run of 42 s had two gaps. Since 2027-01-01 it writes 1850 to 2340
-  words, which leaves 0.45 to 0.55 s, and wasn't tried with a busy computer again. The gaps are shown, but the user can't
+  to 85 s lost nothing. With all of its cores busy, a run of 42 s had two gaps. Since 2027-01-01 it writes 1790 to 1920
+  words, which leaves 0.55 s, and wasn't tried with a busy computer again. The gaps are shown, but the user can't
   choose to wait instead.
 - **Principle 5.** An interrupt handler which isn't bound with `bind_interrupts!` has no hook. If one never ends, the
   timeline shows what was there before it: the task which it has interrupted, or a sleep which doesn't end. The same
@@ -467,16 +468,19 @@ None of these is decided. Each has a recommendation, which is only that.
   something to do 90 to 320. What's left is fewer events and not cheaper ones. The mask below is one way. The other one
   is `emu` itself: a `WakeGuard` which is created and dropped takes 220 cycles without the profiler, and a transfer of
   the SPI over DMA starts and stops each of its two channels on its own, with an event for each. The demo on the
-  EFM32PG1B kit has 590 such events in a second, a quarter of its words.
+  EFM32PG1B kit had 590 such events in a second, a quarter of its words.
 - Counted on 2027-01-01, in a recorded run of the demo on each kit. Of the 590 starts and stops on the EFM32PG1B kit,
   384 are the two DMA channels of the display's SPI, which has 96 transfers in a second, most of them 80 µs long, 128
   and 64 the two timers which measure the touch pads, and 12 the I2C. And 192 of its 367 interrupts are the ones of the
   LDMA: each transfer has one for each of its two channels, which wake up the same task. On the other kit it's 16
   transfers in a second.
-- The next steps, planned on 2027-01-01, since they remove events which tell nothing, and hide none. A transfer of
-  the SPI over DMA becomes one user of EM1, the USART, in place of its two channels: 192 words fewer in a second on the
-  EFM32PG1B kit, and two critical sections fewer for each transfer in every program. And it only has the interrupt of
-  the channel which receives, which is done last: 192 words fewer, and an interrupt fewer in every program.
+- Done on 2027-01-01, since it removes events which tell nothing, and hides none. A transfer of the SPI over DMA is one
+  user of EM1, its USART, in place of its two channels, and it only has the interrupt of the channel which receives,
+  which is done last. That's two critical sections and an interrupt fewer for each transfer in every program, with or
+  without the profiler. The demo writes 1920 instead of 2340 words in a second on the EFM32PG1B kit, as many as with
+  format 4, and 1790 instead of 1845 on the other one: 395 instead of 585 starts and stops, and 262 instead of 367
+  interrupts. Its tasks are polled as often as before: the second interrupt mostly came while the task was already on
+  its way.
 - To try after these: the hook at the start of a handler writes its word as open, and the hook at its end completes
   that word in place, with the time which the handler took, if nothing else was written since. Otherwise it writes the
   word of the end, as now. The script reads an open word at the end of what it has read again the next time. That
@@ -507,9 +511,9 @@ None of these is decided. Each has a recommendation, which is only that.
   apart (the executor polls once more without a task), and which the script joins anyway. They are gone since
   2026-12-31, without a new format: the demo then wrote 2400 instead of 3300 words per second on the EFM32PG1B kit, and
   1900 instead of 2900 on the other one. Since format 4, of the same day, nothing is written for what keeps the chip in
-  EM1 at a sleep. With format 5 it's 2340 and 1845 words: 690 and 620 for the tasks, 590 and 120 for the starts and
-  stops of what keeps the chip in EM1, 730 and 580 for the interrupts, and 280 and 460 for the sleeps. The next ones to
-  go are the ones of the SPI over DMA, see above.
+  EM1 at a sleep. With format 5, and with one interrupt and one user of EM1 for a transfer of the SPI over DMA, it's
+  1920 and 1790 words: 690 and 620 for the tasks, 395 and 90 for the starts and stops of what keeps the chip in EM1,
+  525 and 555 for the interrupts, and 255 and 460 for the sleeps.
 - A reader which is late less often: on the busy computer, it only tried again 60 to 90 ms after a read which had failed,
   and it spends a quarter of its time asking for the current. Its own process for the probe would take the page out of the way.
 - Waiting instead of losing, which the script turns on: the program then stops at a full buffer until it was read, as RTT does
@@ -609,3 +613,7 @@ something to learn from:
   test lets a handler look at the trace while it runs, and a program whose handler or task hangs was watched with the
   live view on both kits: the bar of the culprit stays open. Fewer words now come from fewer events, see the open
   decisions.
+- 2027-01-01: fewer events, the first step, in the SPI driver and not in the profiler: a transfer over DMA keeps the chip
+  in EM1 as its USART instead of as its two channels, and has one interrupt instead of two. The demo writes 1920 words
+  in a second on the EFM32PG1B kit, which is what format 4 had reached by hiding the starts of the handlers, and 1790
+  on the other one.

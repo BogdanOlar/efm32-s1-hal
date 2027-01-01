@@ -3,8 +3,22 @@
 #![no_std]
 #![no_main]
 
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use efm32_s1_hal::interrupt::typelevel;
+
+/// Counts the interrupts of the LDMA
+struct Count;
+
+static INTERRUPTS: AtomicU32 = AtomicU32::new(0);
+
+impl typelevel::Handler<typelevel::LDMA> for Count {
+    unsafe fn on_interrupt() {
+        INTERRUPTS.fetch_add(1, Relaxed);
+    }
+}
+
 efm32_s1_hal::bind_interrupts!(struct Irqs {
-    LDMA => efm32_s1_hal::dma::InterruptHandler;
+    LDMA => Count, efm32_s1_hal::dma::InterruptHandler;
 });
 
 #[embedded_test::tests]
@@ -408,6 +422,35 @@ mod tests {
     #[timeout(10)]
     async fn transfer_async((mut spi, _): Spis) {
         spi::check_transfer_async(&mut spi, static_buf()).await;
+    }
+
+    /// A transfer has one interrupt, the one of the channel which receives, and wakes up its task once: that channel is
+    /// done last, and the task then finds the other one done too
+    #[cfg(feature = "efemb")]
+    #[test]
+    #[timeout(5)]
+    fn one_interrupt((mut spi, _): Spis) {
+        use core::sync::atomic::Ordering::Relaxed;
+        use testsuite::block::{block_on, polls};
+
+        // With a fast clock, both channels are done before the interrupt handler looks, and one interrupt has always been
+        // enough. Here the one which sends is done two or three bytes before the other one, which are 1000 cycles or more
+        set_slow_clock(&mut spi, 39);
+        let mut words = [0x5A; 64];
+        for length in [1, 2, 16, 64] {
+            let before = crate::INTERRUPTS.load(Relaxed);
+            polls();
+            unwrap!(block_on(spi.transfer_in_place_async(&mut words[..length])));
+            let interrupts = crate::INTERRUPTS.load(Relaxed) - before;
+            let polls = polls();
+            assert!(
+                (interrupts, polls) == (1, 2),
+                "{} bytes: {} interrupts, {} polls",
+                length,
+                interrupts,
+                polls
+            );
+        }
     }
 
     #[cfg(feature = "efemb")]

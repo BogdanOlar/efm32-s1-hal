@@ -53,6 +53,11 @@
 * I2C over DMA: a write no longer loses a byte without an error if the peripheral clock is a third of the core clock
   (`hf_per_prescaler` of 3) and its DMA channel is served late. The DMA then wrote one byte more than the TX buffer takes.
   It now writes a byte when the buffer is empty, and no longer whenever one of its two bytes is free.
+* SPI over DMA: a transfer has one interrupt of the LDMA instead of two, and wakes up its task once instead of twice.
+  Only the channel which receives has an interrupt: it's done last, and the task then finds the other one done too.
+  And a transfer keeps the chip in EM1 as its USART, no longer as its two DMA channels: `emu::blockers()` returns
+  `Blocker::Usart` for it, and the live view has one row for it instead of two. A transfer whose result was taken is no
+  longer stopped a second time when it's dropped.
 * DMA: `Channel::memory_transfer` moves blocks of 32 units. A channel with a lower number is served after the current block,
   about 150 core clock cycles at most, and no longer after a whole descriptor of up to 2048 units. A UART receiver on such a
   channel then loses no bytes during a copy, up to 1/8 of its clock. A copy takes 2 to 4 % longer.

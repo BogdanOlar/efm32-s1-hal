@@ -395,22 +395,34 @@ impl Channel<'_> {
         unsafe { self.start(desc, with_sw_trigger) };
     }
 
-    /// Method used by DMA-compatible peripherals to do transfers.
+    /// Start a transfer for the driver of a peripheral
+    ///
+    /// The channel doesn't keep the chip in EM1 by itself here: the driver does, as one user for all of its channels
+    /// (`emu::HfUser`). With `with_interrupt`, the interrupt handler reports the end of the transfer and wakes up the task.
+    /// Without, only [`Transfer::try_resolve`] finds it, which is enough for a channel that is done before another one of
+    /// the same driver. A transfer which fails is reported either way.
     pub(crate) fn peripheral_transfer<'tl, P: Params<'tl>>(
         &'tl mut self,
         desc: &TransferDescriptor,
         with_sw_trigger: bool,
+        with_interrupt: bool,
         params: P,
-    ) -> Result<Transfer<'tl, P>, Error> {
+    ) -> Transfer<'tl, P> {
         // cancel any on-going transfers
         self.cancel();
 
         // Have the interrupt handler report this transfer's result
         irq::arm(self.id());
 
-        unsafe { self.start(desc, with_sw_trigger) };
+        // SAFETY: the driver has built the descriptor, and `params` borrows its buffers for the transfer
+        unsafe { self.set_descriptor(*desc) };
+        self.set_ien(with_interrupt);
+        self.set_chen();
+        if with_sw_trigger {
+            self.peri.regs().swreq().write(|w| w.0 = self.id.mask());
+        }
 
-        Ok(Transfer::new(self.reborrow(), params))
+        Transfer::new(self.reborrow(), params)
     }
 
     /// Method used by DMA-compatible peripherals to do zero-sized transfers.
