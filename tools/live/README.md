@@ -2,7 +2,7 @@
 
 Shows in the browser, in real time, how much current the chip needs, and what its tasks and interrupts do at the same moment.
 
-![The blinky example: each LED needs 0.5 mA. The task `heartbeat` lets LED1 blink, and `blink` does it with LED0. One blink of LED1 is selected. Most of the spikes are the current of the debug probe](screenshot.png)
+![The blinky example: each LED needs 0.5 mA. A button has turned LED1 on for a while, then the task `heartbeat` lets it blink again, and `blink` does the same with LED0. One blink of LED1 is selected, and the box at the pointer tells where `heartbeat` waits at that time. Most of the spikes are the current of the debug probe](screenshot.png)
 
 - **Current**, average, charge and energy, measured by a kit which has the Advanced Energy Monitor (AEM), see
   [the kits](#requirements). This works with any program on it, also one without the HAL.
