@@ -258,8 +258,8 @@ pub enum Blocker {
     SlowCpuClock,
     /// A [`Timer`](crate::timer::Timer) runs, or an output of a [`Pwm`](crate::timer::pwm::Pwm) is on. Number of the TIMER
     Timer(u8),
-    /// A transfer of the [SPI](crate::usart::spi), or the [UART](crate::usart::uart) sends. Number of the USART: the UARTs
-    /// come after the USARTs, so with 6 USARTs, `6` is UART0
+    /// A transfer of the blocking [SPI](crate::usart::spi) driver, or the [UART](crate::usart::uart) sends. Number of the
+    /// USART: the UARTs come after the USARTs, so with 6 USARTs, `6` is UART0
     Usart(u8),
     /// A receiver of the [UART](crate::usart::uart) exists. Number of the USART, as for [`Blocker::Usart`]
     UartRx(u8),
@@ -270,7 +270,8 @@ pub enum Blocker {
     /// `Csen::wait` of [`csen`](crate::csen) runs, and the clock of its timer would stop in EM2
     #[cfg(csen)]
     Csen,
-    /// A transfer of the [DMA](crate::dma). Number of the channel
+    /// A transfer of the [DMA](crate::dma), also each of the two which the [SPI over DMA](crate::usart::spi::dma) runs
+    /// for one of its own. Number of the channel
     Dma(u8),
     /// This many [`WakeGuard`]s exist
     WakeGuards(u32),

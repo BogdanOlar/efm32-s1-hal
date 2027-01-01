@@ -11,7 +11,6 @@ use crate::{
         list::{self, FinMode, TargetAddr},
         transfer::{self, NoParams},
     },
-    emu::HfUser,
     usart::spi::{Config, Error, Instance, Parts, SpiLowLevel, TX_FILLER_BYTE, wait_idle},
 };
 use embassy_hal_internal::Peri;
@@ -101,7 +100,8 @@ impl<'d, T: Instance> Spi<'d, T> {
             let (tx_desc, rx_desc) =
                 self.build_descriptors(unit, write_addr, write_units, read_addr, read_units)?;
 
-            Self::start_transfer();
+            // Only the channel which receives has an interrupt. It's done last, since its last byte arrives after the
+            // other channel has written its last one, and the task then finds both done: one interrupt and one poll
             let rx = self
                 .rx
                 .peripheral_transfer(&rx_desc, false, true, RxParam { _read: read });
@@ -145,7 +145,7 @@ impl<'d, T: Instance> Spi<'d, T> {
         if units > 0 {
             let (tx_desc, rx_desc) = self.build_descriptors(unit, addr, units, addr, units)?;
 
-            Self::start_transfer();
+            // One interrupt, see `transfer_nb`
             let rx = self
                 .rx
                 .peripheral_transfer(&rx_desc, false, true, rx_params);
@@ -161,14 +161,6 @@ impl<'d, T: Instance> Spi<'d, T> {
                 self.rx.dummy_peripheral_transfer(rx_params)?,
             ))
         }
-    }
-
-    /// A transfer starts: it keeps the chip in EM1 until [`Transfer::finish`], as one user for both of its channels
-    ///
-    /// Only the channel which receives has an interrupt. It's done last, since its last byte arrives after the other
-    /// channel has written its last one, and the task then finds both done: one interrupt and one poll for a transfer.
-    fn start_transfer() {
-        HfUser::Usart(T::INDEX).start();
     }
 
     /// Wait until all operations have completed and the bus is idle.
@@ -498,8 +490,6 @@ impl<'stl, T: Instance, TXP: transfer::Params<'stl>, RXP: transfer::Params<'stl>
         });
         p.cmd().write(|w| w.set_rxen(true));
         self.is_finished = true;
-        // See `Spi::start_transfer`
-        HfUser::Usart(T::INDEX).stop();
         result
     }
 }

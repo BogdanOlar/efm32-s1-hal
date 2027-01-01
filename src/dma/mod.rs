@@ -397,10 +397,10 @@ impl Channel<'_> {
 
     /// Start a transfer for the driver of a peripheral
     ///
-    /// The channel doesn't keep the chip in EM1 by itself here: the driver does, as one user for all of its channels
-    /// (`emu::HfUser`). With `with_interrupt`, the interrupt handler reports the end of the transfer and wakes up the task.
-    /// Without, only [`Transfer::try_resolve`] finds it, which is enough for a channel that is done before another one of
-    /// the same driver. A transfer which fails is reported either way.
+    /// The channel keeps the chip in EM1 until it's stopped, see [`Channel::enable`]. With `with_interrupt`, the interrupt
+    /// handler reports the end of the transfer and wakes up the task. Without, only [`Transfer::try_resolve`] finds it,
+    /// which is enough for a channel that is done before another one of the same driver. A transfer which fails is
+    /// reported either way.
     pub(crate) fn peripheral_transfer<'tl, P: Params<'tl>>(
         &'tl mut self,
         desc: &TransferDescriptor,
@@ -417,7 +417,8 @@ impl Channel<'_> {
         // SAFETY: the driver has built the descriptor, and `params` borrows its buffers for the transfer
         unsafe { self.set_descriptor(*desc) };
         self.set_ien(with_interrupt);
-        self.set_chen();
+        // SAFETY: the same
+        unsafe { self.enable() };
         if with_sw_trigger {
             self.peri.regs().swreq().write(|w| w.0 = self.id.mask());
         }
