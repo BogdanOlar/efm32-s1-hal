@@ -480,12 +480,12 @@ impl<'stl, T: Instance, TXP: transfer::Params<'stl>, RXP: transfer::Params<'stl>
     /// The bytes which weren't sent yet are dropped, and so are the ones which were received but not read. The byte which is
     /// being sent is completed first, since the slave could lose count of the bits otherwise.
     fn finish(&mut self) -> Result<(), Error> {
+        // Nothing fills the TX buffer any more, and it's emptied before anything else which takes time: if the byte which is
+        // being sent ends until then, the next one follows it. This doesn't stop the byte which is being sent (RM 16.3.2.6)
         self.tx.cancel();
-        self.rx.cancel();
-
-        // This doesn't stop the byte which is being sent (RM 16.3.2.6)
         let p = self.peri.regs();
         p.cmd().write(|w| w.set_cleartx(true));
+        self.rx.cancel();
         let result = wait_idle(p);
         // The last sample can be later than that (`SMSDELAY`), and `CLEARRX` alone would let its byte through (RM 16.3.2.9)
         p.cmd().write(|w| {

@@ -339,7 +339,10 @@ mod tests {
     #[timeout(10)]
     fn cancel_ends_idle((mut spi, _): Spis) {
         testsuite::enable_cycle_counter();
-        let one_byte = set_slow_clock(&mut spi, 1000);
+        // A cancel takes up to one byte, half a bit until the transmitter is idle, and 800 to 1200 cycles of its own. The
+        // limit below is a byte and a bit: with a bit of 2000 cycles, that left the driver's own part half a bit, which is
+        // what it takes, and the test failed whenever a step came at the start of a byte. A bit of this clock has 8000
+        let one_byte = set_slow_clock(&mut spi, 4000);
         for step in 0..150_u32 {
             let mut buf = [0; 64];
             let transfer = unwrap!(spi.transfer_nb(&mut buf, &PATTERN[..64]));

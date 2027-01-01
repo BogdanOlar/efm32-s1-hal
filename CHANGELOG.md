@@ -77,6 +77,9 @@
 * SPI over DMA: a transfer has one interrupt of the LDMA instead of two, and wakes up its task once instead of twice.
   Only the channel which receives has an interrupt: it's done last, and the task then finds the other one done too.
   A transfer whose result was taken is no longer stopped a second time when it's dropped.
+* SPI over DMA: a transfer which is cancelled empties the TX buffer before it stops the channel which receives. A byte
+  which ends until the buffer is empty is followed by the next one: that time is half as long now, about 4 µs on an
+  EFM32GG11B at 50 MHz.
 * Sleep modes: a driver which works over DMA keeps the chip in EM1 under its own name and under the ones of its DMA
   channels, while they run. `emu::blockers()` now also returns `Blocker::Usart` for a transfer of the SPI over DMA, and
   `Blocker::Dma` for the channels of a UART: the one which receives as long as it runs, and the one which sends during
