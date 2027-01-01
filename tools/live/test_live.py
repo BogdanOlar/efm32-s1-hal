@@ -503,6 +503,48 @@ class WithoutProbe(unittest.TestCase):
         self.assertIsNone(result.deep_current)
 
 
+class Schedule(unittest.TestCase):
+    """When the script reads the next time, for a program which sleeps in EM2 between its wake-ups"""
+
+    TICK = 1e6 / 32768
+
+    def reads(self, alarms):
+        """After how many ms the program is expected to be read again, for each of these reads: the ms since the read
+        before, and the ms until the next alarm of the program"""
+        result, now, tick, found = trace(), 1e9, 1000, []
+        result.program.trace = 0x2000_0000
+        result.probe = types.SimpleNamespace(write=lambda address, value: None)
+        result.tick_length, result.direction, result.is_asleep, result.is_deep_next = self.TICK, 1, True, True
+        result.errors.extend([1e-4] * 5)
+        result.rises.extend([100] * 3)
+        for since, alarm in alarms:
+            now, tick = now + since * 1e3, tick + round(since * 1e3 / self.TICK)
+            result.ticks.append((now, tick))
+            result.read += 4
+            result.schedule(now, tick + round(alarm * 1e3 / self.TICK))
+            found.append((result.expected - now) / 1e3)
+        return found
+
+    def test_alarm_which_is_far(self):
+        for expected, alarm in zip(self.reads([(500, 300), (300, 1200), (1200, 101)]), (300, 1200, 101)):
+            self.assertAlmostEqual(expected, alarm, delta=0.1)
+
+    def test_alarms_which_are_soon(self):
+        """Seen with two tasks which blink: after the second alarm in a row which was less than 100 ms away, the script came
+        500 ms later, found the chip asleep, and tried 18 times until the next wake-up"""
+        found = self.reads([(490, 2.4), (2.4, 392.1), (392.1, 85.5), (85.5, 99.3), (99.3, 401)])
+        for expected, alarm in zip(found, (2.4, 392.1, 85.5, 99.3, 401)):
+            self.assertAlmostEqual(expected, alarm, delta=0.1)
+
+    def test_program_which_wakes_up_all_the_time(self):
+        """Not at every alarm of a program which sleeps for 3 ms at a time: that would be nothing but reads"""
+        found = self.reads([(500, 3)] + [(3, 3)] * 3 + [(500, 3)] * 2)
+        self.assertEqual([round(expected) for expected in found[:3] + found[4:]], [3] * 5)
+        self.assertGreater(found[3], 100)
+        found = self.reads([(500, 3)] + [(3, 3), (3, 3), (3, 3), (100, 3), (100, 3), (100, 3), (100, 3), (100, 3)])
+        self.assertEqual(sum(expected < 10 for expected in found), 4, found)
+
+
 class FakeProbe:
     """A chip whose memory is the words at these addresses, and which is awake"""
 

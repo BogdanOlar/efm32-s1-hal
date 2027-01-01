@@ -766,3 +766,7 @@ something to learn from:
   program had written any word meanwhile, which was most of them with the demo: now the words tell which tasks ran.
 - 2027-01-01: the page says why events were lost, and no longer blames the buffer of the program for a read which came
   too late because of the USB connection or of the computer.
+- 2027-01-01: the script comes back at an alarm of the program which is less than a fifth of its period away up to three
+  times in a period, and no longer only every second time. After the second such alarm in a row it had planned its read
+  for a moment at which nothing woke the chip up, and then tried for the whole sleep: 18 attempts in half a second, about
+  every 20 s, with the two blinking LEDs of the blinky. The demo is read as often as before.

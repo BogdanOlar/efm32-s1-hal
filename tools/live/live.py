@@ -653,6 +653,8 @@ class Trace:
     RETRY, SLOW_RETRY = 5_000, 30_000
     # Time in which a task usually finishes its work
     WORK = 15_000
+    # How often in a `PERIOD` the script comes back at an alarm which is sooner than it would read by itself
+    SOON = 3
     # How many wake-ups are left alone at the start, if the script would read all of them otherwise. Not after a longer sleep: until
     # the next wake-up, the script tries to read all the time
     MAX_SKIPPED, LONG_SLEEP = 6, 2_500_000
@@ -763,8 +765,8 @@ class Trace:
         self.is_asleep, self.patience = False, self.WORK
         # Whether the last sleep which the program told of is one in EM2 or EM3
         self.is_deep_next = False
-        # Whether the last read was at an alarm which was soon after the one before
-        self.was_soon = False
+        # When the last reads were planned which came back at an alarm that was soon after them
+        self.soon = collections.deque(maxlen=self.SOON)
         # Time which the probe takes for a word, in us
         self.word_time = 60
         # The numbers of the tasks which were polled since it was read where they wait, and whether one without a number was
@@ -1177,7 +1179,7 @@ class Trace:
         tick = self.ticks[-1][1]
         if is_behind:
             # The program writes faster than the probe has read: go on at once, and it waits if it ever sleeps
-            self.due, self.is_skipping, self.was_soon = tick, False, False
+            self.due, self.is_skipping = tick, False
             self.probe.write(self.program.trace + self.READ_AT, 1)
             self.expected = self.next_read = self.best_read = now
             return
@@ -1197,9 +1199,12 @@ class Trace:
         self.is_skipping = False
         is_far = period / 5 < sleep * self.tick_length < 2**31 * self.tick_length
         # After an alarm which is soon, a program which sleeps may not wake up again for a long time. To come back at this alarm
-        # costs less than to try until then. Not twice in a row: the program could also wake up all the time
-        self.was_soon = 0 < sleep * self.tick_length <= period / 5 and self.is_waiting() and not self.was_soon
-        if is_far or self.was_soon:
+        # costs less than to try until then. Only a few times in a period: the program could also wake up all the time
+        is_soon = 0 < sleep * self.tick_length <= period / 5 and self.is_waiting()
+        is_soon &= len(self.soon) < self.SOON or now - self.soon[0] > self.PERIOD
+        if is_soon:
+            self.soon.append(now)
+        if is_far or is_soon:
             due = tick + sleep
             is_possible = is_far and self.current.is_available and self.is_aligned and len(self.errors) >= 5
             is_possible &= self.skipped < self.MAX_SKIPPED and sleep * self.tick_length < self.LONG_SLEEP

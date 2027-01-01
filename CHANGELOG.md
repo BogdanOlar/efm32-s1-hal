@@ -56,6 +56,9 @@
   the one of a program which writes more than the debug probe can read. Now it also tells a debug probe which answered
   too late, such as behind a USB hub, a computer which was too busy, and a chip which was asleep whenever the script
   came to read. The terminal of the script has the numbers.
+* Live view: the script no longer tries to read a sleeping chip for a whole sleep after two wake-ups which were less
+  than 0.1 s apart. With the two blinking LEDs of the blinky example, that was half a second with an attempt every
+  30 ms, about every 20 s, and each attempt shows in the current.
 * Live view: the row of a LEUART stays on as long as its transmitter or its receiver keeps the chip in EM1. It ended
   with the first one of the two which did.
 * `profile::TraceBuffer<0>` is a compile error. It stored nothing, and the script of the live view stopped with a
