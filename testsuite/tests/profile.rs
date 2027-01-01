@@ -137,7 +137,7 @@ mod trace {
     }
 
     unsafe extern "C" {
-        #[link_name = "EFM32_S1_HAL_TRACE_V6"]
+        #[link_name = "EFM32_S1_HAL_TRACE_V7"]
         static HEADER: Header;
     }
 
@@ -145,6 +145,9 @@ mod trace {
         // SAFETY: the HAL defines it, and it's never mutably borrowed
         unsafe { &HEADER }
     }
+
+    /// What the header starts with once the trace was started, and what the script calls the program with
+    pub const MAGIC: u32 = 0x7ACE_0007;
 
     pub const WAKE_UP: u32 = 1;
     pub const WAKE_UP_DEEP: u32 = 2;
@@ -524,7 +527,7 @@ mod tests {
             set_deep_sleep(false);
 
             let header = trace::header();
-            assert_eq!(header.magic.load(Relaxed), 0x7ACE_0006);
+            assert_eq!(header.magic.load(Relaxed), trace::MAGIC);
             assert_eq!(header.tick_hz.load(Relaxed) as u64, embassy_time::TICK_HZ);
             let core_clock = header.core_clock.load(Relaxed);
             let written = header.written.load(Relaxed);
@@ -694,6 +697,39 @@ mod tests {
         set_deep_sleep(false);
         // It has waited for 50 ms, and tries again later. The task had already let the CPU sleep
         assert_eq!(TICK_MODE.load(Relaxed), TICK_ONLY);
+        assert!(read_at.load(Relaxed) > 1);
+    }
+
+    /// The script of the live view never stops the CPU, and can't reach the memory of an EFM32PG1B which sleeps in EM2. It
+    /// calls the program through a register of the debug hardware, and the program then waits for it before it sleeps
+    #[test]
+    #[cfg(feature = "profile-trace")]
+    #[timeout(5)]
+    async fn trace_call() {
+        static TRACE: profile::TraceBuffer<128> = profile::TraceBuffer::new();
+        // SAFETY: nothing else uses this register while the CPU runs
+        let dcb = unsafe { &*cortex_m::peripheral::DCB::PTR };
+        let read_at = &trace::header().read_at;
+        set_deep_sleep(true);
+
+        // A program without a trace doesn't answer, and leaves the call for later
+        unsafe { dcb.dcrdr.write(trace::MAGIC) };
+        Timer::after_millis(20).await;
+        assert_eq!(dcb.dcrdr.read(), trace::MAGIC);
+        assert_eq!(read_at.load(Relaxed), 0);
+
+        // Another value is no call
+        profile::start_trace(&TRACE);
+        unsafe { dcb.dcrdr.write(trace::MAGIC + 1) };
+        Timer::after_millis(20).await;
+        assert_eq!(dcb.dcrdr.read(), trace::MAGIC + 1);
+        assert_eq!(read_at.load(Relaxed), 0);
+
+        unsafe { dcb.dcrdr.write(trace::MAGIC) };
+        Timer::after_millis(100).await;
+        set_deep_sleep(false);
+        // The call is answered once. The program has waited for 50 ms instead of sleeping, and tries again later
+        assert_eq!(dcb.dcrdr.read(), 0);
         assert!(read_at.load(Relaxed) > 1);
     }
 

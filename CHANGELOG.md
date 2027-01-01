@@ -15,7 +15,10 @@
   `Stats::wakeups` only counts how often the CPU woke up for a task. It also counted each turn of the executor before,
   so it's lower now for a program whose tasks wake up each other. The trace of such a program has a quarter to a third
   fewer words for that.
-* Live view: format 6 of the trace, so `tools/live/live.py` has to be the one of this version, which says so for a
+* Live view: the script no longer stops the CPU. It did once, for about 5 ms, to find the trace of an EFM32PG1B which
+  slept in EM2 or EM3. Now it leaves a word in a register of the debug hardware, and a program with a trace looks at
+  it before it sleeps, which costs about 10 cycles.
+* Live view: format 7 of the trace, so `tools/live/live.py` has to be the one of this version, which says so for a
   program with another format. What keeps the chip in EM1 is only written when it changes, and a short interrupt
   handler or poll of a task is one word instead of two, unless something else happens during it: its end changes the
   word of its start. With the changes above and the one of the SPI over DMA below, a program with seven tasks, a

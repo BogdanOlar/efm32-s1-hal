@@ -103,10 +103,16 @@ Names of tasks with their modules, names of interrupts, names of what keeps the 
 line. The debug information of the program has most of that already, so the chip doesn't have to store or send it: the
 computer looks it up.
 
-### 7. The program still behaves like itself (today, to keep)
+### 7. The program still behaves like itself (decided)
 
 The chip still enters EM2 and EM3 while it's watched, and the timings change by no more than the documented cost. A tool
 which keeps the chip awake to watch it would hide exactly what reason 2 is after.
+
+Decided on 2027-01-01: no tool stops the CPU. A halt of a few ms is a change which no documented cost covers: interrupts
+come late, timeouts run out, and the other side of a bus sees a pause. A tool reads while the program runs, and what it
+can't read like that, it says so. Where the chip can't be read at all times (the EFM32PG1B answers with zeros while it
+sleeps in EM2 or EM3), the tool waits for a moment at which it can, or the program lends a hand with a part which the
+user has enabled, as `profile-trace` does when it waits for the script.
 
 ### 8. Tools which one person can maintain (decided)
 
@@ -172,7 +178,7 @@ find the task, see [Gaps](#gaps).
   core (`DWT`), sleep from the time driver.
 - **`profile::start_trace(&BUFFER)`**: the timeline. One word of 32 bits for each event in a ring buffer in the RAM: polls of
   tasks, interrupts which are bound with `bind_interrupts!`, sleeps and wake-ups, and each start and end of something which
-  keeps the chip in EM1. The format has a version (5), in the name of a symbol which the script looks for.
+  keeps the chip in EM1. The format has a version (7), in the name of a symbol which the script looks for.
 - **`tools/live/live.py`**: reads the buffer through the debug probe and the current from the kit, and shows both on a page,
   in real time. It can record, and hand a recording to Perfetto. It needs the J-Link library of SEGGER, also for another
   board than a kit.
@@ -238,6 +244,20 @@ on the other one all the handlers and 64 % of the polls. The other handlers stop
 their start and their end, and the other polls start a transfer, are interrupted, or take longer, such as the ones
 which draw. Nothing was lost in 53 and 70 s.
 
+### How the script reaches a program which sleeps
+
+The script never stops the CPU ([principle 7](#7-the-program-still-behaves-like-itself-decided)). Until 2027-01-01 it did
+once: the memory of an EFM32PG1B can't be read or written in EM2 and EM3, and a blinky is awake for 0.1 ms at a time, so
+the script halted the CPU for about 5 ms to find the trace and to ask the program to wait for it.
+
+Now the script calls the program where it can always write: the Debug Core Register Data Register of the core (`DCRDR`),
+which a debugger only needs while it has stopped the CPU. The register keeps its value through EM2 and EM3, and without
+the debug power. A program with a running trace which isn't watched yet looks at it before each sleep in EM2 or EM3, and
+if the word of the script is there, it takes it away and waits for up to 50 ms, as for every read. The script finds the
+trace in that time, and goes on as before. This is format 7 of the trace: nothing in the buffer has changed, but the
+script relies on the program's answer. It costs about 10 cycles for a wake-up of a program which isn't watched, and
+nothing while it is.
+
 ### What it costs
 
 Measured on 2026-12-31 by the test `testsuite/tests/profile_cost.rs`, on both kits, each with its internal oscillator at
@@ -262,14 +282,18 @@ build, see [below](#in-a-real-program). The RAM comes without the buffer of the 
 | `profile-stats`                                            | 285               | 350    | 310                | 410    | 0.9 KB | 68 bytes  |
 | `profile-tasks`                                            | 275               | 320    | 300                | 390    | 1.0 KB | 420 bytes |
 | `profile-stats`, `profile-tasks`                           | 425               | 525    | 440                | 595    | 1.9 KB | 464 bytes |
-| `profile-trace`, not started                               | 470               | 590    | 510                | 680    | 2.2 KB | 248 bytes |
-| `profile-trace`, running                                   | 655               | 795    | 705                | 930    | 2.2 KB | 248 bytes |
-| `profile-stats`, `profile-trace`, running                  | 690               | 835    | 740                | 930    | 2.6 KB | 296 bytes |
-| `profile-tasks`, `profile-trace`, running                  | 705               | 880    | 760                | 990    | 2.8 KB | 576 bytes |
-| `profile-stats`, `profile-tasks`, `profile-trace`, running | 750               | 920    | 830                | 1065   | 3.2 KB | 624 bytes |
-| `profile`, trace not started                               | 600               | 740    | 665                | 870    | 4.1 KB | 624 bytes |
-| `profile`, trace running                                   | 795               | 980    | 870                | 1120   | 4.1 KB | 624 bytes |
-| `profile-interrupts` alone                                 | 30                | 50     | 30                 | 90     | none   | none      |
+| `profile-trace`, not started                               | 460               | 575    | 505                | 625    | 2.2 KB | 248 bytes |
+| `profile-trace`, running                                   | 655               | 810    | 720                | 880    | 2.2 KB | 248 bytes |
+| `profile-stats`, `profile-trace`, running                  | 705               | 865    | 760                | 990    | 2.6 KB | 296 bytes |
+| `profile-tasks`, `profile-trace`, running                  | 710               | 890    | 750                | 955    | 2.8 KB | 576 bytes |
+| `profile-stats`, `profile-tasks`, `profile-trace`, running | 760               | 935    | 845                | 1025   | 3.2 KB | 624 bytes |
+| `profile`, trace not started                               | 605               | 765    | 675                | 850    | 4.1 KB | 624 bytes |
+| `profile`, trace running                                   | 805               | 1010   | 900                | 1095   | 4.1 KB | 624 bytes |
+| `profile-interrupts` alone                                 | 30                | 40     | 30                 | 75     | none   | none      |
+
+The rows with `profile-trace` are from 2027-01-01, with format 7: a program whose trace runs and which no script watches
+looks for the call of one before it sleeps, which adds about 10 cycles at 19 MHz. At the other clocks these rows moved by
+up to 60 cycles in both directions against the build before, which is the wait states again.
 
 Until that day, the hooks counted every poll of the executor as a wake-up and a sleep, also the one without a task. A
 wake-up then cost about 1150 cycles with `profile` and 1440 with a running trace (EFM32PG1B, 19 MHz), of which the table
@@ -575,8 +599,9 @@ None of these is decided. Each has a recommendation, which is only that.
 
 **After a hang or a panic.**
 
-- The buffer of the trace already is a record of the last events. A command which reads it once from a stopped chip and prints
-  the timeline would need no new code on the chip.
+- The buffer of the trace already is a record of the last events. A command which reads it once and prints the timeline
+  would need no new code on the chip. A program which hangs is awake, and one which has panicked has stopped by itself, so
+  this needs no halt either.
 
 ## What we don't want
 
@@ -654,3 +679,6 @@ something to learn from:
   still the newest word and it took no longer than 2032 cycles. The start is written when it happens, as principle 5
   wants it, and the demo writes 1590 and 1320 words in a second, fewer than with format 4. Such an end costs what it
   did before, and one which has its own word 40 to 65 cycles more.
+- 2027-01-01: decided: no tool stops the CPU (principle 7). The live view did that once, when it looked for the trace
+  of an EFM32PG1B which slept, whose RAM can't be read then. Format 7 replaces it with a call through a register of the
+  debug hardware, which the program answers before its next sleep.

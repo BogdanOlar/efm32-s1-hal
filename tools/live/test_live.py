@@ -502,7 +502,7 @@ class FakeProbe:
     """A chip whose memory is the words at these addresses, and which is awake"""
 
     def __init__(self, memory):
-        self.memory, self.is_powered = memory, False
+        self.memory, self.is_powered, self.called = memory, False, None
 
     def connect(self):
         pass
@@ -517,8 +517,8 @@ class FakeProbe:
     def write(self, address, value):
         self.memory[address] = value
 
-    def is_asleep(self):
-        return False
+    def call(self, word):
+        self.called = word
 
 
 class Find(unittest.TestCase):
@@ -526,10 +526,13 @@ class Find(unittest.TestCase):
 
     TRACE, EVENTS, COUNTER = 0x2000_0100, 0x2000_0200, 0x4004_6018
 
-    def find(self, capacity):
-        """The trace, its probe and the messages for the page, after the script has found a buffer of this size"""
+    def header(self, capacity):
         header = [live.Trace.MAGIC, self.EVENTS, capacity, 0, 32768, 19_000_000, self.COUNTER, 0xFFFFFFFF]
-        probe = FakeProbe({self.TRACE + 4 * n: word for n, word in enumerate(header)})
+        return {self.TRACE + 4 * n: word for n, word in enumerate(header)}
+
+    def find(self, capacity, memory=None):
+        """The trace, its probe and the messages for the page, after the script has looked for a buffer of this size"""
+        probe = FakeProbe(self.header(capacity) if memory is None else memory)
         program = types.SimpleNamespace(trace=self.TRACE, vectors=0, handlers=lambda first, count: [])
         recording = live.Recording()
         result = live.Trace(probe, program, types.SimpleNamespace(is_available=True), recording)
@@ -542,6 +545,25 @@ class Find(unittest.TestCase):
         self.assertEqual((result.capacity, result.program.trace, status), (1024, self.TRACE, []))
         # The program is asked to wait for the script
         self.assertEqual(probe.memory[self.TRACE + live.Trace.READ_AT], 1)
+        # It was found without a call, so that one is taken back
+        self.assertEqual(probe.called, 0)
+
+    def test_sleeping_program(self):
+        """An EFM32PG1B in EM2: its memory reads as 0. The script calls the program, and neither stops the CPU nor writes"""
+        result, probe, status = self.find(1024, {})
+        self.assertEqual((result.header, probe.called, probe.memory, status), (None, live.Trace.MAGIC, {}, []))
+        # The program has answered: it's awake, and has taken the call
+        probe.memory.update(self.header(1024))
+        probe.called = 0
+        result.find()
+        self.assertEqual((result.capacity, probe.called), (1024, 0))
+        self.assertEqual(probe.memory[self.TRACE + live.Trace.READ_AT], 1)
+
+    def test_pause(self):
+        """A call which the program hasn't answered doesn't stay when the page stops the recording"""
+        result, probe, _ = self.find(1024, {})
+        result.pause()
+        self.assertEqual((probe.called, probe.memory, probe.is_powered), (0, {}, False))
 
     def test_buffer_without_room(self):
         """`TraceBuffer<0>` of a HAL which still builds it: the script divided by its size"""

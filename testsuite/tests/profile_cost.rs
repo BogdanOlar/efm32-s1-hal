@@ -325,9 +325,9 @@ mod documented {
         (false, true, false) => Row { wake_up: [280, 280], task: [165, 165], interrupt: [0, 0] },
         (true, true, false) => Row { wake_up: [430, 430], task: [200, 200], interrupt: [125, 125] },
         (false, false, true) => Row { wake_up: [470, 660], task: [165, 220], interrupt: [115, 175] },
-        (true, false, true) => Row { wake_up: [500, 690], task: [170, 230], interrupt: [145, 205] },
-        (false, true, true) => Row { wake_up: [515, 705], task: [205, 260], interrupt: [115, 175] },
-        (true, true, true) => Row { wake_up: [550, 750], task: [220, 275], interrupt: [140, 200] },
+        (true, false, true) => Row { wake_up: [510, 705], task: [170, 230], interrupt: [145, 205] },
+        (false, true, true) => Row { wake_up: [515, 710], task: [205, 260], interrupt: [115, 175] },
+        (true, true, true) => Row { wake_up: [560, 760], task: [220, 275], interrupt: [140, 200] },
     };
 
     /// Whether the profiler has something to do when the CPU wakes up or falls asleep

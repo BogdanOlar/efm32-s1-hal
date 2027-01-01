@@ -25,7 +25,7 @@
 //! all the executors of the program together, also if one of them interrupts another one.
 //!
 //! With [`start_trace`], `tools/live/live.py` shows what the tasks and the interrupts do, and what keeps the chip in EM1,
-//! together with its current consumption.
+//! together with its current consumption. The script never stops the CPU.
 //!
 //! [`Task::id`] is the address of the task, which `nm -C` finds in the program. It's also what `SpawnToken::id()` returns.
 //!
@@ -42,9 +42,9 @@
 //! | `profile-tasks`                                   | 280       | 165               | 0            | 1.0 KB | 420 bytes |
 //! | `profile-stats`, `profile-tasks`                  | 430       | 200               | 125          | 1.9 KB | 460 bytes |
 //! | `profile-trace`                                   | 470, 660  | 165, 220          | 115, 175     | 2.2 KB | 250 bytes |
-//! | `profile-stats`, `profile-trace`                  | 500, 690  | 170, 230          | 145, 205     | 2.6 KB | 300 bytes |
-//! | `profile-tasks`, `profile-trace`                  | 515, 705  | 205, 260          | 115, 175     | 2.8 KB | 580 bytes |
-//! | `profile-stats`, `profile-tasks`, `profile-trace` | 550, 750  | 220, 275          | 140, 200     | 3.2 KB | 620 bytes |
+//! | `profile-stats`, `profile-trace`                  | 510, 705  | 170, 230          | 145, 205     | 2.6 KB | 300 bytes |
+//! | `profile-tasks`, `profile-trace`                  | 515, 710  | 205, 260          | 115, 175     | 2.8 KB | 580 bytes |
+//! | `profile-stats`, `profile-tasks`, `profile-trace` | 560, 760  | 220, 275          | 140, 200     | 3.2 KB | 620 bytes |
 //!
 //! - The interrupts only cost something with `profile-interrupts`, and only the ones whose handler is bound with
 //!   [`bind_interrupts!`](crate::bind_interrupts). One which wakes up the CPU takes up to 160 cycles more, and up to 275
@@ -68,8 +68,8 @@
 //! - All of this runs with the interrupts off: for up to 80 cycles at once with `profile-stats` alone, up to 315 with the
 //!   other parts, and up to 415 while a trace runs. Without `profile-interrupts`, the handlers themselves aren't delayed.
 //! - With a wait state of the flash, the same code takes more cycles, and how many more also depends on where it ends up
-//!   in the flash. The EFM32PG1B has one above 25 MHz, and then needs 15 to 25 % more: at 40 MHz, `profile` with a running
-//!   trace adds 980 cycles to a wake-up, which are 25 µs. The EFM32GG11B needs up to 10 % more than the table at 19 MHz,
+//!   in the flash. The EFM32PG1B has one above 25 MHz, and then needs 15 to 30 % more: at 40 MHz, `profile` with a running
+//!   trace adds 1010 cycles to a wake-up, which are 25 µs. The EFM32GG11B needs up to 12 % more than the table at 19 MHz,
 //!   and 35 to 45 % more at 50 MHz.
 //! - A program has more than wake-ups: that one with seven tasks, a display and touch pads wakes up for a task 150 times
 //!   in a second, and has more than twice as many interrupts, and four times as many starts and stops of what keeps the

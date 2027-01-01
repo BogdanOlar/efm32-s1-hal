@@ -32,11 +32,18 @@
 //! still the newest one, into a `Task` or an `Interrupt`, which stands for both: the time from the event before to the
 //! start in the bits 0 to 12, and how long it took in the bits 13 to 19. If one of the two doesn't fit, or if there was
 //! another word since, the end has its own word. The script reads a start which is the newest word again the next time.
+//!
+//! ## The script and the program
+//!
+//! The script never stops the CPU, and the probe can't read the memory of every chip while it sleeps in EM2 or EM3. So the
+//! program waits for the script before such a sleep, if the script has asked for it in [`Header::read_at`]. Before the
+//! script has found the header, it asks with [`MAGIC`] in a register of the debug hardware instead, see [`is_called`].
+//! Since format 7 the script relies on that.
 
 use super::{MAX_TASKS, Profiler};
 use crate::emu;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering::Relaxed};
-use cortex_m::peripheral::{DWT, SCB, scb::VectActive};
+use cortex_m::peripheral::{DCB, DWT, SCB, scb::VectActive};
 use embassy_time_driver::{TICK_HZ, now};
 
 /// Buffer for [`start_trace`], with the last `N` words
@@ -184,9 +191,9 @@ struct Header {
     tasks: [AtomicU32; MAX_TASKS],
 }
 
-const MAGIC: u32 = 0x7ACE_0006;
+const MAGIC: u32 = 0x7ACE_0007;
 
-#[unsafe(export_name = "EFM32_S1_HAL_TRACE_V6")]
+#[unsafe(export_name = "EFM32_S1_HAL_TRACE_V7")]
 static HEADER: Header = Header {
     magic: AtomicU32::new(0),
     events: AtomicPtr::new(core::ptr::null_mut()),
@@ -255,6 +262,31 @@ fn is_task_ready() -> bool {
 pub(super) fn wait_for_script() {
     // Most programs run without the script, and then this is all
     if HEADER.read_at.load(Relaxed) != 0 || WAITING_SINCE.load(Relaxed) != 0 {
+        wait();
+    } else if is_called() {
+        answer();
+    }
+}
+
+/// Whether the script looks for the program
+///
+/// The memory of an EFM32PG1B can't be reached while it sleeps in EM2 or EM3, and the script doesn't stop the CPU. So it
+/// leaves [`MAGIC`] in a register of the debug hardware which it can write at any time, and which the program can read:
+/// the Debug Core Register Data Register (`DCRDR`). A debugger only uses it otherwise while it has stopped the CPU.
+#[inline]
+fn is_called() -> bool {
+    // SAFETY: reading this register changes nothing
+    unsafe { (*DCB::PTR).dcrdr.read() == MAGIC }
+}
+
+/// Wait for the script as if it had asked for a read in [`Header::read_at`], which it does as soon as it has found the
+/// header. If it doesn't, the program stops to wait as for every other read
+#[cold]
+fn answer() {
+    if is_started() {
+        // SAFETY: nothing else uses this register while the CPU runs. Cleared, so that the call is only answered once
+        unsafe { (*DCB::PTR).dcrdr.write(0) };
+        HEADER.read_at.store(1, Relaxed);
         wait();
     }
 }

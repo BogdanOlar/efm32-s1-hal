@@ -40,7 +40,7 @@ import webbrowser
 HISTORY = 600
 # The versions of the trace format which this script reads, see `src/profile/trace.rs`. A program with another one was built with
 # another version of the HAL, and needs the script of that version
-FORMATS = (6,)
+FORMATS = (7,)
 
 
 def main():
@@ -52,6 +52,8 @@ def main():
     args = parser.parse_args()
 
     program = Program(args.elf) if args.elf else None
+    if program and program.trace is None:
+        print("The program has no trace: build it with the feature `profile`, and call `profile::start_trace`", file=sys.stderr)
     if args.flash:
         if not program:
             parser.error("--flash needs the ELF file")
@@ -152,9 +154,10 @@ class Probe:
 
     # Debug port register CTRL/STAT, and its bits which request the power, and which acknowledge it
     CTRL_STAT, POWER_REQUEST = 1, 0x5000_0000
-    # Debug halting control and status register, the key to write to it, and its bits C_DEBUGEN, C_HALT and S_SLEEP
+    # Debug halting control and status register, and the key to write to it
     DHCSR, DHCSR_KEY = 0xE000EDF0, 0xA05F0000
-    DEBUG, HALT, IS_ASLEEP = 1 << 0, 1 << 1, 1 << 18
+    # Debug core register data register: a debugger only needs it while the CPU is stopped, which this script never does
+    DCRDR = 0xE000EDF8
 
     def __init__(self):
         exe = shutil.which("JLinkExe") or sys.exit("The J-Link tools (JLinkExe) aren't in the PATH")
@@ -177,6 +180,9 @@ class Probe:
 
     def close(self):
         if self.connected:
+            # A call which nobody has answered
+            self.power(True)
+            self.call(0)
             self.power(False)
         self.library.JLINKARM_Close()
 
@@ -200,20 +206,6 @@ class Probe:
         """Time which the calls of the library took so far, in us"""
         return self.library.spent
 
-    def is_asleep(self):
-        return bool(self.read(self.DHCSR, 1)[0] & self.IS_ASLEEP)
-
-    def halt(self):
-        """Wake up the CPU and halt it, so that the memory can be read"""
-        self.write(self.DHCSR, self.DHCSR_KEY | self.DEBUG | self.HALT)
-        # The library may keep the write until the next access
-        self.read(self.DHCSR, 1)
-
-    def resume(self):
-        self.write(self.DHCSR, self.DHCSR_KEY | self.DEBUG)
-        self.write(self.DHCSR, self.DHCSR_KEY)
-        self.read(self.DHCSR, 1)
-
     def power(self, on):
         """Power the debug hardware. As long as it's on, the chip doesn't enter EM2 and EM3. Returns when it was switched"""
         before = host_time()
@@ -223,6 +215,14 @@ class Probe:
         acknowledged = ctypes.byref(ctypes.c_uint32())
         self.library.JLINKARM_CORESIGHT_ReadAPDPReg(ctypes.c_uint8(self.CTRL_STAT), ctypes.c_uint8(0), acknowledged)
         return (before + host_time()) / 2
+
+    def call(self, word):
+        """Leave a word for the program where it finds it after any sleep, or take it back with 0. Needs the debug power
+
+        The memory of an EFM32PG1B can't be written while it sleeps in EM2 or EM3. This register of the debug hardware can, and
+        keeps its value. A program with a trace looks at it before it sleeps, see `is_called` in `src/profile/trace.rs`.
+        """
+        self.write(self.DCRDR, word)
 
     def read(self, address, count):
         """Read 32 bit words from the memory of the chip"""
@@ -458,7 +458,7 @@ def host_time():
 class Program:
     """What the script needs from the ELF file"""
 
-    # Symbol of the header of the trace, which ends with the version of its format: `EFM32_S1_HAL_TRACE_V6`
+    # Symbol of the header of the trace, which ends with the version of its format: `EFM32_S1_HAL_TRACE_V7`
     TRACE = "EFM32_S1_HAL_TRACE"
 
     def __init__(self, elf):
@@ -486,12 +486,10 @@ class Program:
                 if version not in FORMATS:
                     sys.exit(
                         f"{elf} was built with a version of the HAL whose trace has the format {version}, and this script reads "
-                        f"{' and '.join(map(str, FORMATS))}.\nUse the tools/live/live.py of the HAL which the program was built "
-                        "with, see its README.md."
+                        f"{' and '.join(map(str, FORMATS))}.\nUse the scripts in tools/live of the HAL which the program was built "
+                        "with, see the README.md there."
                     )
                 self.trace = address
-        if self.trace is None:
-            print("The program has no trace: build it with the feature `profile`, and call `profile::start_trace`", file=sys.stderr)
         self.pools = self.task_names()
 
     def task_names(self):
@@ -558,7 +556,7 @@ class Trace:
     How long before is measured at a few wake-ups which aren't read. If there are none, then the script leaves some alone.
     """
 
-    MAGIC = 0x7ACE_0006
+    MAGIC = 0x7ACE_0007
     # Offsets of what is written to the header, and of what is only read once
     READ_AT, IS_NEW, SYNC, USARTS, READING, TASKS = 36, 40, 44, 48, 52, 56
     # Number of tasks which the program can tell apart, and what it writes for the other ones
@@ -594,8 +592,6 @@ class Trace:
     LOOP = 8_000
     # The probe is powered during a sleep at least this often, to compare the times. It's done this long before the CPU wakes up
     PULSE_PERIOD, PULSE = 5_000_000, 7_000
-    # Shortest time between two halts of the CPU, as long as the trace wasn't found
-    HALT_PERIOD = 1_000_000
     # Number of words in one access, and about how many there should be in one read of a program which waits for it. These take
     # 25 ms on the EFM32PG1B
     BLOCK, AT_ONCE = 256, 320
@@ -630,7 +626,7 @@ class Trace:
             self.recording.add_lane({"id": number, "name": name, "group": group})
         self.header, self.is_found = None, False
         self.started = host_time()
-        self.next_read = self.last_poll = self.last_halt = 0
+        self.next_read = self.last_poll = 0
         # What the program was told last while the script read, and when
         self.sign, self.last_sign = 0, 0
         self.restart()
@@ -697,11 +693,11 @@ class Trace:
         """Stop reading the chip. The program doesn't wait for the script any more, if it can be told so now"""
         if self.program.trace is None:
             return
-        if self.header is not None:
-            self.probe.power(True)
-            if self.probe.read(self.program.trace, 1)[0] == self.MAGIC:
-                self.probe.write(self.program.trace + self.READ_AT, 0)
-            self.probe.power(False)
+        self.probe.power(True)
+        self.probe.call(0)
+        if self.header is not None and self.probe.read(self.program.trace, 1)[0] == self.MAGIC:
+            self.probe.write(self.program.trace + self.READ_AT, 0)
+        self.probe.power(False)
         self.cut()
         self.restart()
         self.header, self.is_found, self.started = None, False, None
@@ -754,19 +750,19 @@ class Trace:
     def find(self):
         """Wait until the trace is started. Nothing is written to the memory before, since it could be another program"""
         since = self.probe.power(True)
-        # The CPU may only be awake for a moment. The current has to be read too, so this can't take long
-        until = host_time() + 20_000
+        if not self.is_found:
+            # On the EFM32PG1B, the memory is 0 while the CPU sleeps in EM2 or EM3, and it could only be awake for 0.1 ms. The
+            # CPU is never stopped to look at it. Instead, the program is called: before it sleeps the next time, it waits for up
+            # to 50 ms to be found here
+            self.probe.call(self.MAGIC)
+        # The current has to be read too, so this can't take long
+        until = host_time() + 10_000
         while host_time() < until:
             if not self.is_found:
                 self.is_found = self.probe.read(self.program.trace, 1)[0] == self.MAGIC
-                if not self.is_found and self.probe.is_asleep() and host_time() - self.last_halt > self.HALT_PERIOD:
-                    # On the EFM32PG1B, the memory is 0 while the CPU sleeps in EM2 or EM3, and it could only be awake for 0.1 ms
-                    self.last_halt = host_time()
-                    self.probe.halt()
-                    self.is_found = self.probe.read(self.program.trace, 1)[0] == self.MAGIC
-                    if self.is_found:
-                        self.probe.write(self.program.trace + self.READ_AT, 1)
-                    self.probe.resume()
+                if self.is_found:
+                    # If the program didn't need the call, it would answer it when the script is gone
+                    self.probe.call(0)
                 continue
             # Now the program can be asked to stay awake for longer
             self.probe.write(self.program.trace + self.READ_AT, 1)

@@ -209,9 +209,11 @@ which are open, and to the ones which are opened later.
   wakes up for a task, and 200 for each interrupt. With only `profile-trace`, it's about 655 and nothing. That's the EFM32PG1B at
   19 MHz: the kits with their crystals need 20 to 45 % more cycles. The documentation of `profile` has the numbers.
 - **Waiting:** when the script wants to read, the program waits for it before it sleeps: for up to about 50 ms until the script
-  comes, then for as long as it reads, and 2 ms more, in which the script turns the probe off. To find the program at the start, the
-  script may also halt the CPU once, for about 5 ms.
+  comes, then for as long as it reads, and 2 ms more, in which the script turns the probe off.
   After the script was stopped, the program waits up to five more times within about 5 s.
+- **The CPU is never stopped.** The memory of an EFM32PG1B can't be read while it sleeps in EM2 or EM3. So the script calls a
+  program which it hasn't found yet, with a word in a register of the debug hardware. A program with a running trace looks at
+  that register before it sleeps, which takes about 10 cycles, and then waits as above.
 - **Times:** the rows match the current to about 0.1 ms, which is one sample. At the start, they can be off by up to 0.5 ms: the
   script first has to see three wake-ups which it doesn't disturb. If necessary, it leaves a few of them alone for that.
 - **Crystal:** if the program uses one, the current rises 0.4 to 0.7 ms before the CPU is active, since the crystal starts first.
