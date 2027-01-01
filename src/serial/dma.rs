@@ -54,8 +54,10 @@ impl<'t, T: Port> TxTransfer<'t, T> {
         compiler_fence(Ordering::Release);
         // SAFETY: this borrows the bytes until it's dropped, which stops the channel
         unsafe { channel.raw_transfer(&descriptor, false) };
-        // `Port::start_sending` keeps the clocks on which it needs
-        channel.allow_deep_sleep();
+        // The channel keeps the chip in EM1 until it's stopped, next to the port itself (`Port::start_sending`)
+        if !T::needs_em1() {
+            channel.allow_deep_sleep();
+        }
         Some(Self {
             channel,
             bytes,
@@ -176,6 +178,8 @@ pub(super) struct RxDma {
     /// How many bytes the DMA can still write before it stops, counted from the last known position
     room: usize,
     is_running: bool,
+    /// Whether the channel keeps the chip in EM1 while it runs, see [`Port::needs_em1`]
+    needs_em1: bool,
     /// Address of the register with the received bytes
     source: usize,
     /// Told when the channel stops by itself. `None` if the receiver has an interrupt for that, which is faster
@@ -205,6 +209,7 @@ impl RxDma {
             size: size.min(SIZE_MAX),
             room: 0,
             is_running: false,
+            needs_em1: T::needs_em1(),
             source: T::REGS.rx_address(),
             waker: (T::Block::RX_FULL == 0).then(waker::<RxDone<T>>),
         };
@@ -263,7 +268,7 @@ impl RxDma {
     /// Start what [`RxDma::prepare`] has prepared
     #[inline]
     pub(super) fn start(&mut self) {
-        self.channel.start_now();
+        self.channel.start_now(self.needs_em1);
         self.is_running = true;
     }
 

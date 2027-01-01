@@ -143,6 +143,12 @@ macro_rules! impl_instances {
                 const RX_REQUEST: $crate::dma::ChReqSel = $crate::dma::ChReqSel::$rx;
 
                 #[cfg(feature = "_efemb")]
+                #[inline]
+                fn needs_em1() -> bool {
+                    !$crate::cmu::is_lfb_clk_on_in_em2()
+                }
+
+                #[cfg(feature = "_efemb")]
                 fn start_tx_dma() {
                     $crate::leuart::start_tx_dma($crate::pac::$regs);
                 }

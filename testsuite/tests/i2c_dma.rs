@@ -509,6 +509,47 @@ mod tests {
 
     /// The task sleeps while the I2C holds the bus for a channel which is served late, and the transfer goes on afterwards
     ///
+    /// A transfer keeps the chip in EM1 under the name of the I2C, and while a channel moves its bytes, under the one of
+    /// that channel too
+    #[test]
+    #[timeout(10)]
+    fn channels_keep_the_chip_in_em1(State { p, clocks, pins }: State) {
+        use efm32_s1_hal::emu::{blockers, Blocker};
+
+        let Bench {
+            mut i2c,
+            slave,
+            tx,
+            rx,
+            ..
+        } = bench(p, &clocks, pins);
+        divide_peripheral_clock(SLOW);
+        for (kind, channel) in [(Kind::Write, tx), (Kind::Read, rx)] {
+            let expected = expected(&mut i2c, &slave, kind, Fault::None);
+            // How often the I2C was there alone, with its channel, and anything else
+            let (mut alone, mut with_channel, mut other) = (0, 0, 0);
+            let seen = transfer(&mut i2c, &slave, kind, Fault::None, || {
+                let mut all = blockers();
+                match (all.next(), all.next(), all.next()) {
+                    (Some(Blocker::I2c(_)), None, _) => alone += 1,
+                    (Some(Blocker::Dma(number)), Some(Blocker::I2c(_)), None)
+                        if number as usize == channel =>
+                    {
+                        with_channel += 1
+                    }
+                    _ => other += 1,
+                }
+            });
+            info!(
+                "{}: the I2C alone {} times, with its channel {}, something else {}",
+                kind, alone, with_channel, other
+            );
+            assert!(seen == expected[0], "{}", seen);
+            assert!(alone > 0 && with_channel > 0 && other == 0);
+            assert!(blockers().is_empty());
+        }
+    }
+
     /// The interrupt flag of the bus hold is set again at once as long as the bus is held, so that the task was polled
     /// without a pause when it waited for that interrupt.
     #[test]

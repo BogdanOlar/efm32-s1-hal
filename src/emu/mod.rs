@@ -29,6 +29,8 @@
 //! - a receiver of the [UART](crate::usart::uart), as long as it exists, and a transmitter while it sends. After `write` of the
 //!   blocking driver, this lasts until `flush`.
 //! - a driver of the [LEUART](crate::leuart), as long as it exists, if its clock isn't the LFXO or the LFRCO
+//! - a channel of the DMA which works for one of these drivers, next to the driver itself: [`blockers`] lists both. The
+//!   channels of a LEUART with the LFXO or the LFRCO work in EM2.
 //! - a [`WakeGuard`], for everything which the drivers can't know. That's the case for peripherals which are used without a driver
 //!   of the HAL, and for the [PRS](crate::prs), whose signals don't reach their consumers in EM2 and EM3.
 //! - the CPU clock, if it comes from the LFXO or the LFRCO. EM1 needs little then, and the CPU would wake up with another clock.
@@ -258,8 +260,8 @@ pub enum Blocker {
     SlowCpuClock,
     /// A [`Timer`](crate::timer::Timer) runs, or an output of a [`Pwm`](crate::timer::pwm::Pwm) is on. Number of the TIMER
     Timer(u8),
-    /// A transfer of the blocking [SPI](crate::usart::spi) driver, or the [UART](crate::usart::uart) sends. Number of the
-    /// USART: the UARTs come after the USARTs, so with 6 USARTs, `6` is UART0
+    /// A transfer of the [SPI](crate::usart::spi), or the [UART](crate::usart::uart) sends. Number of the USART: the UARTs
+    /// come after the USARTs, so with 6 USARTs, `6` is UART0
     Usart(u8),
     /// A receiver of the [UART](crate::usart::uart) exists. Number of the USART, as for [`Blocker::Usart`]
     UartRx(u8),
@@ -270,8 +272,8 @@ pub enum Blocker {
     /// `Csen::wait` of [`csen`](crate::csen) runs, and the clock of its timer would stop in EM2
     #[cfg(csen)]
     Csen,
-    /// A transfer of the [DMA](crate::dma), also each of the two which the [SPI over DMA](crate::usart::spi::dma) runs
-    /// for one of its own. Number of the channel
+    /// A transfer of the [DMA](crate::dma). Number of the channel. A driver which works over DMA is listed itself, and
+    /// so is each of its channels while it runs
     Dma(u8),
     /// This many [`WakeGuard`]s exist
     WakeGuards(u32),

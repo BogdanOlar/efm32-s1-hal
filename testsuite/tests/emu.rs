@@ -461,9 +461,11 @@ mod tests {
         let mut words: [u8; 80] = core::array::from_fn(|i| i as u8);
         let mut transfer = unwrap!(spi.transfer_in_place_nb(&mut words));
         assert!(!is_deep_sleep_next());
-        // Its two channels, which tell more than its USART would
+        // The USART and each of its two channels
         defmt::info!("Keeps the chip in EM1: {}", blockers());
-        assert!(blockers().eq([Blocker::Dma(0), Blocker::Dma(1)]));
+        let mut all = blockers();
+        assert!(all.next() == Some(Blocker::Dma(0)) && all.next() == Some(Blocker::Dma(1)));
+        assert!(matches!(all.next(), Some(Blocker::Usart(_))) && all.next().is_none());
         assert!(!state.sleep());
         unwrap!(unwrap!(transfer.try_resolve(), "the transfer isn't done"));
         assert!(state.sleep());

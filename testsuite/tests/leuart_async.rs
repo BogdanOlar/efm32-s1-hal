@@ -199,6 +199,60 @@ mod tests {
         }
     }
 
+    /// With a clock which stops in EM2, a LEUART over DMA keeps the chip in EM1 under its own name and under the ones of
+    /// its channels: the channel which receives as long as it runs, and the one which sends during a `write`. With a
+    /// clock which works in EM2, neither does
+    #[test]
+    #[timeout(10)]
+    async fn channels_keep_the_chip_in_em1(clocks: Clocks) {
+        use efm32_s1_hal::{
+            cmu::LfBClockSource,
+            emu::{blockers, Blocker},
+        };
+
+        /// Whether these are what keeps the chip in EM1, in this order
+        fn are_blockers(expected: &[fn(Blocker) -> bool]) -> bool {
+            info!("Keeps the chip in EM1: {}", blockers());
+            let mut all = blockers();
+            expected
+                .iter()
+                .all(|is_expected| all.next().is_some_and(is_expected))
+                && all.next().is_none()
+        }
+        let rx_channel: fn(Blocker) -> bool = |blocker| blocker == Blocker::Dma(0);
+        let tx_channel: fn(Blocker) -> bool = |blocker| blocker == Blocker::Dma(1);
+        let itself: fn(Blocker) -> bool = |blocker| matches!(blocker, Blocker::LeUart(_));
+        let in_em2 = matches!(
+            leuart::CLOCK_SOURCE,
+            LfBClockSource::LfXO(_) | LfBClockSource::LfRco
+        );
+
+        // The interrupt handler has started the channel of the receiver
+        let mut uart = new_uart(&clocks, buffer!(64), true);
+        let idle: &[fn(Blocker) -> bool] = if in_em2 { &[] } else { &[rx_channel, itself] };
+        let busy: &[fn(Blocker) -> bool] = if in_em2 {
+            &[]
+        } else {
+            &[rx_channel, tx_channel, itself]
+        };
+        assert!(are_blockers(idle));
+        for _ in 0..2 {
+            {
+                let mut write = core::pin::pin!(uart.write(&PATTERN[..20]));
+                assert!(poll_once(write.as_mut()).is_pending());
+                assert!(are_blockers(busy));
+                assert_eq!(write.await, Ok(20));
+            }
+            unwrap!(uart.flush().await);
+            assert!(are_blockers(idle));
+            let mut bytes = [0; 20];
+            unwrap!(uart.read_exact(&mut bytes).await);
+            assert_eq!(bytes, PATTERN[..20]);
+        }
+        drop(uart);
+        assert!(blockers().is_empty());
+    }
+
     /// Each byte wakes up the task, no matter when it arrives, even if the DMA is faster than the CPU
     #[test]
     #[timeout(10)]

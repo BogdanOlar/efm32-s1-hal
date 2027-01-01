@@ -26,6 +26,12 @@ pub(crate) trait Port: Registers<Block: PortRegisters> {
     fn start_sending() {}
     /// Called when everything is sent
     fn stop_sending() {}
+    /// Whether the port stops in EM2, and so its DMA channels keep the chip in EM1 while they run, as the port itself does
+    #[cfg(feature = "_efemb")]
+    #[inline]
+    fn needs_em1() -> bool {
+        true
+    }
     /// Called before the DMA sends bytes, after [`Port::start_sending`]
     #[cfg(feature = "_efemb")]
     fn start_tx_dma() {}

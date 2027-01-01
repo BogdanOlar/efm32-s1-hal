@@ -164,6 +164,7 @@ The shortest bars are two pixels wide, so that they can be seen. Point at one fo
 
 A reason is a timer, a DMA channel, a USART, UART, LEUART or I2C, the number of `WakeGuard`s, a CPU clock which is too slow for
 deep sleep, or that `Config::deep_sleep` is off. Its bar starts and ends where the program does, also while the CPU is active.
+A driver which works over DMA has a row for itself and one for each of its channels, for as long as that one runs.
 A sleep in EM1 which is shorter than 1000 cycles isn't shown.
 
 | To do this               | Do this                                                                                  |

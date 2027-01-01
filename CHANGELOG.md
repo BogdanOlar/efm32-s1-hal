@@ -31,7 +31,7 @@
   program with another format. What keeps the chip in EM1 is only written when it changes, and a short interrupt
   handler or poll of a task is one word instead of two, unless something else happens during it: its end changes the
   word of its start. With the changes above and the one of the SPI over DMA below, a program with seven tasks, a
-  display and touch pads writes 1800 words in a second instead of 3300, which the debug probe has to read. An interrupt costs 200 cycles instead of 285 while a
+  display and touch pads writes 2000 words in a second instead of 3300, which the debug probe has to read. An interrupt costs 200 cycles instead of 285 while a
   trace runs.
 * Profiler: `profile::stats()` and `profile::tasks()` keep the interrupts off for about 120 cycles of the core clock at
   once, and no longer for 1200 to 2000, which were up to 44 µs at 40 MHz. They converted their numbers in the critical
@@ -70,6 +70,10 @@
 * SPI over DMA: a transfer has one interrupt of the LDMA instead of two, and wakes up its task once instead of twice.
   Only the channel which receives has an interrupt: it's done last, and the task then finds the other one done too.
   A transfer whose result was taken is no longer stopped a second time when it's dropped.
+* Sleep modes: a driver which works over DMA keeps the chip in EM1 under its own name and under the ones of its DMA
+  channels, while they run. `emu::blockers()` now also returns `Blocker::Usart` for a transfer of the SPI over DMA, and
+  `Blocker::Dma` for the channels of a UART: the one which receives as long as it runs, and the one which sends during
+  a `write`. The same holds for a LEUART whose clock stops in EM2. The live view has a row for each of them.
 * DMA: `Channel::memory_transfer` moves blocks of 32 units. A channel with a lower number is served after the current block,
   about 150 core clock cycles at most, and no longer after a whole descriptor of up to 2048 units. A UART receiver on such a
   channel then loses no bytes during a copy, up to 1/8 of its clock. A copy takes 2 to 4 % longer.

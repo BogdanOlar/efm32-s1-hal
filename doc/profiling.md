@@ -246,10 +246,11 @@ A wake-up for one task takes 3 or 4 words, and 4 to 6 if an interrupt handler ha
 own handler is one of these. With format 4 the demo wrote 1940 words per second on the EFM32PG1B kit and 1560 on the
 EFM32GG11B kit, of 3300 and 2900 before. With format 5 it wrote 2340 and 1845, of which 367 and 292 were the starts of its
 interrupt handlers. Since the SPI over DMA has one interrupt and one user of EM1 for a transfer, it was 1920 and 1790.
-With format 6 it was 1590 and 1320, and it's 1780 and 1350 since the SPI has the rows of its two channels again. On
-the EFM32PG1B kit, 76 % of the handlers and 41 % of the polls are one word, and on the other one all the handlers and
-64 % of the polls. The other handlers stop a timer, which is an event between their start and their end, and the other
-polls start a transfer, are interrupted, or take longer, such as the ones which draw. Nothing was lost in 53 and 70 s.
+With format 6 it was 1590 and 1320, and it's 1950 and 1380 since the SPI has the rows of its two channels again, next
+to the one of its USART. On the EFM32PG1B kit, 76 % of the handlers and 38 % of the polls are one word, and on the
+other one all the handlers and 65 % of the polls. The other handlers stop a timer, which is an event between their
+start and their end, and the other polls start a transfer, are interrupted, or take longer, such as the ones which
+draw. Nothing was lost in 53 and 70 s.
 
 ### Where a task waits
 
@@ -511,8 +512,8 @@ Where the code doesn't follow the principles yet:
   Tier 0 has no answer for the questions about the interrupts, about a section of the code, and about late tasks.
 - **Principle 4.** The timeline loses events when the computer is slow. A demo program with seven tasks, a display and touch
   pads wrote 2900 to 3400 words per second into a buffer of 1024: that's 0.3 s of room. On an idle computer, five runs of 40
-  to 85 s lost nothing. With all of its cores busy, a run of 42 s had two gaps. Since 2027-01-01 it writes 1350 to 1780
-  words, which leaves 0.6 to 0.75 s, and wasn't tried with a busy computer again. The gaps are shown, but the user can't
+  to 85 s lost nothing. With all of its cores busy, a run of 42 s had two gaps. Since 2027-01-01 it writes 1380 to 1950
+  words, which leaves 0.5 to 0.75 s, and wasn't tried with a busy computer again. The gaps are shown, but the user can't
   choose to wait instead.
 - **Principle 5.** An interrupt handler which isn't bound with `bind_interrupts!` has no hook. If one never ends, the
   timeline shows what was there before it: the task which it has interrupted, or a sleep which doesn't end. The same
@@ -574,9 +575,14 @@ None of these is decided. Each has a recommendation, which is only that.
   the chip in EM1 again, with their two rows, and the transfer still has one interrupt. Decided: a row there names
   what really runs, and an event which tells that is worth its word. The demo writes 1780 words in a
   second on the EFM32PG1B kit and 1350 on the other one, 190 and 30 more than with the row of the USART.
-- Not decided: the drivers over DMA don't agree about this. The I2C has a row for itself and one for each of its
-  channels, the SPI only the ones of its channels, and the UART and the LEUART only their own, since they release
-  their channels on purpose (the LEUART's work in EM2).
+- The drivers over DMA didn't agree about this: the I2C had a row for itself and one for each of its channels, the
+  SPI only the ones of its channels, and the UART and the LEUART only their own. Decided on 2027-01-01: every driver
+  shows itself and its channels, each for as long as it keeps the chip in EM1. The SPI has the row of its USART next
+  to the ones of its two channels, the UART the channel which sends during a `write` and the one which receives while
+  it runs, and the I2C is as it was. The channels of a LEUART whose clock works in EM2 aren't there, since they work
+  in EM2 too: nothing of it keeps the chip in EM1. That's two words and two critical sections more for each transfer
+  of the SPI, also without the profiler: the demo writes 1950 words in a second on the EFM32PG1B kit and 1380 on the
+  other one, and lost nothing in 53 and 70 s.
 - The experiment after these, format 6, done on 2027-01-01: the hook at the end of a handler or of a poll changes the
   word of its start into one for the whole of it, with the time which it took, if that word is still the newest one
   and the time fits (up to 2032 cycles, and a start up to 131 056 cycles after the word before). Otherwise it writes
@@ -625,7 +631,7 @@ None of these is decided. Each has a recommendation, which is only that.
   2026-12-31, without a new format: the demo then wrote 2400 instead of 3300 words per second on the EFM32PG1B kit, and
   1900 instead of 2900 on the other one. Since format 4, of the same day, nothing is written for what keeps the chip in
   EM1 at a sleep. With format 6, and with one interrupt for a transfer of the SPI over DMA, it's
-  1780 and 1350 words: 550 and 420 for the tasks, 590 and 125 for the starts and stops of what keeps the chip in EM1,
+  1950 and 1380 words: 550 and 420 for the tasks, 780 and 155 for the starts and stops of what keeps the chip in EM1,
   325 and 280 for the interrupts, and 255 and 460 for the sleeps.
 - A reader which is late less often: on the busy computer, it only tried again 60 to 90 ms after a read which had failed,
   and it spends a quarter of its time asking for the current. Its own process for the probe would take the page out of the way.
@@ -741,6 +747,9 @@ something to learn from:
 - 2027-01-01: decided: the rows of what keeps the chip in EM1 name what really runs. A transfer of the SPI over DMA has
   its two channels there again, and not its USART, which told less. It keeps its single interrupt. The demo
   writes 1780 and 1350 words in a second.
+- 2027-01-01: decided: every driver over DMA shows itself and its channels in these rows. The SPI gets the row of its
+  USART back, next to the ones of its channels, and the UART the rows of its channels. The demo
+  writes 1950 and 1380 words in a second.
 - 2027-01-01: decided: no tool stops the CPU (principle 7). The first version of the command which tells where each task
   waits did that for the EFM32PG1B, whose RAM can't be read while it sleeps. Now it reads one word at a time, and only
   takes it if the chip was awake before and after: all the tasks of the demo on both kits, in 3 to 27 ms each. The live

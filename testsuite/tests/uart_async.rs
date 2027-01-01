@@ -164,6 +164,47 @@ mod tests {
         }
     }
 
+    /// A UART over DMA keeps the chip in EM1 under its own names and under the ones of its channels: the channel which
+    /// receives as long as it runs, and the one which sends during a `write`
+    #[test]
+    #[timeout(5)]
+    async fn channels_keep_the_chip_in_em1(clocks: Clocks) {
+        use efm32_s1_hal::emu::{blockers, Blocker};
+
+        /// Whether these are what keeps the chip in EM1, in this order
+        fn are_blockers(expected: &[fn(Blocker) -> bool]) -> bool {
+            info!("Keeps the chip in EM1: {}", blockers());
+            let mut all = blockers();
+            expected
+                .iter()
+                .all(|is_expected| all.next().is_some_and(is_expected))
+                && all.next().is_none()
+        }
+        let rx_channel: fn(Blocker) -> bool = |blocker| blocker == Blocker::Dma(0);
+        let tx_channel: fn(Blocker) -> bool = |blocker| blocker == Blocker::Dma(1);
+        let sending: fn(Blocker) -> bool = |blocker| matches!(blocker, Blocker::Usart(_));
+        let receiver: fn(Blocker) -> bool = |blocker| matches!(blocker, Blocker::UartRx(_));
+
+        // The interrupt handler has started the channel of the receiver
+        let mut uart = new_uart(&clocks, buffer!(64), true);
+        assert!(are_blockers(&[rx_channel, receiver]));
+        for _ in 0..3 {
+            {
+                let mut write = core::pin::pin!(uart.write(&PATTERN[..20]));
+                assert!(poll_once(write.as_mut()).is_pending());
+                assert!(are_blockers(&[rx_channel, tx_channel, sending, receiver]));
+                assert_eq!(write.await, Ok(20));
+            }
+            unwrap!(uart.flush().await);
+            assert!(are_blockers(&[rx_channel, receiver]));
+            let mut bytes = [0; 20];
+            unwrap!(uart.read_exact(&mut bytes).await);
+            check_pattern(0..20, &bytes);
+        }
+        drop(uart);
+        assert!(blockers().is_empty());
+    }
+
     /// A transmitter alone keeps the chip in EM1 until everything is sent
     #[test]
     #[timeout(5)]

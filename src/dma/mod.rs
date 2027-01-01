@@ -641,19 +641,24 @@ impl Channel<'_> {
         }
     }
 
-    /// Let the chip enter EM2 and EM3 during a transfer. Something else has to keep it in EM1 if that's necessary
+    /// Let the chip enter EM2 and EM3 during a transfer, for a peripheral which works there
     #[cfg(feature = "_efemb")]
     pub(crate) fn allow_deep_sleep(&self) {
         HfUser::Dma(self.id as u8).stop();
     }
 
     /// Start the transfer of [`Channel::set_descriptor`] right away. There is only an interrupt when it's done after
-    /// `Channel::notify`, and the chip can enter EM2 and EM3 meanwhile.
+    /// `Channel::notify`. With `needs_em1`, the channel keeps the chip in EM1 until [`Channel::stop`], as every channel
+    /// does whose peripheral doesn't work in EM2.
     #[cfg(feature = "_efemb")]
-    pub(crate) fn start_now(&mut self) {
+    pub(crate) fn start_now(&mut self, needs_em1: bool) {
         // The channel may have registered a request for a byte which the CPU has taken
         self.clear_requests();
         self.set_chen();
+        // After the start, which is in a hurry: bytes keep on arriving. The CPU can't sleep before this
+        if needs_em1 {
+            HfUser::Dma(self.id as u8).start();
+        }
     }
 
     /// Disable the DMA transfer.
