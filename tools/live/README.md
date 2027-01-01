@@ -128,12 +128,15 @@ profile::start_trace(&TRACE);
 - **Tasks** have the name of their function, with as much of its path as it takes to tell them apart: `buttons::task` and
   `display::task`. The first 16 tasks which run have their own rows, and the others share one.
 - **Interrupts** only have a row if they are bound with `bind_interrupts!`.
+- **A program which hangs:** a task or an interrupt handler is in the trace from the moment it starts. So the one which never
+  ends is the newest bar which is still open, above the ones which it has interrupted. A handler which isn't bound with
+  `bind_interrupts!` has no bar: then the open bar is the task which it has interrupted, or the CPU seems to sleep.
 - **Sleep modes:** the chip only enters EM2 and EM3 with `deep_sleep: true` in the `Config` of the HAL, as in the
   [blinky](../../examples/src/bin/blinky.rs). It stays in EM1 while something needs the high frequency clocks, such as a transfer.
   The rows under "Keeps it in EM1" show from when to when each of them needs the clocks, also while the CPU is active. So the chip
   sleeps in EM1 wherever one of these rows has a bar, and they also tell how long a transfer takes. A program can ask for the same
   with `emu::blockers()`.
-- **Buffer:** an event takes a word of 4 bytes, and a wake-up in which one task runs takes about 4 words, and one more for each
+- **Buffer:** an event takes a word of 4 bytes, and a wake-up in which one task runs takes about 4 words, and two more for each
   interrupt. The length is a power of two. The script reads the buffer at least twice per second, if the CPU wakes up that often,
   and more often if it fills up faster. If the page says that the buffer is too small, make it larger.
 - **Busy programs:** the debug probe reads about 15 000 words per second. A program which writes more than that for longer loses
@@ -203,7 +206,7 @@ which are open, and to the ones which are opened later.
   needs about 0.4 mA more meanwhile (EFM32PG1B with a crystal). "Without probe" can't remove that: it only knows the current of a
   sleeping chip.
 - **Profiler:** with the feature `profile`, the measurement itself takes about 800 cycles of the core clock whenever the CPU
-  wakes up for a task, and 175 for each interrupt. With only `profile-trace`, it's about 655 and nothing. That's the EFM32PG1B at
+  wakes up for a task, and 200 for each interrupt. With only `profile-trace`, it's about 655 and nothing. That's the EFM32PG1B at
   19 MHz: the kits with their crystals need 20 to 45 % more cycles. The documentation of `profile` has the numbers.
 - **Waiting:** when the script wants to read, the program waits for it before it sleeps: for up to about 50 ms until the script
   comes, then for as long as it reads, and 2 ms more, in which the script turns the probe off. To find the program at the start, the

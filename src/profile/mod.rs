@@ -41,10 +41,10 @@
 //! | `profile-stats`                                   | 290       | 70                | 125          | 0.9 KB | 70 bytes  |
 //! | `profile-tasks`                                   | 280       | 165               | 0            | 1.0 KB | 420 bytes |
 //! | `profile-stats`, `profile-tasks`                  | 430       | 200               | 125          | 1.9 KB | 460 bytes |
-//! | `profile-trace`                                   | 470, 660  | 165, 215          | 115, 150     | 2.1 KB | 250 bytes |
-//! | `profile-stats`, `profile-trace`                  | 500, 690  | 170, 225          | 145, 185     | 2.5 KB | 300 bytes |
-//! | `profile-tasks`, `profile-trace`                  | 515, 705  | 205, 260          | 115, 150     | 2.7 KB | 580 bytes |
-//! | `profile-stats`, `profile-tasks`, `profile-trace` | 550, 750  | 220, 275          | 140, 175     | 3.1 KB | 620 bytes |
+//! | `profile-trace`                                   | 470, 660  | 165, 215          | 115, 165     | 2.1 KB | 250 bytes |
+//! | `profile-stats`, `profile-trace`                  | 500, 690  | 170, 225          | 145, 200     | 2.5 KB | 300 bytes |
+//! | `profile-tasks`, `profile-trace`                  | 515, 705  | 205, 260          | 115, 165     | 2.7 KB | 580 bytes |
+//! | `profile-stats`, `profile-tasks`, `profile-trace` | 550, 750  | 220, 275          | 140, 200     | 3.1 KB | 620 bytes |
 //!
 //! - The interrupts only cost something with `profile-interrupts`, and only the ones whose handler is bound with
 //!   [`bind_interrupts!`](crate::bind_interrupts). One which wakes up the CPU takes up to 160 cycles more, and up to 275
@@ -652,10 +652,9 @@ impl Profiler {
         false
     }
 
-    /// Returns the value of the cycle counter, for [`Self::interrupt_end`]
     #[cfg(all(feature = "_profile-cpu", feature = "profile-interrupts"))]
     #[inline]
-    fn interrupt_start(&mut self) -> u32 {
+    fn interrupt_start(&mut self, _number: u16) {
         // Whatever runs has already looked whether the cycle counter is on
         let count = match self.is_awake() {
             true => DWT::cycle_count(),
@@ -667,19 +666,19 @@ impl Profiler {
             self.wake_up(count);
         }
         self.interrupts = self.interrupts.wrapping_add(1);
-        count
+        // Now, and not as a part of the word of its end: a handler which never ends would be missing in the trace
+        #[cfg(feature = "profile-trace")]
+        self.record(count, Kind::InterruptStart, _number as u32);
     }
 
     #[cfg(all(feature = "_profile-cpu", feature = "profile-interrupts"))]
     #[inline]
-    fn interrupt_end(&mut self, _number: u16, _start: u32) {
+    fn interrupt_end(&mut self, _number: u16) {
         let count = DWT::cycle_count();
         self.account(count);
 
-        // Only now, as one word: a handler is short, and what it does to the tasks and to the sleep modes comes with
-        // words of its own
         #[cfg(feature = "profile-trace")]
-        self.record_interrupt(_start, count, _number as u32);
+        self.record(count, Kind::InterruptEnd, _number as u32);
         self.interrupts = self.interrupts.saturating_sub(1);
         if !self.is_awake() {
             self.rest(count);
@@ -831,16 +830,16 @@ pub(crate) fn blockers_changed(cs: CriticalSection, word: usize, changed: u32, a
     });
 }
 
-/// An interrupt handler starts to run, see [`crate::handle_interrupt`]. Returns what [`interrupt_end`] needs
+/// An interrupt handler starts to run, see [`crate::handle_interrupt`]
 #[cfg(all(feature = "_profile-cpu", feature = "profile-interrupts"))]
-pub(crate) fn interrupt_start() -> u32 {
-    with(|profiler| profiler.interrupt_start())
+pub(crate) fn interrupt_start(number: u16) {
+    with(|profiler| profiler.interrupt_start(number));
 }
 
 /// An interrupt handler is done
 #[cfg(all(feature = "_profile-cpu", feature = "profile-interrupts"))]
-pub(crate) fn interrupt_end(number: u16, start: u32) {
-    with(|profiler| profiler.interrupt_end(number, start));
+pub(crate) fn interrupt_end(number: u16) {
+    with(|profiler| profiler.interrupt_end(number));
 }
 
 // Trace hooks of the executor, see the docs of `embassy_executor::raw::trace`

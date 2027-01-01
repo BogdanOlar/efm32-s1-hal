@@ -13,20 +13,19 @@
 //! |----------------------------------------------|------------------------------------------------------|---------------------------|
 //! | `WakeUp`, `WakeUpDeep`, `Sleep`, `SleepDeep` | embassy ticks since the last of these, or the `Tick` | time since the last event |
 //! | `TaskStart`, `TaskEnd`                       | index of the task in [`Header::tasks`], or `255`     | the same                  |
+//! | `InterruptStart`, `InterruptEnd`             | number of the interrupt, or `255`                    | the same                  |
 //! | `Blocker`                                    | whether it starts, its word, and its bit there       | the same                  |
-//! | `LongInterrupt`                              | number of the interrupt                              | the same                  |
-//! | `Interrupt`                                  | see below                                            |                           |
-//! | `Stamp`, `Tick`, `Blockers`, `Took`          | 28 bits: see [`Kind`]                                |                           |
+//! | `Stamp`, `Tick`, `Blockers`                  | 28 bits: see [`Kind`]                                |                           |
 //!
 //! The time is the cycle counter of the core, divided by 16. A `Stamp` has all of it, and the events after it the difference to
 //! the event before. There is a new `Stamp` if this difference is too large, and when the script asks for one: it does when it
 //! starts to read, and after it has missed words. A `Stamp` also starts the other values again which the script has to know from
 //! earlier words: the `Blockers` which aren't `0` follow it, and a `Tick` comes before the next event which has one.
 //!
-//! An interrupt handler is one word, which is written when it's done: the number of the interrupt in the bits 21 to 27, for
-//! how long the handler ran in the bits 14 to 20, and the time of its end in the bits 0 to 13, all as above. So the words of
-//! what happened during the handler come before it, and the script puts its start where it belongs. If the handler ran for
-//! too long, or too long after the last event, there are two words instead: `Took` and `LongInterrupt`.
+//! The trace has to lead to an action when something goes wrong, so it has to point at the cause then. Hence whatever starts
+//! has its word from that moment on, and no word tells of a start afterwards: a task or an interrupt handler which never ends
+//! would be missing otherwise. Format 4 had one word for an interrupt handler, which its end wrote: a handler which hung
+//! looked like the task which it had interrupted.
 
 use super::{MAX_TASKS, Profiler};
 use crate::emu;
@@ -37,7 +36,7 @@ use embassy_time_driver::{TICK_HZ, now};
 /// Buffer for [`start_trace`], with the last `N` words
 ///
 /// An event takes one word, which are 4 bytes, and some take a second one. A wake-up in which one task runs takes about 4
-/// words, and each interrupt one more.
+/// words, and each interrupt two more.
 /// `N` has to be a power of two. Of any other number, only the largest power of two in it is used. A buffer without a word
 /// doesn't build.
 pub struct TraceBuffer<const N: usize>([AtomicU32; N]);
@@ -124,12 +123,10 @@ pub(super) enum Kind {
     Sleep = 3,
     TaskStart = 4,
     TaskEnd = 5,
-    /// An interrupt handler is done, and when it started
     #[cfg_attr(not(feature = "profile-interrupts"), allow(dead_code))]
-    Interrupt = 6,
-    /// The same for a handler whose times don't fit into an [`Self::Interrupt`]: the word before is a [`Self::Took`]
+    InterruptStart = 6,
     #[cfg_attr(not(feature = "profile-interrupts"), allow(dead_code))]
-    LongInterrupt = 7,
+    InterruptEnd = 7,
     /// The time of the next event: the cycle counter, divided by [`CYCLES`]
     Stamp = 8,
     /// The lowest 28 bits of an embassy tick. The next event which has one counts from it
@@ -141,11 +138,8 @@ pub(super) enum Kind {
     /// [`emu::blockers`] in the bits 25 and 26, and the number of its bit there in the bits 20 to 24. For the number of
     /// guards, that's the bit 0
     Blocker = 11,
-    /// For how long the handler of the [`Self::LongInterrupt`] ran which is the next word, as the time of the events
-    #[cfg_attr(not(feature = "profile-interrupts"), allow(dead_code))]
-    Took = 12,
     /// The CPU falls asleep, in EM2 or EM3: it waits for the script first, if that wants to read
-    SleepDeep = 13,
+    SleepDeep = 12,
 }
 
 /// What the script needs to find and to understand the events
@@ -179,9 +173,9 @@ struct Header {
     tasks: [AtomicU32; MAX_TASKS],
 }
 
-const MAGIC: u32 = 0x7ACE_0004;
+const MAGIC: u32 = 0x7ACE_0005;
 
-#[unsafe(export_name = "EFM32_S1_HAL_TRACE_V4")]
+#[unsafe(export_name = "EFM32_S1_HAL_TRACE_V5")]
 static HEADER: Header = Header {
     magic: AtomicU32::new(0),
     events: AtomicPtr::new(core::ptr::null_mut()),
@@ -352,14 +346,6 @@ const TIME_BITS: u32 = 20;
 const MAX_ID: u32 = VALUE >> TIME_BITS;
 /// Bits of a word of the blockers, and position of its number
 const BLOCKER_BITS: u32 = 26;
-/// In a [`Kind::Interrupt`]: the bits of the time of its end, the bits of the time which it took above them, and the
-/// largest number of an interrupt above those
-#[cfg(feature = "profile-interrupts")]
-const INTERRUPT_END_BITS: u32 = 14;
-#[cfg(feature = "profile-interrupts")]
-const INTERRUPT_TOOK_BITS: u32 = 7;
-#[cfg(feature = "profile-interrupts")]
-const MAX_INTERRUPT: u32 = VALUE >> (INTERRUPT_END_BITS + INTERRUPT_TOOK_BITS);
 
 /// What the trace needs to know from its earlier words
 pub(super) struct State {
@@ -423,37 +409,6 @@ impl Profiler {
         }
         self.state.tick = tick;
         self.push(kind, since << TIME_BITS | time);
-    }
-
-    /// Add an interrupt handler to the trace, which ran from one value of the cycle counter to the other one
-    #[cfg(feature = "profile-interrupts")]
-    #[inline]
-    pub(super) fn record_interrupt(&mut self, start: u32, end: u32, number: u32) {
-        if !self.is_tracing() {
-            return;
-        }
-        let stamp = end / CYCLES;
-        let took = stamp.wrapping_sub(start / CYCLES) & VALUE;
-        let time = stamp.wrapping_sub(self.state.stamp) & VALUE;
-        let is_short = took >> INTERRUPT_TOOK_BITS == 0 && time >> INTERRUPT_END_BITS == 0;
-        if is_short && HEADER.sync.load(Relaxed) == 0 {
-            self.state.stamp = stamp;
-            let took = took << INTERRUPT_END_BITS;
-            let number = number.min(MAX_INTERRUPT) << (INTERRUPT_END_BITS + INTERRUPT_TOOK_BITS);
-            self.push(Kind::Interrupt, number | took | time);
-        } else {
-            self.push_long_interrupt(end, took, number);
-        }
-    }
-
-    /// [`Kind::Took`] and [`Kind::LongInterrupt`]
-    #[cfg(feature = "profile-interrupts")]
-    #[cold]
-    fn push_long_interrupt(&mut self, end: u32, took: u32, number: u32) {
-        // First, since it can add a time stamp
-        let time = self.time(end);
-        self.push(Kind::Took, took);
-        self.push(Kind::LongInterrupt, number.min(MAX_ID) << TIME_BITS | time);
     }
 
     /// Add a [`Kind::Blocker`] to the trace for each bit of a word of [`emu::blockers`] which has `changed`, at this value

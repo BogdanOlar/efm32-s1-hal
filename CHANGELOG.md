@@ -15,11 +15,10 @@
   `Stats::wakeups` only counts how often the CPU woke up for a task. It also counted each turn of the executor before,
   so it's lower now for a program whose tasks wake up each other. The trace of such a program has a quarter to a third
   fewer words for that.
-* Live view: format 4 of the trace, so `tools/live/live.py` has to be the one of this version, which says so for a
-  program with another format. An interrupt handler takes one word instead of two, and what keeps the chip in EM1 is
-  only written when it changes. With the change above, a program with seven tasks, a display and touch pads writes
-  1900 words in a second instead of 3300, which the debug probe has to read. An interrupt costs 175 cycles instead of
-  285 while a trace runs.
+* Live view: format 5 of the trace, so `tools/live/live.py` has to be the one of this version, which says so for a
+  program with another format. What keeps the chip in EM1 is only written when it changes. With the change above, a
+  program with seven tasks, a display and touch pads writes 2300 words in a second instead of 3300, which the debug
+  probe has to read. An interrupt costs 200 cycles instead of 285 while a trace runs.
 * Profiler: `profile::stats()` and `profile::tasks()` keep the interrupts off for about 120 cycles of the core clock at
   once, and no longer for 1200 to 2000, which were up to 44 µs at 40 MHz. They converted their numbers in the critical
   section. `profile::reset()` and `profile::start_trace()` read the clocks before theirs.

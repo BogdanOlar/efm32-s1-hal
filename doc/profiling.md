@@ -80,18 +80,35 @@ There are two kinds of data, with different promises:
   shown as a gap, never as silence. Whether the program may instead wait for the reader is the user's choice (see
   [Open decisions](#open-decisions)).
 
-### 5. Answers are in the terms of the source (proposed)
+### 5. The timeline leads to an action (decided)
+
+The goal of everything here is information which leads to an action, see [Why](#why). The timeline is looked at when
+something goes wrong, so that's the case it's made for: what it shows then has to point at the cause, and at nothing
+else. Each rule below follows from that, and so has every change of the format to be checked: what does the timeline show
+if this goes wrong?
+
+- **Whatever starts is in the timeline from then on**, decided on 2027-01-01. A poll of a task, an interrupt handler, a
+  sleep, something which keeps the chip in EM1: each writes its word at the moment it starts. A word which only the end
+  writes is missing for exactly the handler or the task which never ends, and the timeline then blames what ran before
+  it: a handler which hangs looked like the task which it had interrupted.
+- **Fewer words never come from working out a start afterwards.** An end may be left out where the next word tells it
+  anyway. A start may not.
+- **A gap is shown as a gap**, see principle 4: somebody who doesn't know that events are missing draws the wrong
+  conclusion from the ones which are there.
+- What has no hook can't follow this: an interrupt handler which isn't bound with `bind_interrupts!`, see [Gaps](#gaps).
+
+### 6. Answers are in the terms of the source (proposed)
 
 Names of tasks with their modules, names of interrupts, names of what keeps the chip in EM1, and where possible the file and
 line. The debug information of the program has most of that already, so the chip doesn't have to store or send it: the
 computer looks it up.
 
-### 6. The program still behaves like itself (today, to keep)
+### 7. The program still behaves like itself (today, to keep)
 
 The chip still enters EM2 and EM3 while it's watched, and the timings change by no more than the documented cost. A tool
 which keeps the chip awake to watch it would hide exactly what reason 2 is after.
 
-### 7. Tools which one person can maintain (decided)
+### 8. Tools which one person can maintain (decided)
 
 A script and a page in the browser, with the standard library of Python only. No plugin for an editor: a task of the editor
 which starts the script does the same. What can be left to existing tools is left to them (Perfetto for long recordings).
@@ -155,7 +172,7 @@ find the task, see [Gaps](#gaps).
   core (`DWT`), sleep from the time driver.
 - **`profile::start_trace(&BUFFER)`**: the timeline. One word of 32 bits for each event in a ring buffer in the RAM: polls of
   tasks, interrupts which are bound with `bind_interrupts!`, sleeps and wake-ups, and each start and end of something which
-  keeps the chip in EM1. The format has a version (4), in the name of a symbol which the script looks for.
+  keeps the chip in EM1. The format has a version (5), in the name of a symbol which the script looks for.
 - **`tools/live/live.py`**: reads the buffer through the debug probe and the current from the kit, and shows both on a page,
   in real time. It can record, and hand a recording to Perfetto. It needs the J-Link library of SEGGER, also for another
   board than a kit.
@@ -190,12 +207,13 @@ handler and the task.
 ### The words of the trace
 
 The probe reads about 60 µs for each word, so the number of words is what limits the trace, more than the cycles which a
-word costs the program. Format 4, of 2026-12-31, has fewer of them for the same events:
+word costs the program. Format 4, of 2026-12-31, had fewer of them for the same events, and format 5, of 2027-01-01,
+took one of its savings back:
 
-- **An interrupt handler is one word**, written when the handler is done: its number, for how long it ran, and when it
-  ended. The words of what happened during the handler come before it, and the script puts the bar where it belongs. A
-  handler which ran for longer than 2000 cycles, or ended more than 260 000 cycles after the event before, has two words.
-  The hook at the start of a handler writes nothing.
+- **An interrupt handler has a word when it starts and one when it ends**, as a poll of a task has. In format 4 it was
+  one word, which the end wrote, with the time for which the handler ran: a word less for each interrupt, and no trace
+  of a handler which never ends. That's against [principle 5](#5-the-timeline-leads-to-an-action-decided),
+  which that format led to. A test lets a handler look at the trace while it runs: the newest word is its own start.
 - **What keeps the chip in EM1 comes as a whole only with a time stamp**, which is when the script knows nothing: at the
   start, and after it has lost words. After that, each start and stop has its event, and the script follows them. Before,
   the program also wrote the words which had changed at each sleep, and had to look whether they had.
@@ -204,9 +222,10 @@ word costs the program. Format 4, of 2026-12-31, has fewer of them for the same 
 - **The ticks of a sleep and of a wake-up count from the one before**, and no longer from the last word with a whole
   tick, which then came every 256 ticks.
 
-A wake-up for one task still takes 4 words, and 5 if an interrupt handler has woken up the task: the time driver's own
-handler is one of these. The demo writes 1940 words per second on the EFM32PG1B kit and 1560 on the EFM32GG11B kit, of
-3300 and 2900 before the day began.
+A wake-up for one task takes 4 words, and 6 if an interrupt handler has woken up the task: the time driver's own
+handler is one of these. With format 4 the demo wrote 1940 words per second on the EFM32PG1B kit and 1560 on the
+EFM32GG11B kit, of 3300 and 2900 before. With format 5 it writes 2340 and 1845, of which 367 and 292 are the starts of its
+interrupt handlers, and lost nothing in 53 and 55 s.
 
 ### What it costs
 
@@ -262,13 +281,13 @@ driver for the length of the sleep (up to 195 on the EFM32GG11B at 50 MHz). With
 |-----------------------------------------|-------------------|--------|--------------------|--------|
 | `profile-stats`                         | 125               | 125    | 130                | 165    |
 | `profile-stats`, `profile-tasks`        | 125               | 130    | 130                | 165    |
-| `profile-trace`, running                | 150               | 160    | 150                | 185    |
-| `profile-stats`, `profile-trace`        | 185               | 190    | 190                | 240    |
+| `profile-trace`, running                | 165               | 190    | 170                | 215    |
+| `profile-stats`, `profile-trace`        | 200               | 210    | 205                | 255    |
 | `profile`, trace not started            | 140               | 145    | 150                | 190    |
-| `profile`, trace running                | 175               | 180    | 185                | 230    |
+| `profile`, trace running                | 200               | 205    | 205                | 250    |
 
-With format 3 of the trace, which had a word for the start of a handler and one for its end, the last row was 210, 230,
-220 and 280.
+That's with a word for the start of a handler and one for its end. With the single word of format 4, the last row was
+175, 180, 185 and 230, and with format 3, which also had two words, 210, 230, 220 and 280.
 
 An interrupt which wakes up the CPU takes more than that, since the wake-up and the next sleep are accounted in it: 80
 cycles more with `profile-stats`, 160 with `profile`, and 270 while a trace runs (EFM32PG1B at 19 MHz, and up to 360 on
@@ -354,7 +373,8 @@ does with the HAL. Since 2026-12-31 it has a feature for each part, a report of 
 
 **Time.** `stats().active` of a build with more parts, against the one with `profile-stats` alone, in ms for each 10 s.
 "At first" are the hooks until 2026-12-31, where two numbers are two builds of the same program. "Step 1" are the
-cheaper hooks with format 3 of the trace, and "now" is format 4:
+cheaper hooks with format 3 of the trace, and "now" is format 4. Format 5 wasn't measured this way: by the price list,
+its second word for an interrupt adds about 2 ms to the rows with the trace and `profile-interrupts`:
 
 | Added to `profile-stats`         | SLSTK3401A, 40 MHz, dev: at first | step 1 | now  | Release: at first | step 1 | now  | SLSTK3701A, 50 MHz, dev: at first | step 1 | now  |
 |----------------------------------|-----------------------------------|--------|------|-------------------|--------|------|-----------------------------------|--------|------|
@@ -410,10 +430,13 @@ Where the code doesn't follow the principles yet:
   Tier 0 has no answer for the questions about the interrupts, about a section of the code, and about late tasks.
 - **Principle 4.** The timeline loses events when the computer is slow. A demo program with seven tasks, a display and touch
   pads wrote 2900 to 3400 words per second into a buffer of 1024: that's 0.3 s of room. On an idle computer, five runs of 40
-  to 85 s lost nothing. With all of its cores busy, a run of 42 s had two gaps. Since 2026-12-31 it writes 1560 to 1940
-  words, which leaves 0.5 to 0.65 s, and wasn't tried with a busy computer again. The gaps are shown, but the user can't
+  to 85 s lost nothing. With all of its cores busy, a run of 42 s had two gaps. Since 2027-01-01 it writes 1850 to 2340
+  words, which leaves 0.45 to 0.55 s, and wasn't tried with a busy computer again. The gaps are shown, but the user can't
   choose to wait instead.
-- **Principle 5.** Where a task waits isn't shown. Tasks are told apart by their address, and named by the script.
+- **Principle 5.** An interrupt handler which isn't bound with `bind_interrupts!` has no hook. If one never ends, the
+  timeline shows what was there before it: the task which it has interrupted, or a sleep which doesn't end. The same
+  goes for a fault handler.
+- **Principle 6.** Where a task waits isn't shown. Tasks are told apart by their address, and named by the script.
 
 ## Open decisions
 
@@ -432,16 +455,35 @@ None of these is decided. Each has a recommendation, which is only that.
   and 175 instead of 210 while a trace runs. A start or stop of what keeps the chip in EM1 costs about 20 instead of 50,
   and 90 instead of 100. The wake-up stayed where it was: 600 cycles, and 795 with a running trace. So the cycles moved
   little, and the gain of this step is in the words: a fifth fewer for the demo.
+- The single word for an interrupt was taken back on 2027-01-01, with format 5: it hid the handler which never ends,
+  see [principle 5](#5-the-timeline-leads-to-an-action-decided). An interrupt costs 200 cycles while a
+  trace runs, and the demo writes 2340 and 1845 words in a second.
 - Looked at in that step, and dropped. The tick from the counter of the timer instead of the 64 bits of the time driver:
   50 of the 800 cycles of a wake-up, and the script aligns its clock with these ticks. Ticks only around a sleep in EM2
   or EM3: the script places the current with the ticks of every sleep, and most of its clock would have to be written
   again. A wider field for the ticks: the words with a whole tick are 62 of the demo's 1940 in a second. One word for a
-  start and a stop of the same user of EM1 wasn't tried: how often the two follow each other isn't counted yet.
+  start and a stop of the same user of EM1 wasn't tried, and is against principle 5 if the stop writes it.
 - With that, the hooks are near what this design can do: a word costs about 35 cycles by itself, and a hook with
   something to do 90 to 320. What's left is fewer events and not cheaper ones. The mask below is one way. The other one
   is `emu` itself: a `WakeGuard` which is created and dropped takes 220 cycles without the profiler, and a transfer of
   the SPI over DMA starts and stops each of its two channels on its own, with an event for each. The demo on the
-  EFM32PG1B kit has 590 such events in a second, a third of its words.
+  EFM32PG1B kit has 590 such events in a second, a quarter of its words.
+- Counted on 2027-01-01, in a recorded run of the demo on each kit. Of the 590 starts and stops on the EFM32PG1B kit,
+  384 are the two DMA channels of the display's SPI, which has 96 transfers in a second, most of them 80 µs long, 128
+  and 64 the two timers which measure the touch pads, and 12 the I2C. And 192 of its 367 interrupts are the ones of the
+  LDMA: each transfer has one for each of its two channels, which wake up the same task. On the other kit it's 16
+  transfers in a second.
+- The next steps, planned on 2027-01-01, since they remove events which tell nothing, and hide none. A transfer of
+  the SPI over DMA becomes one user of EM1, the USART, in place of its two channels: 192 words fewer in a second on the
+  EFM32PG1B kit, and two critical sections fewer for each transfer in every program. And it only has the interrupt of
+  the channel which receives, which is done last: 192 words fewer, and an interrupt fewer in every program.
+- To try after these: the hook at the start of a handler writes its word as open, and the hook at its end completes
+  that word in place, with the time which the handler took, if nothing else was written since. Otherwise it writes the
+  word of the end, as now. The script reads an open word at the end of what it has read again the next time. That
+  follows principle 5, and a handler which does nothing to the trace takes one word. The same could work for a short
+  poll of a task. Only worth its code if most handlers end up as one word: to be measured with the demo.
+- Dropped for principle 5: one word for a poll of a task, which its end writes. It would have saved 300 words in a
+  second on each kit.
 - The own path of the trace, without what the counters need, isn't started.
 - A mask at runtime for the kinds of events in the timeline, which the script can change from the page: costs a check for each
   event, and lets a user look closer without flashing again.
@@ -464,10 +506,10 @@ None of these is decided. Each has a recommendation, which is only that.
 - Fewer words: of the demo's words, a quarter to a third were pairs of a sleep and a wake-up which are less than 1000 cycles
   apart (the executor polls once more without a task), and which the script joins anyway. They are gone since
   2026-12-31, without a new format: the demo then wrote 2400 instead of 3300 words per second on the EFM32PG1B kit, and
-  1900 instead of 2900 on the other one. Format 4, of the same day, has one word for an interrupt instead of two, and
-  none for what keeps the chip in EM1 at a sleep: 1940 and 1560 words. Of these, 670 and 620 are the tasks, 590 and 120
-  the starts and stops of what keeps the chip in EM1, 370 and 290 the interrupts, and 260 and 460 the sleeps. The next
-  ones to go would be the starts and stops, see above.
+  1900 instead of 2900 on the other one. Since format 4, of the same day, nothing is written for what keeps the chip in
+  EM1 at a sleep. With format 5 it's 2340 and 1845 words: 690 and 620 for the tasks, 590 and 120 for the starts and
+  stops of what keeps the chip in EM1, 730 and 580 for the interrupts, and 280 and 460 for the sleeps. The next ones to
+  go are the ones of the SPI over DMA, see above.
 - A reader which is late less often: on the busy computer, it only tried again 60 to 90 ms after a read which had failed,
   and it spends a quarter of its time asking for the current. Its own process for the probe would take the page out of the way.
 - Waiting instead of losing, which the script turns on: the program then stops at a full buffer until it was read, as RTT does
@@ -501,7 +543,7 @@ None of these is decided. Each has a recommendation, which is only that.
 
 ## What we don't want
 
-- A plugin for an editor (principle 7).
+- A plugin for an editor (principle 8).
 - A copy of SEGGER SystemView or of Percepio Tracealyzer: they can show neither the sleep modes nor the current, which is what
   this chip is about.
 - A profiler which is always on. It's a tool for development: a product may ship with tier 0, if its author decides so.
@@ -560,3 +602,10 @@ something to learn from:
   instead of 4.2 KB of flash, and in the demo all the parts cost 1.05 to 1.2 % of the time on top of `profile-stats`,
   a tenth less than with format 3. A word costs 35 cycles by itself, so the hooks are near what this design can do, and
   the next gain is in fewer events.
+- 2027-01-01: decided: the timeline has to lead to an action, also and most of all when something goes wrong (principle
+  5), and so whatever starts is in it from then on. Format 4 had broken that for the interrupts: a handler which never ended looked like the task which it had
+  interrupted. Format 5 has a word for the start of a handler and one for its end again: 200 instead of 175 cycles for
+  an interrupt while a trace runs, and 2340 and 1845 words in a second for the demo, a fifth more than with format 4. A
+  test lets a handler look at the trace while it runs, and a program whose handler or task hangs was watched with the
+  live view on both kits: the bar of the culprit stays open. Fewer words now come from fewer events, see the open
+  decisions.

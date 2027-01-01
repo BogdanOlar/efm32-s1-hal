@@ -40,7 +40,7 @@ import webbrowser
 HISTORY = 600
 # The versions of the trace format which this script reads, see `src/profile/trace.rs`. A program with another one was built with
 # another version of the HAL, and needs the script of that version
-FORMATS = (4,)
+FORMATS = (5,)
 
 
 def main():
@@ -458,7 +458,7 @@ def host_time():
 class Program:
     """What the script needs from the ELF file"""
 
-    # Symbol of the header of the trace, which ends with the version of its format: `EFM32_S1_HAL_TRACE_V4`
+    # Symbol of the header of the trace, which ends with the version of its format: `EFM32_S1_HAL_TRACE_V5`
     TRACE = "EFM32_S1_HAL_TRACE"
 
     def __init__(self, elf):
@@ -558,14 +558,14 @@ class Trace:
     How long before is measured at a few wake-ups which aren't read. If there are none, then the script leaves some alone.
     """
 
-    MAGIC = 0x7ACE_0004
+    MAGIC = 0x7ACE_0005
     # Offsets of what is written to the header, and of what is only read once
     READ_AT, IS_NEW, SYNC, USARTS, READING, TASKS = 36, 40, 44, 48, 52, 56
     # Number of tasks which the program can tell apart, and what it writes for the other ones
     MAX_TASKS, OTHER_TASKS = 16, 255
     # What a word of the buffer is, in its upper 4 bits
-    WAKE_UP, WAKE_UP_DEEP, SLEEP, TASK_START, TASK_END, INTERRUPT, LONG_INTERRUPT, STAMP, TICK, BLOCKERS, BLOCKER, TOOK = range(1, 13)
-    SLEEP_DEEP = 13
+    WAKE_UP, WAKE_UP_DEEP, SLEEP, TASK_START, TASK_END, INTERRUPT_START, INTERRUPT_END, STAMP, TICK, BLOCKERS, BLOCKER = range(1, 12)
+    SLEEP_DEEP = 12
     # Word and bit of `emu::blockers` which stand for the guards: their word has their number, and their events the bit 0
     GUARD = (3, 0)
     # The time of the events counts this many cycles of the core clock at once
@@ -709,8 +709,6 @@ class Trace:
         """Some words are missing: the next events can only be understood after the next time stamp"""
         # Time of the last event, the tick from which the next event counts its one, and why the chip can't enter EM2 or EM3
         self.stamp, self.tick_base, self.blockers = None, None, [0] * 4
-        # For how long the handler of the next `LONG_INTERRUPT` ran
-        self.took = None
 
     def poll(self):
         if self.program.trace is None:
@@ -993,23 +991,16 @@ class Trace:
             kind, self.is_deep_next = self.SLEEP, kind == self.SLEEP_DEEP
         if kind == self.STAMP:
             # Everything else starts again with it
-            self.stamp, self.tick_base, self.blockers, self.took = value, None, [0] * 4, None
+            self.stamp, self.tick_base, self.blockers = value, None, [0] * 4
         elif kind == self.TICK:
             self.tick_base = value
         elif kind == self.BLOCKERS:
             self.blockers[value >> 26] = value & 0x03FFFFFF
-        elif kind == self.TOOK:
-            self.took = value
         elif self.stamp is None:
             # Only this is known about the events before the first time stamp
             self.is_asleep = kind == self.SLEEP
         else:
             identifier, time = value >> 20, value & 0xFFFFF
-            if kind == self.INTERRUPT:
-                # The handler, how long it took, and its end
-                identifier, took, time = value >> 21, value >> 14 & 0x7F, value & 0x3FFF
-            elif kind == self.LONG_INTERRUPT:
-                kind, took, self.took = self.INTERRUPT, self.took or 0, None
             self.stamp = self.stamp + time & 0x0FFFFFFF
             if kind in (self.WAKE_UP, self.WAKE_UP_DEEP, self.SLEEP):
                 if self.tick_base is None:
@@ -1019,8 +1010,6 @@ class Trace:
                 identifier = self.tick_base = self.tick_base + identifier & 0x0FFFFFFF
             elif kind in (self.TASK_START, self.TASK_END) and identifier < self.MAX_TASKS:
                 self.has_new_task |= not self.tasks or not self.tasks[identifier]
-            elif kind == self.INTERRUPT:
-                identifier = identifier, took * self.CYCLES
             elif kind == self.BLOCKER:
                 # The words only come with a time stamp. Of the guards, the events only tell whether there is one
                 word, bit, is_on = identifier >> 5 & 3, 1 << (identifier & 31), identifier >> 7
@@ -1279,11 +1268,10 @@ class Trace:
             end = max(end, moment - self.cycles_length(period["cycles"] - cycles))
             return round(end)
 
-        # No bar starts before this
-        end = first = self.end
+        end = self.end
         changes = []
         if not period.get("is_sent"):
-            start = first = at(period["start"])
+            start = at(period["start"])
             if self.end:
                 changes += [[self.DEEP if period["is_deep"] else self.EM1, round(self.end), start]]
                 changes += self.block(() if period["is_deep"] else self.sent.get("blockers", ()), round(self.end))
@@ -1300,14 +1288,9 @@ class Trace:
             if kind == self.BLOCKER:
                 changes += self.set_blocking((value >> 5 & 3, value & 31), bool(value >> 7), at(cycles))
                 continue
-            if kind == self.INTERRUPT:
-                # Its word comes when the handler is done, after the ones of what happened meanwhile
-                number, took = value
-                done = at(cycles)
-                changes += [[self.interrupt_lane(number), round(max(first, done - self.cycles_length(took))), done]]
-                continue
-            lane = self.task_lane(value)
-            changes += [[lane, at(cycles), None] if kind == self.TASK_START else [lane, None, at(cycles)]]
+            # Each start has its word when it happens: what never ends keeps its bar open
+            lane = self.task_lane(value) if kind in (self.TASK_START, self.TASK_END) else self.interrupt_lane(value)
+            changes += [[lane, at(cycles), None] if kind in (self.TASK_START, self.INTERRUPT_START) else [lane, None, at(cycles)]]
         if is_done:
             changes += [[self.ACTIVE, None, at(period["cycles"])]]
         else:

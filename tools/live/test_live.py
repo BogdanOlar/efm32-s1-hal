@@ -177,43 +177,42 @@ class Words(unittest.TestCase):
         """The CPU wakes up at the tick 5000, with the cycle counter at 16 000 and `Config::deep_sleep` off"""
         return [(self.T.STAMP, (1000, 28)), (self.T.BLOCKERS, (1, 2), (1 << 25, 26)), (self.T.TICK, (5000, 28)), (self.T.WAKE_UP, (0, 8), (0, 20))]
 
-    def test_interrupt(self):
-        """One word when the handler is done, which also tells when it started"""
-        result = self.decoded(*self.start(), (self.T.TASK_START, (0, 8), (10, 20)), (self.T.INTERRUPT, (29, 7), (5, 7), (20, 14)))
-        self.assertEqual(result.awake["events"], [(16_160, self.T.TASK_START, 0), (16_480, self.T.INTERRUPT, (29, 80))])
-        # The times follow the end of the handler
-        result.decode(self.T.TASK_END << 28 | 0 << 20 | 2)
-        self.assertEqual(result.awake["events"][-1], (16_512, self.T.TASK_END, 0))
+    def bars(self, result):
+        """The bars of the last message, with the names of their rows"""
+        names = {lane["id"]: lane["name"] for lane in result.lanes.values()}
+        return [(names.get(lane, lane), start, end) for lane, start, end in json.loads(result.recording.messages[-1][1])["changes"]]
 
-    def test_long_interrupt(self):
-        """Two words if the handler took long, or ended long after the event before"""
-        result = self.decoded(*self.start(), (self.T.TOOK, (300, 28)), (self.T.LONG_INTERRUPT, (67, 8), (100_000, 20)))
-        self.assertEqual(result.awake["events"], [(1_616_000, self.T.INTERRUPT, (67, 4800))])
-        self.assertIsNone(result.took)
-        # Its first word was lost
-        result = self.decoded(*self.start(), (self.T.LONG_INTERRUPT, (67, 8), (100, 20)))
-        self.assertEqual(result.awake["events"], [(17_600, self.T.INTERRUPT, (67, 0))])
+    def test_interrupt(self):
+        """A word when the handler starts, and one when it's done"""
+        start, end = (self.T.INTERRUPT_START, (29, 8), (20, 20)), (self.T.INTERRUPT_END, (29, 8), (5, 20))
+        result = self.decoded(*self.start(), (self.T.TASK_START, (0, 8), (10, 20)), start, end)
+        events = [(16_160, self.T.TASK_START, 0), (16_480, self.T.INTERRUPT_START, 29), (16_560, self.T.INTERRUPT_END, 29)]
+        self.assertEqual(result.awake["events"], events)
 
     def test_bar_of_an_interrupt(self):
-        """The bar starts before what happened during the handler, whose words come first"""
-        timer_on = (self.T.BLOCKER, (1 << 7 | 1 << 5 | 0, 8), (10, 20))
-        result = self.decoded(*self.start(), timer_on, (self.T.INTERRUPT, (29, 7), (30, 7), (25, 14)), (self.T.SLEEP, (3, 8), (5, 20)))
+        """The bar is open from the word of its start on, like the one of a task"""
+        timer_on = (self.T.BLOCKER, (1 << 7 | 1 << 5 | 0, 8), (5, 20))
+        start, end = (self.T.INTERRUPT_START, (29, 8), (5, 20)), (self.T.INTERRUPT_END, (29, 8), (25, 20))
+        result = self.decoded(*self.start(), start, timer_on, end, (self.T.SLEEP, (3, 8), (5, 20)))
         result.send_period(result.waiting[0], 1_000_000)
-        changes = json.loads(result.recording.messages[-1][1])["changes"]
-        names = {lane["id"]: lane["name"] for lane in result.lanes.values()}
-        bars = [(names.get(lane, lane), start, end) for lane, start, end in changes]
         # The CPU fell asleep 40 us after it woke up, with 1 us for 16 cycles
-        self.assertEqual(bars[0], (self.T.ACTIVE, 999_960, None))
-        self.assertEqual(bars[1], ("TIMER0", 999_970, None))
-        self.assertEqual(bars[2], ("interrupt 29", 999_965, 999_995))
-        self.assertEqual(bars[3], (self.T.ACTIVE, None, 1_000_000))
+        bars = [
+            (self.T.ACTIVE, 999_960, None),
+            ("interrupt 29", 999_965, None),
+            ("TIMER0", 999_970, None),
+            ("interrupt 29", None, 999_995),
+            (self.T.ACTIVE, None, 1_000_000),
+        ]
+        self.assertEqual(self.bars(result), bars)
 
-    def test_bar_of_an_interrupt_which_woke_up_the_cpu(self):
-        """It doesn't start before the CPU is awake, whatever the rounding does"""
-        result = self.decoded(*self.start(), (self.T.INTERRUPT, (29, 7), (31, 7), (30, 14)), (self.T.SLEEP, (3, 8), (5, 20)))
-        result.send_period(result.waiting[0], 1_000_000)
-        changes = json.loads(result.recording.messages[-1][1])["changes"]
-        self.assertEqual([change[1:] for change in changes[:2]], [[999_965, None], [999_965, 999_995]])
+    def test_handler_which_never_ends(self):
+        """What hangs is in the trace from its start on: its bar is there, and stays open"""
+        result = self.decoded(*self.start(), (self.T.TASK_START, (0, 8), (10, 20)), (self.T.INTERRUPT_START, (29, 8), (20, 20)))
+        # Nothing more comes. The script sends what it has when the CPU has been awake for long
+        result.send_period({**result.awake, "cycles": 16_000 + 16 * 400_000}, 1_000_000, is_done=False)
+        bars = self.bars(result)
+        self.assertEqual([bar[0] for bar in bars], [self.T.ACTIVE, bars[1][0], "interrupt 29"])
+        self.assertEqual(bars[2], ("interrupt 29", 600_030, None))
 
     def test_ticks(self):
         """Each sleep and wake-up counts its ticks from the one before, and the first one from the word with the tick"""
