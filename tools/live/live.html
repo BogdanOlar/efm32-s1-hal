@@ -130,12 +130,20 @@ const PROBE = 3;
 /// End of the known current, and of the known events
 let currentEnd = 0, eventsEnd = 0;
 let lost = 0, notice = "";
-/// Whether the program writes more events than the debug probe can read, and whether the script reads the chip at all
-let isFast = false, isRecording = true;
+/// Why the last events were lost, as the script found it, and whether the script reads the chip at all
+let whyLost = "small", isRecording = true;
+/// What the status says for each reason. The terminal of the script has the numbers
+const LOST = {
+  small: "the buffer of the program is too small",
+  fast: "the program writes more of them than the debug probe can read",
+  probe: "the debug probe answered too late, which its USB connection can cause",
+  busy: "this computer was too busy to read them in time",
+  asleep: "the chip was asleep whenever the script came to read them",
+};
 
 /// Forget the data. What still runs can go on from the end of the events
 function reset(keepsOpen) {
-  blocks = []; lost = 0; notice = ""; isFast = false;
+  blocks = []; lost = 0; notice = ""; whyLost = "small";
   for (const lane of lanes.values()) {
     const isOpen = keepsOpen && lane.ends.at(-1) === Infinity;
     lane.starts = isOpen ? [Math.max(lane.starts.at(-1), eventsEnd)] : []; lane.ends = isOpen ? [Infinity] : [];
@@ -225,7 +233,7 @@ function receive(message) {
   if (message.waits && !message.start) message.waits.forEach(addWait);
   if (message.probe) change([PROBE, message.probe[0], message.probe[1]]);
   if (message.without) replace(message.without);
-  if (message.lost) { lost += message.lost; isFast = message.fast; }
+  if (message.lost) { lost += message.lost; whyLost = message.why; }
   if (message.status) notice = message.status;
   if (message.cut) for (const { ends } of lanes.values()) if (ends.at(-1) === Infinity) ends[ends.length - 1] = eventsEnd;
 }
@@ -797,8 +805,7 @@ function update() {
     return line;
   }));
 
-  const reason = isFast ? "the program writes more of them than the debug probe can read" : "the buffer of the program is too small";
-  const missing = lost ? `, ${lost} events lost: ${reason}` : "";
+  const missing = lost ? `, ${lost} events lost: ${LOST[whyLost] ?? LOST.small}` : "";
   const state = !isRecording ? "Stopped: the chip isn't read" : !latest() ? "Waiting for data" : isLive ? "Live" : "Paused";
   $("status").textContent = !isConnected ? "Disconnected: live.py doesn't run" : isRecording && notice || `${state}${missing}`;
 }

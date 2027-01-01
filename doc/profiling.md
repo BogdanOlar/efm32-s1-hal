@@ -637,6 +637,11 @@ None of these is decided. Each has a recommendation, which is only that.
   and it spends a quarter of its time asking for the current. Its own process for the probe would take the page out of the way.
 - Waiting instead of losing, which the script turns on: the program then stops at a full buffer until it was read, as RTT does
   in its blocking mode. It changes the timing of the program, so it's never the default.
+- Saying why, since 2027-01-01: the page and the terminal of the script name one of five causes for lost events. The
+  buffer is too small, the program writes more than the probe can read, the debug probe answered too late, the computer
+  was busy, or the chip was asleep whenever the script came. The script measures how late it came, how long its reads
+  took, and how much of both it spent inside the library of the J-Link. Before, the page blamed the buffer for all
+  of them. It can't tell a slow USB connection from a script which was stopped in the middle of a call of that library.
 - Recommended: the faster retry next, since it costs the program nothing, and a run with a busy computer to see what
   the fewer words have changed. Waiting as an option after that.
 
@@ -759,3 +764,5 @@ something to learn from:
 - 2027-01-01: the live view shows where each task waits, in its row. It reads that while the CPU sleeps, for the tasks
   which ran since the last time, and takes about 3 ms of a read for it. The first version threw a look away if the
   program had written any word meanwhile, which was most of them with the demo: now the words tell which tasks ran.
+- 2027-01-01: the page says why events were lost, and no longer blames the buffer of the program for a read which came
+  too late because of the USB connection or of the computer.

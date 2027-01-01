@@ -52,6 +52,10 @@
 * Live view: the script says in its terminal why samples of the current are missing, which the page shows as a gap, and
   for how long it hadn't read the program when events are lost: whether the J-Link didn't answer, such as behind a USB
   hub, or the script didn't get to run.
+* Live view: the page says why events were lost. It named the buffer of the program as too small for every loss but
+  the one of a program which writes more than the debug probe can read. Now it also tells a debug probe which answered
+  too late, such as behind a USB hub, a computer which was too busy, and a chip which was asleep whenever the script
+  came to read. The terminal of the script has the numbers.
 * Live view: the row of a LEUART stays on as long as its transmitter or its receiver keeps the chip in EM1. It ended
   with the first one of the two which did.
 * `profile::TraceBuffer<0>` is a compile error. It stored nothing, and the script of the live view stopped with a

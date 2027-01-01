@@ -1030,5 +1030,92 @@ class Places(unittest.TestCase):
         self.assertEqual(sorted(start["waits"]), [[4, 200, second], [5, 100, second]])
 
 
+
+class Lost(unittest.TestCase):
+    """Why events are lost: a buffer which is too small is told from a read which came too late"""
+
+    def lost(self, words, since, took=10, inside=5, late=(0, 0), slow=(0, 0), asleep=0, planned=100):
+        """The reason for the page and what the terminal says, for a program which wrote this many words in the ms since the
+        last read, into a buffer for 1024. The read in which that's found took `took` ms so far, `inside` of them in the J-Link's
+        library. Before it, the script came `late` (ms, and ms in the library before that), its longest attempt which didn't
+        work was `slow` (the same), and it found the chip asleep at `asleep` attempts. The read was due after `planned` ms
+        """
+        result, now = trace(), 1e9
+        result.program.trace = 0x2000_0000
+        result.probe = types.SimpleNamespace(spent=inside * 1e3, write=lambda address, value: None)
+        result.word_time = 60
+        result.reads.append((now - since * 1e3, 0))
+        result.expected = now - (since - planned) * 1e3
+        result.began, result.began_spent = now - took * 1e3, 0
+        result.late, result.asleep = (late[0] * 1e3, late[1] * 1e3), asleep
+        result.slow = (slow[0] * 1e3, slow[1] * 1e3)
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said), unittest.mock.patch.object(live, "host_time", lambda: now):
+            result.lose(words)
+        messages = [json.loads(message) for _, message in result.recording.messages]
+        (message,) = [message for message in messages if "lost" in message]
+        self.assertEqual(message["lost"], words)
+        self.assertIn(f"{words} events are lost: the program wrote {words} words into its buffer for 1024", said.getvalue())
+        return message["why"], said.getvalue()
+
+    def test_small_buffer(self):
+        """The script came in time, and the read was quick: the program writes more between two reads than its buffer holds"""
+        why, said = self.lost(1100, 110)
+        self.assertEqual(why, "small")
+        self.assertIn("The buffer is too small", said)
+
+    def test_fast_program(self):
+        """6000 words take the probe 360 ms to read, and the program wrote them in 300"""
+        self.assertEqual(self.lost(6000, 300)[0], "fast")
+        # Also if the script was late besides
+        self.assertEqual(self.lost(6000, 300, late=(200, 5))[0], "fast")
+
+    def test_slow_probe_during_the_read(self):
+        """A read which the J-Link answers after 700 ms: seen with a USB hub, as a gap of 0.76 s"""
+        why, said = self.lost(1500, 800, took=700, inside=690)
+        self.assertEqual(why, "probe")
+        self.assertIn("The J-Link took 690 ms for a read", said)
+        # Also if that read didn't work, and the next one found the loss
+        self.assertEqual(self.lost(1500, 800, slow=(700, 690), asleep=1)[0], "probe")
+
+    def test_slow_probe_before_the_read(self):
+        """The J-Link kept the script waiting for the samples of the current, so it came late for the events"""
+        why, said = self.lost(1500, 500, late=(300, 280))
+        self.assertEqual(why, "probe")
+        self.assertIn("came 300 ms late, of which it waited 280 ms for the J-Link", said)
+
+    def test_busy_computer(self):
+        """The script didn't get to run, before the read or during it"""
+        why, said = self.lost(1500, 500, late=(300, 5))
+        self.assertEqual(why, "busy")
+        self.assertIn("The script came 300 ms late", said)
+        why, said = self.lost(1500, 800, took=700, inside=40)
+        self.assertEqual(why, "busy")
+        self.assertIn("A read took 700 ms", said)
+
+    def test_usual_delays(self):
+        """A read of 40 ms, and a script which comes a few ms late, are as usual: the buffer is what's too small"""
+        self.assertEqual(self.lost(1100, 150, took=45, inside=40, late=(6, 5))[0], "small")
+
+    def test_chip_which_was_asleep(self):
+        """The script came in time, but the chip slept at each attempt, and the read came 300 ms after it was due"""
+        why, said = self.lost(1100, 400, asleep=3)
+        self.assertEqual(why, "asleep")
+        self.assertIn("due after 100 ms, but the chip was asleep at each of the 3 attempts", said)
+        # One attempt which failed, and a read which still came about when it was due
+        self.assertEqual(self.lost(1100, 130, asleep=1)[0], "small")
+
+    def test_nothing_known_before_the_first_read(self):
+        result = trace()
+        result.program.trace = 0x2000_0000
+        result.probe = types.SimpleNamespace(spent=0, write=lambda address, value: None)
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            result.lose(2000)
+        messages = [json.loads(message) for _, message in result.recording.messages]
+        self.assertIn({"lost": 2000, "why": "small"}, messages)
+        self.assertEqual(said.getvalue(), "")
+
+
 if __name__ == "__main__":
     unittest.main()

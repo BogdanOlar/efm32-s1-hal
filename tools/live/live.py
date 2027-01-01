@@ -699,7 +699,7 @@ class Trace:
             self.recording.add_lane({"id": number, "name": name, "group": group})
         self.header, self.is_found = None, False
         self.started = host_time()
-        self.next_read = self.last_poll = 0
+        self.next_read = self.last_poll = self.last_spent = 0
         # What the program was told last while the script read, and when
         self.sign, self.last_sign = 0, 0
         self.restart()
@@ -753,6 +753,12 @@ class Trace:
         self.due = 0
         # Moment and number of the last event at the end of each read, as far back as the rate of the events is measured
         self.reads = collections.deque()
+        # Since the last read which worked: how late the script came the most for an attempt, with the time which the calls
+        # of the J-Link's library took before that one, the same for the longest attempt, and how many attempts found the
+        # chip asleep
+        self.late, self.slow, self.asleep = (0, 0), (0, 0), 0
+        # When the current attempt began, and the time of the library's calls up to then
+        self.began = self.began_spent = 0
         # How long to wait for the CPU to finish its work
         self.is_asleep, self.patience = False, self.WORK
         # Whether the last sleep which the program told of is one in EM2 or EM3
@@ -805,6 +811,10 @@ class Trace:
             # At the start, or this computer was asleep
             self.find()
         elif (remaining := self.next_read - host_time()) < self.LOOP:
+            # Something kept the script from coming in time, after its last turn here: the calls of the library since then
+            # tell what
+            late = host_time() - max(self.next_read, self.last_poll)
+            self.late = max(self.late, (late, self.probe.spent - self.last_spent))
             # In time, since the program may already wait for it. The probe only keeps the newest samples of the current, so these
             # come shortly before
             if remaining > 3_000:
@@ -814,6 +824,8 @@ class Trace:
             start = self.probe.power(True)
             try:
                 if not self.read_events():
+                    self.asleep += 1
+                    self.slow = max(self.slow, (host_time() - self.began, self.probe.spent - self.began_spent))
                     late = start - self.expected
                     self.next_read = host_time() + (self.RETRY if late < 50_000 and not self.is_skipping else self.SLOW_RETRY)
                     if start < self.best_read:
@@ -829,7 +841,7 @@ class Trace:
             if self.was_deep:
                 self.pulses.append((start, end))
                 self.last_pulse = end
-        self.last_poll = host_time()
+        self.last_poll, self.last_spent = host_time(), self.probe.spent
         self.send()
 
     # Reading
@@ -879,6 +891,7 @@ class Trace:
 
     def read_events(self):
         """Returns whether the CPU was awake"""
+        self.began, self.began_spent = host_time(), self.probe.spent
         # If the CPU just woke up, then it waits before it sleeps again. At the expected time, it does that anyway
         if not 0 < host_time() - self.expected < 10_000:
             self.probe.write(self.program.trace + self.READ_AT, 1)
@@ -1108,20 +1121,58 @@ class Trace:
     def lose(self, written):
         """The program has overwritten words which weren't read yet"""
         moment, position = self.reads[-1] if self.reads else (0, 0)
-        # Whether there are more of them than the probe can read. A larger buffer doesn't help then
-        is_fast = bool(moment) and (written - position & 0xFFFFFFFF) * self.word_time > 0.8 * (host_time() - moment)
+        why = "small"
         if moment:
-            # The page says which of the two it is. This tells whether the script was late
+            why, reason = self.why_lost(written - position & 0xFFFFFFFF, host_time() - moment)
+            # The page has it in a few words
             words, since = written - position & 0xFFFFFFFF, (host_time() - moment) / 1e3
             text = f"the program wrote {words} words into its buffer for {self.capacity} in the {since:.0f} ms since the read before"
-            print(f"After {self.end / 1e6:.3f} s, {written - self.read & 0xFFFFFFFF} events are lost: {text}", file=sys.stderr, flush=True)
+            lost = written - self.read & 0xFFFFFFFF
+            print(f"After {self.end / 1e6:.3f} s, {lost} events are lost: {text}. {reason}", file=sys.stderr, flush=True)
         self.cut()
-        self.recording.add({"lost": written - self.read & 0xFFFFFFFF, "fast": is_fast})
+        self.recording.add({"lost": written - self.read & 0xFFFFFFFF, "why": why})
         self.read, self.open = written, None
+        self.late, self.slow, self.asleep = (0, 0), (0, 0), 0
         self.probe.write(self.program.trace + self.SYNC, 1)
+
+    # A read of the events doesn't take longer by itself, and the script doesn't come later for one, in us
+    SLOW_READ, LATE = 100_000, 20_000
+
+    def why_lost(self, words, since):
+        """Why the program could overwrite words, of which it wrote this many in the time since the last read: as a word for
+        the page, and as a sentence for the terminal
+
+        - "fast": it writes more of them than the probe can read. A larger buffer doesn't help then
+        - "probe": the J-Link's library kept the script waiting, during a read or before one
+        - "busy": the script didn't get to run in time
+        - "asleep": the script came in time, but the chip couldn't be read then, and didn't wait to be
+        - "small": none of these, so the buffer doesn't hold what the program writes between two reads
+        """
+        now, spent = host_time(), self.probe.spent
+        if words * self.word_time > 0.8 * since:
+            return "fast", "That's more than the debug probe can read"
+        # This read, or an attempt before it which didn't work
+        took, inside = max((now - self.began, spent - self.began_spent), self.slow)
+        late, before = self.late
+        before = min(before, late)
+        if took > self.SLOW_READ and inside > took / 2:
+            return "probe", f"The J-Link took {inside / 1e3:.0f} ms for a read. Its USB connection may be the cause"
+        if late > self.LATE and before > late / 2:
+            text = f"The script came {late / 1e3:.0f} ms late, of which it waited {before / 1e3:.0f} ms for the J-Link"
+            return "probe", f"{text}. Its USB connection may be the cause"
+        if took > self.SLOW_READ or late > self.LATE:
+            text = f"A read took {took / 1e3:.0f} ms" if took > self.SLOW_READ else f"The script came {late / 1e3:.0f} ms late"
+            return "busy", f"{text}, and didn't wait for the J-Link for most of that: this computer was busy"
+        planned = self.expected - (now - since)
+        if self.asleep and since > 1.5 * planned + self.LATE:
+            attempts = "the attempt" if self.asleep == 1 else f"each of the {self.asleep} attempts"
+            text = f"The read was due after {planned / 1e3:.0f} ms, but the chip was asleep at {attempts}"
+            return "asleep", f"{text}, and didn't wait to be read"
+        return "small", "The buffer is too small for that"
 
     def schedule(self, now, alarm, is_behind=False):
         """Tell the program when to wait the next time. The alarm is the tick at which the CPU wakes up, if that's known"""
+        self.late, self.slow, self.asleep = (0, 0), (0, 0), 0
         period = self.period(now)
         tick = self.ticks[-1][1]
         if is_behind:

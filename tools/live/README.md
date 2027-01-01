@@ -145,7 +145,8 @@ profile::start_trace(&TRACE);
   with `emu::blockers()`.
 - **Buffer:** an event takes a word of 4 bytes, and a wake-up in which one task runs takes 3 or 4 words, and one or two more for
   each interrupt. The length is a power of two. The script reads the buffer at least twice per second, if the CPU wakes up that often,
-  and more often if it fills up faster. If the page says that the buffer is too small, make it larger.
+  and more often if it fills up faster. If the page says that the buffer is too small, make it larger. A larger one also
+  leaves the script more time when the computer or the debug probe is slow for a moment.
 - **Busy programs:** the debug probe reads about 15 000 words per second. A program which writes more than that for longer loses
   events, whatever the size of the buffer is, and the page says so.
 
@@ -305,7 +306,10 @@ which aren't done yet.
 | The TraceBuffer of the program has no room for events   | Give it a size, such as `TraceBuffer<1024>`                            |
 | Events lost: the buffer is too small                    | Make the `TraceBuffer` larger                                          |
 | Events lost: more than the debug probe can read         | The program has to wake up less often while it's being watched         |
-| The plot has a gap, or events are lost only sometimes   | The terminal of the script says why, see below                         |
+| Events lost: the debug probe answered too late          | Check the USB connection of the kit: its cable, or a hub               |
+| Events lost: this computer was too busy                 | Other programs kept the script from running. A larger buffer helps     |
+| Events lost: the chip was asleep                        | A larger `TraceBuffer` leaves the script more time                     |
+| The plot has a gap                                      | The terminal of the script says why, see below                         |
 | Can't use port 8537                                     | Choose another one with `--port`                                       |
 
 The probe of a kit only keeps its newest samples of the current, 26 or 41 ms of them, and the program only as many events as its buffer has room for. So
@@ -318,10 +322,11 @@ waited for:
 | the script didn't ask for ... ms, of which it waited ... ms for the J-Link | A read of the chip which took too long: mostly the USB connection too   |
 | the script didn't ask for ... ms, ... this computer was busy               | Other programs kept the script from running                             |
 | the kit didn't send them                                                   | The kit itself                                                          |
-| ... events are lost: the program wrote ... words ... since the read before | With one of the lines above: the same cause. Alone: see the table above |
+| ... events are lost: the program wrote ... words ... since the read before | The sentence after it, which the page has in a few words                |
 
-The page can't tell a script which was late from a buffer which is too small, and says the latter. If the terminal has one of the
-first four lines for the same time, the buffer is fine.
+For lost events, the script tells a buffer which is too small from a read which came too late: it measures how late it came, how
+long a read took, and how much of that it waited for the J-Link. It can't tell a slow USB connection from a computer which
+stopped the script in the middle of such a wait.
 
 ## How it works
 
