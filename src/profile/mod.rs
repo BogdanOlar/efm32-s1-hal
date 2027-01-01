@@ -25,8 +25,8 @@
 //! all the executors of the program together, also if one of them interrupts another one.
 //!
 //! With [`start_trace`], `tools/live/live.py` shows what the tasks and the interrupts do, and what keeps the chip in EM1,
-//! together with its current consumption. `tools/live/waits.py` tells at which `.await` each task waits, for any program,
-//! and for one which sleeps in EM2 or EM3 most of the time if it has a trace. Neither of them ever stops the CPU.
+//! together with its current consumption, and at which `.await` each task waits. `tools/live/waits.py` tells that too, for
+//! any program, and for one which sleeps in EM2 or EM3 most of the time if it has a trace. Neither of them ever stops the CPU.
 //!
 //! [`Task::id`] is the address of the task, which `nm -C` finds in the program. It's also what `SpawnToken::id()` returns.
 //!

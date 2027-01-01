@@ -119,8 +119,12 @@ const HISTORY = 1800e6;
 /// Blocks of samples: { start, end, rate, volts, samples, min, max, sum }. If the debug probe changed the current, then `without` has
 /// the last four of them as they would have been otherwise
 let blocks = [];
-/// Rows of the plot, by number: { id, name, group, starts, ends }. The end is Infinity as long as something still runs
+/// Rows of the plot, by number: { id, name, group, starts, ends, waits }. The end is Infinity as long as something still runs.
+/// `waits` tells where a task waited, each time the script read that: { times, places }, with numbers of `places`
 let lanes = new Map();
+/// The places at which tasks wait: what a task does instead as a text, or { short, lines }. The lines go from the function of the
+/// task down to what it waits for, each as [depth, file and line, type]. `short` is the one of them which stands for all
+let places = [];
 /// The row which shows when the debug probe was powered
 const PROBE = 3;
 /// End of the known current, and of the known events
@@ -135,6 +139,8 @@ function reset(keepsOpen) {
   for (const lane of lanes.values()) {
     const isOpen = keepsOpen && lane.ends.at(-1) === Infinity;
     lane.starts = isOpen ? [Math.max(lane.starts.at(-1), eventsEnd)] : []; lane.ends = isOpen ? [Infinity] : [];
+    // A task still waits where it did
+    lane.waits = { times: keepsOpen ? lane.waits.times.slice(-1) : [], places: keepsOpen ? lane.waits.places.slice(-1) : [] };
   }
   if (!keepsOpen) currentEnd = eventsEnd = 0;
 }
@@ -171,7 +177,27 @@ function replace([from, to, value]) {
 const shown = (block) => isWithoutProbe && block.without || block;
 
 function addLane({ id, name, group }) {
-  if (!lanes.has(id)) lanes.set(id, { id, name, group, starts: [], ends: [] });
+  if (!lanes.has(id)) lanes.set(id, { id, name, group, starts: [], ends: [], waits: { times: [], places: [] } });
+}
+
+function addWait([id, time, place]) {
+  const { times, places } = lanes.get(id).waits;
+  times.push(time); places.push(place);
+  if (times.length > 1000 && times[999] < eventsEnd - HISTORY) { times.splice(0, 999); places.splice(0, 999); }
+}
+
+/// Where a task waited at a time: { place, state }, or null if that was never read. Each read tells it for all of the time
+/// between two runs of the task. During a run, it's where the task waited before. The state is "waits", "runs", or "old" if
+/// it's from before the last run, since nothing was read after that: a task which runs often is only asked a few times in a second
+function waitAt(lane, time) {
+  const { times, places: numbers } = lane.waits, { starts, ends } = lane;
+  if (!times.length) return null;
+  const next = search(starts.length, (n) => ends[n] > time), isRunning = next < starts.length && starts[next] <= time;
+  // The time without a run which this is about
+  const from = next > 0 ? ends[next - 1] : -Infinity, to = next < starts.length ? starts[next] : Infinity;
+  const n = search(times.length, (n) => times[n] >= from);
+  if (n < times.length && times[n] <= to) return { place: places[numbers[n]], state: isRunning ? "runs" : "waits" };
+  return n > 0 ? { place: places[numbers[n - 1]], state: "old" } : null;
 }
 
 function change([id, start, end]) {
@@ -187,12 +213,16 @@ function receive(message) {
     lanes = new Map(); reset(false); message.start.forEach(addLane);
     // What started before the oldest message which the script still has
     for (const [id, start] of message.open ?? []) change([id, start, null]);
+    places = message.places ?? [];
+    (message.waits ?? []).forEach(addWait);
   }
   if ("record" in message) setRecording(message.record);
   if (message.clear) { reset(true); selection = null; }
   if (message.lane) addLane(message.lane);
+  if (message.place) places[message.place[0]] = message.place[1];
   if (message.current) addBlock(message.current);
   if (message.changes) { message.changes.forEach(change); eventsEnd = message.until; notice = ""; }
+  if (message.waits && !message.start) message.waits.forEach(addWait);
   if (message.probe) change([PROBE, message.probe[0], message.probe[1]]);
   if (message.without) replace(message.without);
   if (message.lost) { lost += message.lost; isFast = message.fast; }
@@ -277,7 +307,8 @@ const SPANS = [["100 ms", 100e3], ["1 s", 1e6], ["10 s", 10e6], ["1 min", 60e6]]
 const delay = () => eventsEnd ? 900e3 : 200e3;
 let span = 1e6, end = 0, isLive = true, isLog = false, isWithoutProbe = false, selection = null, pointer = null;
 
-const LEFT = 150, RIGHT = 16, TOP = 12, AXIS = 24, ROW = 24;
+// A row is `TALL` if it also tells where its task waits, below the name
+const LEFT = 150, RIGHT = 16, TOP = 12, AXIS = 24, ROW = 24, TALL = 36;
 let width = 0, height = 0;
 const plotWidth = () => Math.max(1, width - LEFT - RIGHT);
 const toX = (time) => LEFT + (time - end + span) / span * plotWidth();
@@ -368,7 +399,7 @@ function closestEdge(lanes, x) {
 /// Where a marker goes: to a bar in the row of the pointer if there is one close to it, then to a bar of any other row
 function place(x, y, isFree) {
   x = Math.min(Math.max(x, LEFT), width - RIGHT);
-  const row = placedRows.find(({ top }) => y >= top && y < top + ROW);
+  const row = rowAt(y);
   return !isFree && (closestEdge(row?.lanes ?? [], x) ?? closestEdge(placedRows.flatMap((row) => row.lanes), x)) || { time: toTime(x) };
 }
 
@@ -454,15 +485,17 @@ function rows() {
 const TITLES = { blocker: "Keeps it in EM1", task: "Tasks", interrupt: "Interrupts" };
 /// A timer can have three rows with its name: what it is comes first where the title of the group isn't next to it
 const fullName = (lane) => lane.group === "cpu" ? `CPU: ${lane.name}` : lane.group === "blocker" ? `${TITLES.blocker}: ${lane.name}` : lane.name;
-/// The rows as they were drawn last, with their `top`, and the `title` above the first one of a group
+/// The rows as they were drawn last, with their `top` and `height`, and the `title` above the first one of a group
 let placedRows = [];
+const rowAt = (y) => placedRows.find(({ top, height }) => y >= top && y < top + height);
 /// Puts the rows below each other. Returns their height
 function placeRows() {
   let top = 0;
   placedRows = rows();
   for (const [n, row] of placedRows.entries()) {
     if (n > 0 && row.group !== placedRows[n - 1].group) { row.title = TITLES[row.group]; top += row.title ? 20 : 6; }
-    row.top = top; top += ROW;
+    row.height = row.group === "task" && row.lanes[0].waits.times.length ? TALL : ROW;
+    row.top = top; top += row.height;
   }
   return top;
 }
@@ -527,7 +560,7 @@ function drawCurrent(bottom) {
   context.stroke();
 }
 
-function drawLane(lane, top) {
+function drawLane(lane, top, height) {
   // The bars of the interrupts are lower, with sharp corners. The ones of what keeps the chip in EM1 are as low, and round
   const from = end - span, isInterrupt = lane.group === "interrupt", isBlocker = lane.group === "blocker";
   const bar = isInterrupt || isBlocker ? 8 : 14, radius = isInterrupt ? 0 : isBlocker ? 4 : 3;
@@ -538,10 +571,10 @@ function drawLane(lane, top) {
     // The shortest ones have two whole pixels: the color of a thinner line is hard to see
     const size = Math.max(right - left, 2);
     if (size === 2) left = Math.floor(left);
-    context.beginPath(); context.roundRect(left, top + (ROW - bar) / 2, size, bar, Math.min(radius, size / 3)); context.fill();
+    context.beginPath(); context.roundRect(left, top + (height - bar) / 2, size, bar, Math.min(radius, size / 3)); context.fill();
     if (lane.group === "cpu" && size > 60) {
       context.fillStyle = lane.id === 0 ? colors["on-active"] : colors.ink; context.textAlign = "center"; context.textBaseline = "middle";
-      context.fillText(lane.name, (Math.max(left, LEFT) + Math.min(right, width - RIGHT)) / 2, top + ROW / 2 + 0.5);
+      context.fillText(lane.name, (Math.max(left, LEFT) + Math.min(right, width - RIGHT)) / 2, top + height / 2 + 0.5);
       context.fillStyle = laneColor(lane);
     }
   };
@@ -600,7 +633,7 @@ function drawMarkers(bottom) {
   // The bar to which it goes
   const lane = drag?.marker?.lane, row = lane && placedRows.find((row) => row.lanes.includes(lane));
   if (!row) return;
-  context.beginPath(); context.arc(toX(drag.marker.time), row.top + ROW / 2, 5, 0, 2 * Math.PI);
+  context.beginPath(); context.arc(toX(drag.marker.time), row.top + row.height / 2, 5, 0, 2 * Math.PI);
   context.fillStyle = colors.ink; context.strokeStyle = colors.surface; context.lineWidth = 2; context.fill(); context.stroke();
 }
 
@@ -609,7 +642,16 @@ function clipName(name, size) {
   while (name && context.measureText(`${name}…`).width > size) name = name.slice(0, -1);
   return `${name}…`;
 }
+/// The same for a file with its line, whose end tells more
+function clipStart(name, size) {
+  if (context.measureText(name).width <= size) return name;
+  while (name && context.measureText(`…${name}`).width > size) name = name.slice(1);
+  return `…${name}`;
+}
+/// The time for which the rows tell where their tasks wait: the end of the view, as far as the events are known
+const waitTime = () => Math.min(end, eventsEnd);
 
+const FAMILY = 'system-ui, -apple-system, "Segoe UI", sans-serif', FONT = `12px ${FAMILY}`;
 function draw() {
   const ratio = devicePixelRatio || 1, box = canvas.getBoundingClientRect();
   if (canvas.width !== Math.round(box.width * ratio) || canvas.height !== Math.round(box.height * ratio)) {
@@ -620,7 +662,7 @@ function draw() {
 
   context.setTransform(ratio, 0, 0, ratio, 0, 0);
   context.fillStyle = colors.surface; context.fillRect(0, 0, width, height);
-  context.font = '12px system-ui, -apple-system, "Segoe UI", sans-serif';
+  context.font = FONT;
   const size = placeRows();
   // In a low window, the page scrolls instead of hiding the last rows
   $("plot").style.flexBasis = `${Math.max(280, TOP + 80 + 12 + size + AXIS)}px`;
@@ -636,7 +678,7 @@ function draw() {
     context.globalAlpha = 1;
   }
   // The active CPU comes last, or the bars of the sleep modes would cover a short wake-up
-  for (const { lanes, top } of placedRows) for (const lane of lanes.toReversed()) drawLane(lane, top);
+  for (const { lanes, top, height } of placedRows) for (const lane of lanes.toReversed()) drawLane(lane, top, height);
   context.restore();
 
   context.save();
@@ -645,8 +687,15 @@ function draw() {
   context.restore();
 
   context.textAlign = "right"; context.textBaseline = "middle";
-  for (const { name, title, top } of placedRows) {
-    context.fillStyle = colors.ink; context.fillText(clipName(name, LEFT - 20), LEFT - 8, top + ROW / 2);
+  for (const { name, title, top, height, lanes } of placedRows) {
+    const wait = height === TALL ? waitAt(lanes[0], waitTime()) : null;
+    context.fillStyle = colors.ink; context.fillText(clipName(name, LEFT - 20), LEFT - 8, top + (height === TALL ? 11 : ROW / 2));
+    if (wait) {
+      // Where the task waits, or did when the script looked the last time
+      context.fillStyle = colors["ink-2"]; context.font = `11px ${FAMILY}`;
+      context.fillText(clipStart(wait.place.short ?? wait.place, LEFT - 20), LEFT - 8, top + 26);
+      context.font = FONT;
+    }
     if (title) { context.fillStyle = colors["ink-2"]; context.fillText(title, LEFT - 8, top - 7); }
   }
   context.fillStyle = colors["ink-2"]; context.fillText("Time", LEFT - 18, bottom + AXIS / 2);
@@ -655,12 +704,13 @@ function draw() {
   requestAnimationFrame(draw);
 }
 
-/// The lines of the box next to the pointer: [color, value, name]
+/// The lines of the box next to the pointer: [color, value, name], and how far to the right the line starts, if it's not at the edge
 function showTip(lines, top) {
   const tip = $("tip");
-  tip.replaceChildren(...lines.map(([color, value, name]) => {
+  tip.replaceChildren(...lines.map(([color, value, name, indent = 0]) => {
     const line = document.createElement("div"), key = document.createElement("i"), strong = document.createElement("b"), label = document.createElement("span");
     if (color) { key.style.background = color; line.append(key); }
+    line.style.paddingLeft = `${12 * indent}px`;
     strong.textContent = value; label.textContent = name;
     line.append(...value ? [strong] : [], label);
     return line;
@@ -670,7 +720,21 @@ function showTip(lines, top) {
   tip.style.top = `${Math.min(Math.max(top, 4), Math.max(4, height - tip.offsetHeight - 4))}px`;
 }
 
+/// Where a task waited at a time, as lines for the box next to the pointer: its name, then from its own function down to what it
+/// waits for
+function waitLines(lane, time) {
+  const wait = waitAt(lane, time);
+  if (!wait) return [];
+  if (typeof wait.place === "string") return [[laneColor(lane), lane.name, wait.place]];
+  const state = { waits: "waits at", runs: "runs, after it waited at", old: "was last seen waiting at" }[wait.state];
+  return [[laneColor(lane), lane.name, state], ...wait.place.lines.map(([depth, where, what]) => [null, where, what && `for ${what}`, depth + 1])];
+}
+
 function drawPointer(bottom) {
+  // On the name of a task: where it waits, with all its lines
+  const named = pointer && !drag && pointer.x < LEFT ? rowAt(pointer.y) : null;
+  const place = named?.height === TALL ? waitLines(named.lanes[0], waitTime()) : [];
+  if (place.length) { canvas.style.cursor = "default"; $("tip").hidden = false; showTip(place, pointer.y - 20); return; }
   const isAxis = drag ? drag.isAxis : pointer && isOnAxis(pointer), isMarker = drag ? drag.hasMoved : pointer && markerAt(pointer) !== null;
   const isArrow = !drag && pointer && isOnArrow(pointer);
   canvas.style.cursor = isArrow ? "pointer" : isAxis ? drag ? "grabbing" : "grab" : isMarker ? "ew-resize" : "crosshair";
@@ -689,6 +753,9 @@ function drawPointer(bottom) {
     if (n < lane.starts.length && lane.starts[n] < time + half && time < eventsEnd)
       lines.push([laneColor(lane), duration(Math.min(lane.ends[n], eventsEnd) - lane.starts[n]), lane.group === "cpu" ? lane.name : fullName(lane)]);
   }
+  // In the row of a task: where it waited at that time
+  const row = rowAt(pointer.y);
+  if (row?.height === TALL && time < eventsEnd) lines.push(...waitLines(row.lanes[0], time));
   const { lane, isStart } = drag?.marker ?? {};
   const title = [null, `${(time / 1e6).toFixed(Math.max(3, Math.ceil(-Math.log10(half / 1e6))))} s`, lane ? `${isStart ? "start" : "end"} of ${lane.group === "cpu" ? lane.name : fullName(lane)}` : ""];
   showTip([title, ...lines], pointer.y - 20);

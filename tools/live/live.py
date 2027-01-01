@@ -5,9 +5,10 @@
 
 The current needs a kit whose J-Link can measure it. The program makes no difference for it: any one will do, also one without
 the HAL. The rest needs a J-Link, and the ELF file of a program which was built with the feature `profile-trace` of the HAL
-(`profile-interrupts` too for the interrupts, or `profile` for all), and which calls `profile::start_trace`.
+(`profile-interrupts` too for the interrupts, or `profile` for all), and which calls `profile::start_trace`. With its debug
+information, the page also tells at which `.await` each task waits.
 
-It also needs the J-Link tools, nm, and Python 3.12. The probe and the chip are selected with the same environment variables as
+It also needs the J-Link tools, nm, readelf, and Python 3.12. The probe and the chip are selected with the same environment variables as
 for the tests: PROBE_RS_PROBE, PROBE_RS_CHIP and PROBE_RS_SPEED.
 
 See the README.md next to this file for the details.
@@ -19,6 +20,7 @@ import base64
 import bisect
 import collections
 import ctypes
+import gc
 import http.server
 import itertools
 import json
@@ -36,6 +38,8 @@ import threading
 import time
 import webbrowser
 
+import waits
+
 # How long the page can look back when it's opened or loaded again, in s
 HISTORY = 600
 # The versions of the trace format which this script reads, see `src/profile/trace.rs`. A program with another one was built with
@@ -49,11 +53,14 @@ def main():
     parser.add_argument("--flash", action="store_true", help="flash and start the program first")
     parser.add_argument("--port", type=int, default=8537, help="port of the page, on this computer only (default: %(default)s)")
     parser.add_argument("--no-browser", action="store_true", help="don't open the page")
+    parser.add_argument("--no-waits", action="store_true", help="don't read where the tasks wait, which takes a few ms more each time")
     args = parser.parse_args()
 
     program = Program(args.elf) if args.elf else None
     if program and program.trace is None:
         print("The program has no trace: build it with the feature `profile`, and call `profile::start_trace`", file=sys.stderr)
+    # It takes a second or two to read the debug information, and so does everything until the chip is read
+    tasks = Tasks(args.elf) if program and program.trace is not None and not args.no_waits else None
     if args.flash:
         if not program:
             parser.error("--flash needs the ELF file")
@@ -72,8 +79,10 @@ def main():
         if not args.no_browser:
             webbrowser.open(url)
 
+        # Before the current is measured, which can't wait
+        tasks = tasks.get() if tasks else None
         current = Current(probe, recording)
-        trace = Trace(probe, program, current, recording) if program else None
+        trace = Trace(probe, program, current, recording, tasks) if program else None
         is_on = True
         while True:
             if is_on != recording.is_on:
@@ -536,6 +545,63 @@ class Program:
         return []
 
 
+class Tasks:
+    """The tasks of the program with what tells where they wait, by their addresses: see `waits.py`
+
+    It comes from the debug information, which is read in the background.
+    """
+
+    def __init__(self, elf):
+        self.found, self.problem = {}, None
+        self.thread = threading.Thread(target=self.read, args=(elf,), daemon=True)
+        self.thread.start()
+
+    def read(self, elf):
+        try:
+            self.found = {task.address: task for task in waits.Debug.of(elf).tasks()}
+            if not self.found:
+                self.problem = "the program has no Embassy tasks in its debug information (`debug = 2`)"
+        except waits.Unreadable as error:
+            self.problem = str(error)
+
+    def get(self):
+        self.thread.join()
+        if self.problem:
+            print(f"The page doesn't tell where the tasks wait: {self.problem}", file=sys.stderr)
+        # The debug information is hundreds of thousands of objects, which stay. A garbage collection which looks at all of them would take
+        # longer than the probe keeps the samples of the current
+        gc.collect()
+        gc.freeze()
+        return self.found
+
+
+def brief(name):
+    """The name of a type without its modules, or of a function with one of them
+
+    `PollFn<signal::wait>` for `core::future::poll_fn::PollFn<embassy_sync::signal::{impl#2}::wait::{closure_env#0}>`.
+    """
+
+    def last(match):
+        parts = [part for part in match[0].split("::") if not part.startswith("{")]
+        return "::".join(parts[-1 if parts[-1][:1].isupper() else -2 :]) if parts else match[0]
+
+    return re.sub(r"[\w{}#]+(?:::[\w{}#]+)+", last, name)
+
+
+def spans(addresses, gap=24):
+    """The fastest reads which get all these words, as `(address, count)`: two words which are close are one read
+
+    A read takes 0.35 ms, and 0.06 ms more for each word.
+    """
+    found = []
+    for address in sorted(addresses):
+        if found and address - found[-1][1] <= gap:
+            found[-1][1] = address
+        else:
+            found.append([address, address])
+    return [(first, (last - first) // 4 + 1) for first, last in found]
+
+
 class Trace:
     """The events of `profile::start_trace`, see `src/profile/trace.rs`
 
@@ -564,6 +630,8 @@ class Trace:
     # What a word of the buffer is, in its upper 4 bits
     WAKE_UP, WAKE_UP_DEEP, SLEEP, TASK_START, TASK_END, INTERRUPT_START, INTERRUPT_END, STAMP, TICK, BLOCKERS, BLOCKER = range(1, 12)
     SLEEP_DEEP, INTERRUPT, TASK = 12, 13, 14
+    # No word: where tasks wait, between the events of the time at which that was read
+    PLACES = 100
     # The words for a whole handler or poll, with their start and their end. They were the start until the end came
     WHOLE = {INTERRUPT: (INTERRUPT_START, INTERRUPT_END), TASK: (TASK_START, TASK_END)}
     # Where such a word has how long it took, above the time of its start, and the bits of that
@@ -615,12 +683,17 @@ class Trace:
     NOTICED = 150_000
     # A longer tick, in us, isn't exact enough to compare it with the samples of the current
     LONG_TICK = 200
+    # No further task is asked where it waits after this time of a read. One task takes 1 to 1.5 ms, and the program waits
+    # meanwhile, if it waits to be read
+    LOOK = 2_000
 
-    def __init__(self, probe, program, current, recording):
+    def __init__(self, probe, program, current, recording, tasks=None):
         self.probe = probe
         self.program = program
         self.current = current
         self.recording = recording
+        # The tasks of which the debug information tells where they wait, by their addresses: `waits.Task`
+        self.places = tasks or {}
         self.lanes = {}
         for number, (name, group) in enumerate((("Active", "cpu"), ("EM1", "cpu"), ("EM2/EM3", "cpu"), ("Debug probe", "probe"))):
             self.recording.add_lane({"id": number, "name": name, "group": group})
@@ -688,6 +761,14 @@ class Trace:
         self.was_soon = False
         # Time which the probe takes for a word, in us
         self.word_time = 60
+        # The numbers of the tasks which were polled since it was read where they wait, and whether one without a number was
+        self.ended, self.has_other_ended = set(), False
+        # The same since the last look, whether that can't be told, and how long the looks of the current read took
+        self.during, self.is_unsure, self.looked = set(), True, 0
+        # Whether no event came after the last look yet, and whether the program wrote the current word during that look
+        self.is_first, self.is_during = False, False
+        # The words of each task which told where it waits the last time
+        self.reach = {}
 
     def pause(self):
         """Stop reading the chip. The program doesn't wait for the script any more, if it can be told so now"""
@@ -710,6 +791,12 @@ class Trace:
         """Some words are missing: the next events can only be understood after the next time stamp"""
         # Time of the last event, the tick from which the next event counts its one, and why the chip can't enter EM2 or EM3
         self.stamp, self.tick_base, self.blockers = None, None, [0] * 4
+        # The addresses of the tasks of which it isn't known where they wait, the ones which wait for that longest first. Any of
+        # them may have run in the missing words
+        self.unread, self.is_unsure = dict.fromkeys(self.places), True
+        # What the last look read, until it's known which tasks ran meanwhile: the program wrote this many of the next words
+        # during it, or `None` as long as that isn't known
+        self.looks, self.watched = None, 0
 
     def poll(self):
         if self.program.trace is None:
@@ -819,6 +906,7 @@ class Trace:
             self.probe.write(self.program.trace + self.SYNC, 1)
         self.core_clock = core_clock
         until, never_sleeps = host_time() + self.LONGEST, self.patience == 0
+        self.looked = 0
         while True:
             finished = math.inf
             # Also wait for a task which still runs, unless the CPU didn't sleep the last time either
@@ -860,6 +948,9 @@ class Trace:
                     # The probe only keeps the newest samples. After a short read, there is enough time for them later
                     self.current.poll()
             self.patience = self.WORK if self.is_asleep else 0
+            # The words which the program wrote during the look before this one tell which tasks ran meanwhile
+            self.keep_places()
+            self.looks = self.looks or self.look(written)
             before = host_time()
             cycles = self.probe.read(self.DWT, 2)[1]
             between = host_time()
@@ -869,7 +960,12 @@ class Trace:
             newest = self.probe.read(self.program.trace + self.WRITTEN, 1)[0]
             if tick == 0 or newest == 0:
                 # It fell asleep meanwhile, so these aren't the real values
+                self.looks, self.watched = None, 0
                 return False
+            if self.watched is None:
+                # What the look which just ended is waiting for
+                self.watched = newest - written & 0xFFFFFFFF
+            self.keep_places()
             if newest == written or not self.is_waiting() or host_time() > until:
                 break
             # It woke up once more while it waited to be read. The alarm from before that isn't its next one any more
@@ -888,6 +984,115 @@ class Trace:
             return False
         self.schedule(now, alarm, is_behind)
         return True
+
+    def look(self, written):
+        """Read where the tasks wait which ran since that was read the last time. Returns what `keep_places` needs
+
+        Only while the CPU sleeps, or waits to be read: then no task is in the middle of a poll. One may run while this reads,
+        but that writes words, which tell which one it was. The words of the memory which told the place of a task are read at
+        once the next time, since most tasks wait at the same few places.
+        """
+        if not self.places or not self.is_asleep or self.read != written or self.stamp is None or self.looked >= self.LOOK:
+            return None
+        for index in list(self.ended):
+            if index < len(self.tasks) and self.tasks[index]:
+                self.unread.setdefault(self.tasks[index])
+                self.ended.discard(index)
+        if self.has_other_ended:
+            # One of the tasks which the program doesn't tell apart
+            self.unread.update(dict.fromkeys(address for address in self.places if address not in self.tasks))
+            self.has_other_ended = False
+        self.during, self.is_unsure, self.is_first, self.watched = set(), False, True, None
+        if host_time() - self.current.last_poll > 12_000:
+            # The probe only keeps the newest samples
+            self.current.poll()
+        found, start = [], host_time()
+        for address in list(self.unread):
+            task = self.places.get(address)
+            if task is None:
+                # The debug information doesn't have it
+                del self.unread[address]
+                continue
+            self.show_reading(self.SIGN)
+            seen, used, known = {}, set(), self.reach.get(address, set())
+            for first, count in spans(known):
+                seen.update(zip(range(first, first + 4 * count, 4), self.probe.read(first, count)))
+
+            def word(offset):
+                at = address + offset & ~3
+                if at not in seen:
+                    seen[at] = self.probe.read(at, 1)[0]
+                used.add(at)
+                return seen[at]
+
+            found.append((address, waits.look(task, word)))
+            # Also the ones of the places where it waited before: a word more takes a tenth of what a read more does
+            self.reach[address] = used | known if len(used | known) <= 16 else used
+            if self.looked + host_time() - start >= self.LOOK:
+                break
+        self.looked += host_time() - start
+        if not found:
+            return None
+        # The moment of these is the one at which the CPU fell asleep the last time. They go to the page with the events of that
+        # time, which tell when it was once they are sent. If they were already, it's known
+        moment = {"waits": [], "sent": None if self.waiting else round(self.end)}
+        if self.waiting:
+            self.waiting[-1]["events"].append((self.waiting[-1]["cycles"], self.PLACES, moment))
+        return found, moment
+
+    def keep_places(self):
+        """Take what the last `look` read for the page, without the tasks which ran meanwhile: the words which the program
+        wrote during the look tell which ones, once they are read"""
+        if not self.looks or self.watched != 0:
+            return
+        (found, moment), self.looks = self.looks, None
+        ran = {self.tasks[index] if index < len(self.tasks) else 0 for index in self.during}
+        if self.is_unsure or 0 in ran:
+            # Words are missing, or a task ran whose address isn't known yet
+            return
+        shown = []
+        for address, place in found:
+            if address in ran:
+                continue
+            self.unread.pop(address, None)
+            is_new = ("task", address) not in self.lanes
+            if is_new and place in (waits.ENDED, waits.NOT_SPAWNED):
+                # It has no row, and needs none
+                continue
+            lane = self.lane("task", address, self.task_name(address))
+            shown.append([lane, self.recording.add_place(self.describe(place))])
+        if moment["sent"] is None:
+            moment["waits"] = shown
+        elif shown:
+            self.recording.add({"waits": [[lane, moment["sent"], place] for lane, place in shown]})
+
+    @staticmethod
+    def describe(place):
+        """A place as the page shows it: what a task does instead of waiting, as a text. Or `lines`, from its own function down to
+        what it waits for, each as `[depth, file and line, type]`, and the one of them which stands for all, as `short`
+
+        That's the innermost `.await` in the code of the program itself: the function of a task often only calls another one.
+        """
+        if isinstance(place, str):
+            return place
+
+        def lines(wait, depth):
+            if isinstance(wait, str):
+                return [[depth, wait, ""]]
+            line = [depth, f"{waits.short(wait.file)}:{wait.line}", brief(wait.what) if wait.what else ""]
+            return [line, *(inner for part in wait.inner for inner in lines(part, depth + 1))]
+
+        def crate(wait):
+            path = waits.short(wait.file)
+            return path.rpartition("/src/")[0] if "/src/" in path else "" if path.startswith("src/") else os.path.dirname(path)
+
+        own = place
+        while len(own.inner) == 1 and isinstance(own.inner[0], waits.Wait) and crate(own.inner[0]) == crate(place):
+            own = own.inner[0]
+        *folders, file = waits.short(own.file).split("/")
+        # Many files have this name: the folder is the one of the module
+        file = "/".join([*folders[-1:], file]) if file == "mod.rs" else file
+        return {"short": f"{file}:{own.line}", "lines": lines(place, 0)}
 
     def show_reading(self, after):
         """Tell the program that the script is still reading, if it wasn't told for this time. It stops waiting otherwise"""
@@ -1006,6 +1211,9 @@ class Trace:
     def decode(self, word):
         """Get the event from a word of the buffer, see `src/profile/trace.rs`"""
         kind, value = word >> 28, word & 0x0FFFFFFF
+        # Whether the program wrote it during the last look
+        self.is_during = self.watched > 0
+        self.watched -= self.is_during
         if kind in (self.SLEEP, self.SLEEP_DEEP):
             kind, self.is_deep_next = self.SLEEP, kind == self.SLEEP_DEEP
         if kind == self.STAMP:
@@ -1046,6 +1254,21 @@ class Trace:
     def add(self, cycles, kind, value):
         """Collect the events until the CPU falls asleep"""
         self.is_asleep = kind == self.SLEEP
+        if self.is_first:
+            self.is_first = False
+            if kind == self.WAKE_UP_DEEP and self.newest.get("sleep", -math.inf) < self.due:
+                # The program didn't wait to be read, so the chip slept in EM2 or EM3 during the last look, and woke up before
+                # its end. The memory of an EFM32PG1B is 0 then, and so may be what the look read
+                self.is_unsure = True
+        if kind in (self.TASK_START, self.TASK_END):
+            # It waits nowhere meanwhile, and maybe somewhere else afterwards
+            if value < self.MAX_TASKS:
+                self.ended.add(value)
+                if self.is_during:
+                    self.during.add(value)
+            else:
+                self.has_other_ended = True
+                self.is_unsure |= self.is_during
         if kind in (self.WAKE_UP, self.WAKE_UP_DEEP, self.SLEEP):
             # 28 bits of the tick
             self.newest_tick = value if self.newest_tick is None else self.newest_tick + (value - self.newest_tick & 0x0FFFFFFF)
@@ -1295,7 +1518,7 @@ class Trace:
             return round(end)
 
         end = self.end
-        changes = []
+        changes, places = [], []
         if not period.get("is_sent"):
             start = at(period["start"])
             if self.end:
@@ -1314,6 +1537,11 @@ class Trace:
             if kind == self.BLOCKER:
                 changes += self.set_blocking((value >> 5 & 3, value & 31), bool(value >> 7), at(cycles))
                 continue
+            if kind == self.PLACES:
+                # Later ones of this moment are sent by themselves
+                value["sent"] = at(cycles)
+                places += [[lane, value["sent"], place] for lane, place in value["waits"]]
+                continue
             # Each start has its word when it happens: what never ends keeps its bar open
             lane = self.task_lane(value) if kind in (self.TASK_START, self.TASK_END) else self.interrupt_lane(value)
             changes += [[lane, at(cycles), None] if kind in (self.TASK_START, self.INTERRUPT_START) else [lane, None, at(cycles)]]
@@ -1323,7 +1551,7 @@ class Trace:
             self.awake["is_sent"] = True
         self.end = end
         self.sent = period
-        self.recording.add({"changes": changes, "until": round(end)})
+        self.recording.add({"changes": changes, "until": round(end), **({"waits": places} if places else {})})
 
     def send_powered(self, asleep, is_deep, awake=math.inf, rise=math.inf):
         """Send when the probe was powered while the CPU slept, and what the current would have been without that in EM2 or EM3
@@ -1531,12 +1759,18 @@ class Trace:
             return self.lane("task", name, name)
         if ("task", address) in self.lanes:
             return self.lanes["task", address]["id"]
+        return self.lane("task", address, self.task_name(address))
+
+    def task_name(self, address):
+        """The name of the task at this address. The copies of a task are numbered"""
         name, pool = self.program.task(address)
-        # The copies of a task are numbered, in the order in which they ran first
+        if address in self.places:
+            # As they are in the memory, which is the order in which they were spawned
+            copy = self.places[address].copy
+            return name if copy is None else f"{name} ({copy + 1})"
+        # Without the debug information, in the order in which they ran first
         same = [other for other in self.tasks if other and self.program.task(other)[1] == pool]
-        if len(same) > 1:
-            name = f"{name} ({same.index(address) + 1})"
-        return self.lane("task", address, name)
+        return f"{name} ({same.index(address) + 1})" if len(same) > 1 and address in same else name
 
     def interrupt_lane(self, number):
         """The row of the page for an interrupt"""
@@ -1572,11 +1806,16 @@ class Recording:
         self.open = {}
         # End of the events so far
         self.until = 0
+        # The places at which tasks wait, which the messages have as their numbers here. And the last one of each row: the
+        # number of its message, the time, and the place
+        self.places, self.waits = [], {}
 
     def add(self, message):
         with self.changed:
             now = time.monotonic()
             number = self.first + len(self.messages)
+            for lane, moment, place in message.get("waits", ()):
+                self.waits[lane] = number, moment, place
             for lane, start, end in message.get("changes", ()):
                 if start is None:
                     self.open.pop(lane, None)
@@ -1595,6 +1834,14 @@ class Recording:
         self.lanes.append(lane)
         self.add({"lane": lane})
 
+    def add_place(self, place):
+        """The number of a place at which a task waits. The page gets each of them once"""
+        with self.changed:
+            if place not in self.places:
+                self.places.append(place)
+                self.add({"place": [len(self.places) - 1, place]})
+            return self.places.index(place)
+
     def record(self, is_on):
         """Start or stop reading the chip, for all the pages"""
         with self.changed:
@@ -1609,6 +1856,7 @@ class Recording:
             self.messages.clear()
             # These go on from here
             self.open = {lane: (-1, max(start, self.until)) for lane, (_, start) in self.open.items()}
+            self.waits = {lane: (-1, moment, place) for lane, (_, moment, place) in self.waits.items()}
             self.add({"clear": True})
 
     def follow(self):
@@ -1617,7 +1865,8 @@ class Recording:
             position = self.first
             # The start of these was deleted, or is too long ago
             bars = [[lane, start] for lane, (number, start) in self.open.items() if number < position]
-            start = json.dumps({"start": self.lanes, "record": self.is_on, "open": bars})
+            waits = [[lane, moment, place] for lane, (number, moment, place) in self.waits.items() if number < position]
+            start = json.dumps({"start": self.lanes, "record": self.is_on, "open": bars, "places": self.places, "waits": waits})
         yield [start]
         while True:
             with self.changed:

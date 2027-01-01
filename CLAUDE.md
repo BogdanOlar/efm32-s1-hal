@@ -185,7 +185,8 @@ be bound. Features which start with `_` are private.
 - The script has to be the one of the HAL which the program is built with: the format of the trace has a version, and the
   script says so if it can't read it.
 - `tools/live/waits.py <elf>` tells at which `.await` each task of the program on the chip waits, as files and lines, down
-  into the HAL. For any program with Embassy tasks and its debug information, with a J-Link. Neither script ever stops the
+  into the HAL. For any program with Embassy tasks and its debug information, with a J-Link. The live view shows the same
+  in the row of each task. Neither script ever stops the
   CPU. An EFM32PG1B which sleeps in EM2 most of the time can only be read if the program has the feature `profile-trace`
   and calls `profile::start_trace`.
 

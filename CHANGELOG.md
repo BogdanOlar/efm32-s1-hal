@@ -20,6 +20,10 @@
   J-Link, and nothing of the profiler. The program isn't changed, and the CPU is never stopped. An EFM32PG1B or
   EFM32JG1B which sleeps in EM2 or EM3 most of the time can only be read if the program has a trace of the profiler:
   then it waits for the script before it sleeps.
+* Live view: the row of each task tells at which `.await` the task waits, as a file and a line, and the box next to the
+  pointer has all the lines down into the HAL. Tasks which wait and never run have a row for it. It needs the debug
+  information of the program, and makes a read of the chip about 3 ms longer: `--no-waits` turns it off. The copies of
+  a task are numbered in the order in which they were spawned, no longer in the one in which they ran first.
 * Live view: the script no longer stops the CPU. It did once, for about 5 ms, to find the trace of an EFM32PG1B which
   slept in EM2 or EM3. Now it leaves a word in a register of the debug hardware, and a program with a trace looks at
   it before it sleeps, which costs about 10 cycles.

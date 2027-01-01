@@ -7,11 +7,12 @@ Shows in the browser, in real time, how much current the chip needs, and what it
 - **Current**, average, charge and energy, measured by a kit which has the Advanced Energy Monitor (AEM), see
   [the kits](#requirements). This works with any program on it, also one without the HAL.
 - **Tasks and interrupts** of a program which uses Embassy: when each one runs, and for how long.
+- **Where each task waits**: the file and the line of the `.await` at which it is, below its name.
 - **Sleep modes**: when the CPU is active, in EM1, or in EM2 or EM3. The chip really enters them while it's being watched.
 - **What keeps the chip in EM1**: from when to when each timer, transfer or other part of the program doesn't let it enter EM2 or
   EM3.
 
-The folder also has `waits.py`, which tells at which `.await` each task of a program waits: see
+The folder also has `waits.py`, which tells where the tasks wait in a terminal, for any program: see
 [below](#where-each-task-waits).
 
 ## Quick start
@@ -50,7 +51,7 @@ If both kits are connected, also set `PROBE_RS_PROBE`, see [below](#usage).
   chip in EM1. Those are then placed by the clock of the computer, which is a few milliseconds off, and still exact against
   each other.
 - The [J-Link tools](https://www.segger.com/downloads/jlink/), with `JLinkExe` in the `PATH`
-- Python 3.12 or newer, without any packages, and `nm`. `waits.py` also needs `readelf`, which comes with it
+- Python 3.12 or newer, without any packages, and `nm`. Where the tasks wait also needs `readelf`, which comes with it
 - `probe-rs`, only for `--flash`
 - It was only tested on Linux.
 
@@ -70,7 +71,7 @@ pin: the user guide of the kit describes that, and it was never tried with the s
 ## Usage
 
 ```
-tools/live/live.py [--flash] [--port N] [--no-browser] [<elf>]
+tools/live/live.py [--flash] [--port N] [--no-browser] [--no-waits] [<elf>]
 ```
 
 | Argument       | Effect                                                                            |
@@ -79,6 +80,7 @@ tools/live/live.py [--flash] [--port N] [--no-browser] [<elf>]
 | `--flash`      | Flash and start this program first. Leave it out if this build is already running |
 | `--port N`     | Port of the page, 8537 by default. It can only be opened on this computer         |
 | `--no-browser` | Don't open the page. The script prints its address                                |
+| `--no-waits`   | Don't read where the tasks wait, which makes a read about 3 ms longer             |
 
 These environment variables select the kit. They are the same as for the tests:
 
@@ -130,6 +132,8 @@ profile::start_trace(&TRACE);
 
 - **Tasks** have the name of their function, with as much of its path as it takes to tell them apart: `buttons::task` and
   `display::task`. The first 16 tasks which run have their own rows, and the others share one.
+- **Where the tasks wait** comes from the debug information of the program (`debug = 2`, which a dev build has). It needs
+  no code, and no other feature. Without the debug information, the script says so, and the page shows the rest.
 - **Interrupts** only have a row if they are bound with `bind_interrupts!`.
 - **A program which hangs:** a task or an interrupt handler is in the trace from the moment it starts. So the one which never
   ends is the newest bar which is still open, above the ones which it has interrupted. A handler which isn't bound with
@@ -151,7 +155,7 @@ profile::start_trace(&TRACE);
 |------------------------------|-------------------------------------------------------------------------------------------|
 | Current                      | The average of each pixel as a line, and the lowest and highest values behind it          |
 | CPU                          | Active (EM0), EM1, or EM2/EM3                                                             |
-| Tasks (green)                | One row for each task, with its name. The copies of a task are numbered                   |
+| Tasks (green)                | One row for each task, with its name and where it waits. Its copies are numbered          |
 | Interrupts (orange, smaller) | One row for each interrupt, with the name of its vector                                   |
 | Keeps it in EM1 (grey)       | One row for each timer, transfer or guard, for as long as it doesn't allow EM2 and EM3    |
 | Debug probe                  | When the script was reading the events, which needs extra current. See [below](#accuracy) |
@@ -175,6 +179,7 @@ A sleep in EM1 which is shorter than 1000 cycles isn't shown.
 | See the sleep current    | "Log"                                                                                    |
 | Hide the debug probe     | "Without probe": all the values are without its current then, see [below](#accuracy)     |
 | See exact values         | Point at them                                                                            |
+| See where a task waits   | Below its name. Point at the name for all the lines, or into its row for another time    |
 | List all run times       | Open the table at the bottom                                                             |
 
 The first value at the top tells what all the others and the table are about: the visible time, or the selected one, which then
@@ -183,6 +188,16 @@ has a blue line next to it. A selection stays until it's ended, also while "Live
 The markers snap to the start or the end of a bar, first of one in the row of the pointer, then of any other. The box next to the
 pointer names it, such as "start of LETIMER0". So to measure the period of an interrupt, drag along its row from one bar to the next.
 A bar which is too short on the screen only has a start: zoom in for its end. Hold Ctrl to put a marker anywhere.
+
+Below the name of a task is the `.await` at which it waits, as its file and line. Its function often only calls another one,
+so that's the innermost `.await` in the code of the program itself. Point at the name for all of them, from the function of
+the task down into the HAL, as [`waits.py`](#where-each-task-waits) prints them. Both are about the end of the view, which is
+now while "Live" is on. Point into the row of a task for where it waited at that time. A task which waits, and never runs, has
+a row too: that's often the one which somebody is looking for.
+
+The script reads this while the CPU sleeps or waits to be read, and only for the tasks which ran since it asked them. A task
+which runs a hundred times in a second is asked a few times in a second. So the box next to the pointer says "waits at" if the
+task didn't run since it was read, and "was last seen waiting at" if it did: most tasks wait at the same place again.
 
 "Open in Perfetto" shows the selected part, or everything if nothing is selected, at [ui.perfetto.dev](https://ui.perfetto.dev),
 for example to search in it. The recording is handed over within the browser, and isn't uploaded. "Save" writes the same to a file.
@@ -212,7 +227,8 @@ which are open, and to the ones which are opened later.
   wakes up for a task, and 200 for each interrupt. With only `profile-trace`, it's about 655 and nothing. That's the EFM32PG1B at
   19 MHz: the kits with their crystals need 20 to 45 % more cycles. The documentation of `profile` has the numbers.
 - **Waiting:** when the script wants to read, the program waits for it before it sleeps: for up to about 50 ms until the script
-  comes, then for as long as it reads, and 2 ms more, in which the script turns the probe off.
+  comes, then for as long as it reads, and 2 ms more, in which the script turns the probe off. About 3 ms of a read, and 5 at
+  most, are for where the tasks wait, a few times in a second: `--no-waits` leaves that out.
   After the script was stopped, the program waits up to five more times within about 5 s.
 - **The CPU is never stopped.** The memory of an EFM32PG1B can't be read while it sleeps in EM2 or EM3. So the script calls a
   program which it hasn't found yet, with a word in a register of the debug hardware. A program with a running trace looks at
@@ -228,7 +244,8 @@ powered and the LDMA is enabled (errata EMU_E209).
 
 ## Where each task waits
 
-`waits.py` tells at which `.await` each Embassy task of the program on the chip waits at the moment:
+`waits.py` tells at which `.await` each Embassy task of the program on the chip waits at the moment. It's what the page shows
+for a program with a trace, as a command: for any program, also one without the profiler, and for a script or a report.
 
 ```sh
 tools/live/waits.py target/thumbv7em-none-eabihf/debug/blinky
@@ -279,6 +296,7 @@ which aren't done yet.
 | The target doesn't respond (`probe-rs`)                 | Run `probe-rs read --connect-under-reset b32 0 1`, then try again      |
 | The program has no trace                                | Build it with the feature `profile`, and call `profile::start_trace`   |
 | The interrupts have no rows                             | Build it with the feature `profile`, or with `profile-interrupts`      |
+| The page doesn't tell where the tasks wait              | Build it with `debug = 2`, and check that `readelf` is installed       |
 | The trace has another format                            | Use the scripts of the version of the HAL which the program uses       |
 | No events yet                                           | Use `--flash`: another program may be on the chip                      |
 | The program on the chip is another version              | Use `--flash`                                                          |
@@ -312,6 +330,8 @@ first four lines for the same time, the buffer is fine.
 - `waits.py` reads the debug information as `readelf` prints it. The future of an `async fn` is a type with a variant for each
   `.await`, which has its file and line, and the type which it waits for. The memory of the tasks of a function is a static
   `POOL` of Embassy's `TaskStorage`, which has the future. The class `Memory` describes how a chip is read which may sleep.
+  `live.py` uses the same debug information. It reads the tasks while the CPU sleeps, and the events tell which of them ran
+  meanwhile: see `Trace.look`.
 - [`src/profile/trace.rs`](../../src/profile/trace.rs) writes the events on the chip, and describes their format. The format has
   a version, which is part of the name of a symbol in the program. If it changes, `live.py` and `testsuite/tests/profile.rs`
   have to change too.

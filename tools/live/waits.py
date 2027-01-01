@@ -36,7 +36,10 @@ def main():
     parser.add_argument("--timeout", type=float, default=5, help="how long to wait for a chip which sleeps, in s (default: 5)")
     args = parser.parse_args()
 
-    tasks = Debug.of(args.elf).tasks()
+    try:
+        tasks = Debug.of(args.elf).tasks()
+    except Unreadable as error:
+        sys.exit(f"{error}")
     if not tasks:
         sys.exit(f"{args.elf} has no Embassy tasks in its debug information: build it with `debug = 2`")
 
@@ -220,15 +223,27 @@ def where(task, memory):
                 seen[address] = memory.word(address)
             return seen[address]
 
-        def byte(offset):
-            return word(offset) >> 8 * (task.address + offset & 3) & 0xFF
-
-        # The function which polls it
-        found = task.debug.wait(task.future, task.offset, byte) if word(task.spawned) else "wasn't spawned"
+        found = look(task, word)
         is_sure = all(memory.word(address) == value for address, value in seen.items())
         if is_sure:
             break
-    return STARTS.get(found, found) if isinstance(found, str) else (found, is_sure)
+    return found if isinstance(found, str) else (found, is_sure)
+
+
+def look(task, word):
+    """Where a task waits, as a `Wait`, or what it does instead, as a text. `word` reads the word at an offset in the task
+
+    That's only right if the task didn't run meanwhile, and if the chip was awake: the caller has to know.
+    """
+
+    def byte(offset):
+        return word(offset) >> 8 * (task.address + offset & 3) & 0xFF
+
+    found = task.debug.wait(task.future, task.offset, byte)
+    # Memory which no task ever used is 0, like a future which hasn't run. A task which was spawned has the function which polls it
+    if found == UNRESUMED and not word(task.spawned):
+        return NOT_SPAWNED
+    return STARTS.get(found, found) if isinstance(found, str) else found
 
 
 # ---------------------------------------------------------------------------------------------------------------------------------
@@ -242,9 +257,16 @@ Wait = collections.namedtuple("Wait", "file line what inner")
 UNRESUMED, RETURNED, PANICKED = "hasn't run yet", "has returned", "has panicked"
 STATES = {0: UNRESUMED, 1: RETURNED, 2: PANICKED}
 # The same for a task as a whole
-STARTS = {UNRESUMED: "was spawned, and hasn't run yet", RETURNED: "has ended"}
+NOT_STARTED, ENDED, NOT_SPAWNED = "was spawned, and hasn't run yet", "has ended", "wasn't spawned"
+STARTS = {UNRESUMED: NOT_STARTED, RETURNED: ENDED}
 
-Task = collections.namedtuple("Task", "name address debug future offset spawned")
+# A task: its name, the address of its memory, where its future and the function which polls it are in there, and its number
+# among the tasks of the same function if there are several
+Task = collections.namedtuple("Task", "name address debug future offset spawned copy")
+
+
+class Unreadable(Exception):
+    """The debug information of the program can't be read"""
 
 
 class Entry:
@@ -331,9 +353,9 @@ class Debug:
                 command = ["readelf", f"--debug-dump={section}", elf]
                 dumps.append(subprocess.run(command, check=True, capture_output=True, text=True).stdout)
             except FileNotFoundError:
-                sys.exit("readelf isn't in the PATH: it's part of the binutils")
+                raise Unreadable("readelf isn't in the PATH: it's part of the binutils") from None
             except subprocess.CalledProcessError as error:
-                sys.exit(f"readelf can't read {elf}: {error.stderr.strip()}")
+                raise Unreadable(f"readelf can't read {elf}: {error.stderr.strip()}") from None
         return cls(*dumps)
 
     @staticmethod
@@ -453,8 +475,9 @@ class Debug:
         tasks = []
         for name, (_, address, length, (size, future, offset, spawned)) in zip(distinct([path for path, *_ in pools]), pools):
             for number in range(max(length // size, 1)):
-                numbered = name if length < 2 * size else f"{name} #{number}"
-                tasks.append(Task(numbered, address + number * size, self, future, offset, spawned))
+                copy = None if length < 2 * size else number
+                numbered = name if copy is None else f"{name} #{number}"
+                tasks.append(Task(numbered, address + number * size, self, future, offset, spawned, copy))
         return sorted(tasks, key=lambda task: task.name)
 
 

@@ -8,6 +8,7 @@ import contextlib
 import io
 import itertools
 import json
+import math
 import pathlib
 import re
 import struct
@@ -809,7 +810,7 @@ class Waits(unittest.TestCase):
 
         # It goes on once, while its first place is read
         later = task_memory(0, blink=4, wait=3, done_a=1, done_b=1)
-        for read in range(2, 8):
+        for read in range(2, 5):
             lines = report({read: later})
             self.assertEqual(lines[:2], ["blink #0", "   /work/app/src/main.rs:15"])
             self.assertEqual(lines[2], "      helper-1.2.0/src/wait.rs:30  for join::Join<app::leaf::{async_fn_env#0}>")
@@ -847,6 +848,186 @@ class Waits(unittest.TestCase):
         waits.where(self.tasks[0], found)
         found.release()
         self.assertEqual(probe.memory, memory)
+
+
+
+class Places(unittest.TestCase):
+    """Where the tasks wait, as the live view reads it between the events of a program: the one of `Waits`, with both tasks"""
+
+    T = live.Trace
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tasks = {task.address: task for task in waits.Debug(INFO, LINES).tasks()}
+
+    def trace(self, memory):
+        """A trace of that program, whose CPU woke up and fell asleep once, without a task"""
+        program = types.SimpleNamespace(trace=0x2000_0000, task=lambda address: ("blink", POOL), interrupt=str)
+        current = types.SimpleNamespace(
+            is_available=False, rate=0, starts=[], from_host=lambda moment: moment, last_poll=math.inf, poll=lambda: None
+        )
+        result = live.Trace(SleepyProbe(memory), program, current, live.Recording(), self.tasks)
+        result.core_clock, result.capacity, result.read, result.tasks = 16_000_000, 1024, 0, [POOL, POOL + 96]
+        for word in ((self.T.STAMP, 1000), (self.T.TICK, 5000)):
+            result.decode(word[0] << 28 | word[1])
+        self.run_tasks(result)
+        return result
+
+    def run_tasks(self, result, *tasks, wake_up=None):
+        """The CPU wakes up, polls the tasks with these numbers, and falls asleep"""
+        kinds = [(wake_up or self.T.WAKE_UP, 1)]
+        kinds += [(kind, task) for task in tasks for kind in (self.T.TASK_START, self.T.TASK_END)]
+        for kind, value in [*kinds, (self.T.SLEEP, 1)]:
+            result.decode(kind << 28 | value << 20 | 100)
+
+    def look(self, result, during=()):
+        """A look, during which the program polls the tasks with these numbers. Returns the addresses of the tasks which it read"""
+        result.looks = result.look(0)
+        read = [address for address, _ in result.looks[0]] if result.looks else []
+        result.watched = 2 + 2 * len(during) if during else 0
+        if during:
+            self.run_tasks(result, *during)
+        result.keep_places()
+        return read
+
+    def sent(self, result):
+        """Where the tasks wait according to the last message: the name of the row, the time and the place, for each"""
+        names = {lane["id"]: lane["name"] for lane in result.lanes.values()}
+        waits = json.loads(result.recording.messages[-1][1]).get("waits", [])
+        return [(names[lane], moment, result.recording.places[place]) for lane, moment, place in waits]
+
+    TIMER = {"short": "main.rs:12", "lines": [[0, "/work/app/src/main.rs:12", "Timer<Clock>"]]}
+    JOIN = {
+        "short": "main.rs:15",
+        "lines": [[0, "/work/app/src/main.rs:15", ""], [1, "helper-1.2.0/src/wait.rs:30", "Join"], [2, "helper-1.2.0/src/wait.rs:40", "Timer<Clock>"]],
+    }
+
+    def test_places(self):
+        """The places come with the events of the moment at which the CPU fell asleep, and each place only once"""
+        joined = task_memory(1, blink=4, wait=3, done_a=1, done_b=0, leaf_b=3)
+        result = self.trace(task_memory(0, blink=3) | joined)
+        self.assertEqual(self.look(result), [POOL, POOL + 96])
+        result.send_period(result.waiting.popleft(), 20_000)
+        self.assertEqual(self.sent(result), [("blink (1)", 20_000, self.TIMER), ("blink (2)", 20_000, self.JOIN)])
+        # The same place again, and a task which waits where the other one did
+        result.probe.memory.update(task_memory(0, blink=4, wait=3, done_a=1, done_b=0, leaf_b=3))
+        self.run_tasks(result, 0)
+        self.assertEqual(self.look(result), [POOL])
+        result.send_period(result.waiting.popleft(), 30_000)
+        self.assertEqual(self.sent(result), [("blink (1)", 30_000, self.JOIN)])
+        self.assertEqual(result.recording.places, [self.TIMER, self.JOIN])
+
+    def test_only_what_ran(self):
+        """A task is only read again after it was polled, and then with one read: the words which told its place the last time"""
+        joined = task_memory(1, blink=4, wait=3, done_a=1, done_b=0, leaf_b=3)
+        result = self.trace(task_memory(0, blink=3) | joined)
+        self.look(result)
+        self.run_tasks(result)
+        self.assertEqual(self.look(result), [])
+        self.run_tasks(result, 1)
+        reads = result.probe.reads
+        self.assertEqual(self.look(result), [POOL + 96])
+        self.assertEqual(result.probe.reads - reads, 1)
+
+    def test_after_the_events_were_sent(self):
+        """The moment of a look during a sleep whose events are already on the page is the end of these"""
+        result = self.trace(task_memory(0, blink=3))
+        result.send_period(result.waiting.popleft(), 20_000)
+        self.look(result)
+        self.assertEqual(self.sent(result), [("blink (1)", 20_000, self.TIMER)])
+
+    def test_task_which_runs_meanwhile(self):
+        """A task which was polled during the look may have been read in the middle of that: only the other one counts"""
+        result = self.trace(task_memory(0, blink=3) | task_memory(1, blink=3))
+        self.assertEqual(self.look(result, during=[1]), [POOL, POOL + 96])
+        result.send_period(result.waiting.popleft(), 20_000)
+        self.assertEqual(self.sent(result), [("blink (1)", 20_000, self.TIMER)])
+        # It's read again the next time
+        self.assertEqual(self.look(result), [POOL + 96])
+        # Not before the words of that time were read
+        self.run_tasks(result, 0)
+        result.looks = result.look(0)
+        result.watched = 4
+        result.keep_places()
+        self.assertIsNotNone(result.looks)
+        self.assertIsNone(result.look(1))
+
+    def test_nothing_while_a_task_runs(self):
+        result = self.trace(task_memory(0, blink=3))
+        result.decode(self.T.WAKE_UP << 28 | 1 << 20 | 100)
+        result.decode(self.T.TASK_START << 28 | 0 << 20 | 100)
+        self.assertIsNone(result.look(0))
+
+    def test_missing_words(self):
+        """Any task may have run in the words which were lost"""
+        result = self.trace(task_memory(0, blink=3) | task_memory(1, blink=3))
+        self.look(result)
+        result.looks = result.look(0)
+        result.cut()
+        result.keep_places()
+        self.assertIsNone(result.looks)
+        self.assertEqual(list(result.unread), [POOL, POOL + 96])
+        # Nothing before the next time stamp
+        self.assertIsNone(result.look(0))
+
+    def test_chip_which_slept(self):
+        """The memory of an EFM32PG1B is 0 in EM2 and EM3. If the chip really slept during the look, then nothing of it counts"""
+        for due, kept in ((0, 1), (10_000, 0)):
+            result = self.trace(task_memory(0, blink=3))
+            result.due = due
+            result.looks = result.look(0)
+            result.watched = 2
+            self.run_tasks(result, wake_up=self.T.WAKE_UP_DEEP)
+            result.keep_places()
+            self.assertEqual(len(result.lanes), kept)
+
+    def test_rows(self):
+        """A task which waits gets a row, also if it never runs. One which has ended, or was never spawned, only has its own"""
+        result = self.trace(task_memory(0, blink=1) | task_memory(1, poll=0))
+        self.look(result)
+        self.assertEqual(result.lanes, {})
+        result = self.trace(task_memory(0, blink=3))
+        result.task_lane(0)
+        result.probe.memory.update(task_memory(0, blink=1))
+        self.look(result)
+        result.send_period(result.waiting.popleft(), 20_000)
+        self.assertEqual(self.sent(result), [("blink (1)", 20_000, "has ended")])
+
+    def test_words(self):
+        self.assertEqual(live.spans([]), [])
+        # What is up to 24 bytes apart is faster as one read
+        self.assertEqual(live.spans({0x100, 0x104, 0x11C, 0x200, 0x138}), [(0x100, 8), (0x138, 1), (0x200, 1)])
+        name = "core::future::poll_fn::PollFn<embassy_sync::signal::{impl#2}::wait::{closure_env#0}>"
+        self.assertEqual(live.brief(name), "PollFn<signal::wait>")
+        self.assertEqual(live.brief("app::buttons::ReceiveFuture<app::raw::Mutex, app::Event, 8>"), "ReceiveFuture<Mutex, Event, 8>")
+        self.assertEqual(live.brief("Select"), "Select")
+
+    def test_short(self):
+        """The line which stands for a place is the innermost one of the program itself, as long as there is only one"""
+        wait = waits.Wait
+
+        def short(place):
+            return live.Trace.describe(place)["short"]
+
+        hal = wait("/home/me/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/hal-0.2.0/src/gpio/exti.rs", 391, "ExtiFuture", [])
+        inner = wait("/work/app/src/buttons/mod.rs", 25, None, [hal])
+        self.assertEqual(short(wait("/work/app/src/board.rs", 68, None, [inner])), "buttons/mod.rs:25")
+        self.assertEqual(short(wait("/work/app/src/board.rs", 68, None, [hal])), "board.rs:68")
+        both = wait("/work/app/src/board.rs", 68, "Select", [inner, wait("/work/app/src/board.rs", 70, "Timer", [])])
+        self.assertEqual(short(both), "board.rs:68")
+
+    def test_page_which_is_opened_later(self):
+        """It gets all the places, and for each row the last one whose message is gone"""
+        recording = live.Recording()
+        first, second = recording.add_place("has ended"), recording.add_place(self.TIMER)
+        self.assertEqual((first, second, recording.add_place("has ended")), (0, 1, 0))
+        recording.add({"waits": [[4, 100, first], [5, 100, second]]})
+        recording.add({"waits": [[4, 200, second]]})
+        start = json.loads(next(recording.follow())[0])
+        self.assertEqual((start["places"], start["waits"]), (["has ended", self.TIMER], []))
+        recording.clear()
+        start = json.loads(next(recording.follow())[0])
+        self.assertEqual(sorted(start["waits"]), [[4, 200, second], [5, 100, second]])
 
 
 if __name__ == "__main__":
