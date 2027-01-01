@@ -137,7 +137,7 @@ mod trace {
     }
 
     unsafe extern "C" {
-        #[link_name = "EFM32_S1_HAL_TRACE_V5"]
+        #[link_name = "EFM32_S1_HAL_TRACE_V6"]
         static HEADER: Header;
     }
 
@@ -158,6 +158,9 @@ mod trace {
     pub const BLOCKERS: u32 = 10;
     pub const BLOCKER: u32 = 11;
     pub const SLEEP_DEEP: u32 = 12;
+    /// A handler or a poll which wrote nothing else: the word of its start, which its end has changed
+    pub const INTERRUPT: u32 = 13;
+    pub const TASK: u32 = 14;
 
     /// The newest word of the buffer, as it is
     pub fn last_word() -> u32 {
@@ -192,10 +195,11 @@ mod trace {
         pub blockers: [u32; 4],
     }
 
-    /// The events in the buffer, from the first one on whose time is known
+    /// The events in the buffer, from the first one on whose time is known. The word for a whole handler or poll is two
+    /// of them, its start and its end
     pub fn events() -> impl Iterator<Item = Event> {
         let (mut stamp, mut tick, mut blockers) = (None, None, [0; 4]);
-        words().filter_map(move |(kind, value)| {
+        let events = words().map(move |(kind, value)| {
             match kind {
                 STAMP => (stamp, tick, blockers) = (Some(value), None, [0; 4]),
                 TICK => tick = Some(value),
@@ -203,11 +207,21 @@ mod trace {
                 _ => {}
             }
             if matches!(kind, STAMP | TICK | BLOCKERS) {
-                return None;
+                return [None, None];
             }
             let (id, time) = (value >> 20, value & 0xF_FFFF);
-            let now = stamp?.wrapping_add(time);
-            stamp = Some(now);
+            // How long it took is above the time of its start
+            let (kind, time, took) = match kind {
+                INTERRUPT => (INTERRUPT_START, time & 0x1FFF, Some(time >> 13)),
+                TASK => (TASK_START, time & 0x1FFF, Some(time >> 13)),
+                _ => (kind, time, None),
+            };
+            let Some(before) = stamp else {
+                return [None, None];
+            };
+            let now = before.wrapping_add(time);
+            // The next event counts from its end
+            stamp = Some(now.wrapping_add(took.unwrap_or(0)));
             let value = match kind {
                 WAKE_UP | WAKE_UP_DEEP | SLEEP | SLEEP_DEEP => {
                     // Each one counts from the one before
@@ -228,13 +242,25 @@ mod trace {
                 }
                 _ => defmt::panic!("word of the kind {}", kind),
             };
-            Some(Event {
+            let event = Event {
                 cycles: now.wrapping_mul(16),
                 kind,
                 value,
                 blockers,
-            })
-        })
+            };
+            let end = took.map(|took| Event {
+                cycles: now.wrapping_add(took).wrapping_mul(16),
+                kind: kind + 1,
+                ..event
+            });
+            [Some(event), end]
+        });
+        events.flatten().flatten()
+    }
+
+    /// How many words of this kind are in the buffer
+    pub fn count(kind: u32) -> usize {
+        words().filter(|word| word.0 == kind).count()
     }
 }
 
@@ -498,7 +524,7 @@ mod tests {
             set_deep_sleep(false);
 
             let header = trace::header();
-            assert_eq!(header.magic.load(Relaxed), 0x7ACE_0005);
+            assert_eq!(header.magic.load(Relaxed), 0x7ACE_0006);
             assert_eq!(header.tick_hz.load(Relaxed) as u64, embassy_time::TICK_HZ);
             let core_clock = header.core_clock.load(Relaxed);
             let written = header.written.load(Relaxed);
@@ -608,6 +634,10 @@ mod tests {
             assert_eq!(trace::events().filter(is_sleep).count(), 1);
             let starts = trace::events().filter(|event| event.kind == trace::TASK_START);
             assert_eq!(starts.count(), 20);
+            // A poll which writes nothing else is one word: the one of its start, which its end has changed. Not the
+            // one in which the trace has started, whose start isn't there, nor this one, which hasn't ended
+            let words = [trace::TASK, trace::TASK_START, trace::TASK_END];
+            assert_eq!(words.map(trace::count), [19, 1, 1]);
         }
     }
 
@@ -669,7 +699,7 @@ mod tests {
 
     /// Whatever starts is in the trace from then on: somebody who looks at the trace of a program which hangs in an
     /// interrupt handler or in a task finds that one as the last thing which has started. So a handler has a word when
-    /// it starts and one when it ends, and so has a poll of a task
+    /// it starts, and so has a poll of a task. Only its end makes one word of the two, if it can
     #[test]
     #[cfg(all(feature = "profile-trace", feature = "profile-interrupts"))]
     #[timeout(5)]
@@ -684,7 +714,7 @@ mod tests {
             profile::start_trace(&TRACE);
             Timer::after_millis(50).await;
             // This poll is in the trace before it ends
-            let polls = [trace::TASK_START, trace::TASK_END];
+            let polls = [trace::TASK_START, trace::TASK_END, trace::TASK];
             let tasks = trace::words().filter(|word| polls.contains(&word.0));
             assert_eq!(unwrap!(tasks.last()).0, trace::TASK_START);
 
@@ -728,6 +758,12 @@ mod tests {
             info!("{} interrupts, {} from sleep", count, from_sleep);
             assert!((5..=7).contains(&count));
             assert!(from_sleep >= 4);
+            // The end of a short handler changes the word of its start into the one for both, so that the probe has one
+            // word less to read. A longer one doesn't fit there, and its end has its own word
+            let whole = trace::words()
+                .filter(|&(kind, value)| kind == trace::INTERRUPT && value >> 20 == rtcc)
+                .count();
+            assert_eq!(whole, if mode == TICK_LOOKS { count } else { 0 });
         }
     }
 
@@ -818,17 +854,18 @@ mod tests {
         static TRACE: profile::TraceBuffer<20> = profile::TraceBuffer::new();
         profile::start_trace(&TRACE);
         assert_eq!(trace::header().capacity.load(Relaxed), 16);
-        for n in 0..8 {
-            // Each wake-up takes 4 to 6 words. The last two have the time
-            trace::header().sync.store((n >= 6) as u32, Relaxed);
+        for n in 0..12 {
+            // Each wake-up takes 3 to 6 words. The last two have the time
+            trace::header().sync.store((n >= 10) as u32, Relaxed);
             Timer::after_millis(2).await;
         }
         assert!(trace::header().written.load(Relaxed) > 30);
         assert_eq!(trace::words().count(), 16);
 
+        // A word can be two events
         let count = trace::events().count();
         info!("{} events", count);
-        assert!((4..=14).contains(&count));
+        assert!((4..=28).contains(&count));
         let first = unwrap!(trace::events().next());
         assert_eq!(unwrap!(trace::events().last()).kind, trace::TASK_START);
         let mut last = 0;

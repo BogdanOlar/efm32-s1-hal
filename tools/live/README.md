@@ -136,8 +136,8 @@ profile::start_trace(&TRACE);
   The rows under "Keeps it in EM1" show from when to when each of them needs the clocks, also while the CPU is active. So the chip
   sleeps in EM1 wherever one of these rows has a bar, and they also tell how long a transfer takes. A program can ask for the same
   with `emu::blockers()`.
-- **Buffer:** an event takes a word of 4 bytes, and a wake-up in which one task runs takes about 4 words, and two more for each
-  interrupt. The length is a power of two. The script reads the buffer at least twice per second, if the CPU wakes up that often,
+- **Buffer:** an event takes a word of 4 bytes, and a wake-up in which one task runs takes 3 or 4 words, and one or two more for
+  each interrupt. The length is a power of two. The script reads the buffer at least twice per second, if the CPU wakes up that often,
   and more often if it fills up faster. If the page says that the buffer is too small, make it larger.
 - **Busy programs:** the debug probe reads about 15 000 words per second. A program which writes more than that for longer loses
   events, whatever the size of the buffer is, and the page says so.

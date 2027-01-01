@@ -41,8 +41,19 @@ impl interrupt::typelevel::Handler<interrupt::typelevel::CRYOTIMER> for CountHan
     }
 }
 
+/// Also starts and stops to keep the chip in EM1, which a trace records
+struct GuardHandler;
+
+impl interrupt::typelevel::Handler<interrupt::typelevel::PCNT0> for GuardHandler {
+    unsafe fn on_interrupt() {
+        INTERRUPTS.fetch_add(1, Relaxed);
+        drop(WakeGuard::new());
+    }
+}
+
 bind_interrupts!(struct Irqs {
     CRYOTIMER => CountHandler;
+    PCNT0 => GuardHandler;
 });
 
 static IS_YIELDING: AtomicBool = AtomicBool::new(false);
@@ -140,6 +151,15 @@ fn interrupt() {
     assert!(INTERRUPTS.load(Relaxed) == before + 1);
 }
 
+/// An interrupt whose handler also starts and stops to keep the chip in EM1
+#[inline(always)]
+fn busy_interrupt() {
+    let before = INTERRUPTS.load(Relaxed);
+    NVIC::pend(pac::Interrupt::PCNT0);
+    cortex_m::asm::isb();
+    assert!(INTERRUPTS.load(Relaxed) == before + 1);
+}
+
 /// What a program does all the time, in cycles
 #[derive(Clone, Copy)]
 struct Cycles {
@@ -155,6 +175,9 @@ struct Cycles {
     interrupt: u32,
     /// Something starts to keep the chip in EM1, and stops
     guard: u32,
+    /// An interrupt during a task whose handler does that
+    #[cfg_attr(not(feature = "_profile"), allow(dead_code))]
+    busy_interrupt: u32,
 }
 
 impl Cycles {
@@ -166,6 +189,8 @@ impl Cycles {
         task: chip::TASK_CYCLES,
         interrupt: chip::INTERRUPT_CYCLES,
         guard: chip::GUARD_CYCLES,
+        // Only compared with the other ones of the same build
+        busy_interrupt: 0,
     };
 
     async fn measure() -> Self {
@@ -195,6 +220,7 @@ impl Cycles {
             task: both.saturating_sub(one),
             interrupt: fewest(interrupt),
             guard: fewest(|| drop(WakeGuard::new())),
+            busy_interrupt: fewest(busy_interrupt),
         }
     }
 
@@ -208,6 +234,7 @@ impl Cycles {
             task: self.task.saturating_sub(base.task),
             interrupt: self.interrupt.saturating_sub(base.interrupt),
             guard: self.guard.saturating_sub(base.guard),
+            busy_interrupt: self.busy_interrupt,
         }
     }
 }
@@ -297,9 +324,9 @@ mod documented {
         (true, false, false) => Row { wake_up: [290, 290], task: [70, 70], interrupt: [125, 125] },
         (false, true, false) => Row { wake_up: [280, 280], task: [165, 165], interrupt: [0, 0] },
         (true, true, false) => Row { wake_up: [430, 430], task: [200, 200], interrupt: [125, 125] },
-        (false, false, true) => Row { wake_up: [470, 660], task: [165, 215], interrupt: [115, 165] },
-        (true, false, true) => Row { wake_up: [500, 690], task: [170, 225], interrupt: [145, 200] },
-        (false, true, true) => Row { wake_up: [515, 705], task: [205, 260], interrupt: [115, 165] },
+        (false, false, true) => Row { wake_up: [470, 660], task: [165, 220], interrupt: [115, 175] },
+        (true, false, true) => Row { wake_up: [500, 690], task: [170, 230], interrupt: [145, 205] },
+        (false, true, true) => Row { wake_up: [515, 705], task: [205, 260], interrupt: [115, 175] },
         (true, true, true) => Row { wake_up: [550, 750], task: [220, 275], interrupt: [140, 200] },
     };
 
@@ -320,6 +347,9 @@ mod documented {
     /// Something starts or stops to keep the chip in EM1, which only `profile-trace` wants to know: without a trace, and
     /// the range while one runs
     pub const BLOCKER: Option<(u32, [u32; 2])> = if TRACE { Some((17, [88, 90])) } else { None };
+    /// The end of a handler whose word can't be the one of its start too, since something else was written in between,
+    /// takes this much more while a trace runs: the range
+    pub const OWN_END: [u32; 2] = [40, 65];
     /// The range of the longest time with the interrupts off
     pub const INTERRUPTS_OFF: [[u32; 2]; 2] = if TASKS || TRACE {
         [[220, 315], [375, 415]]
@@ -425,6 +455,13 @@ async fn check(checks: &mut Checks, phase: &'static str, is_tracing: bool) {
             checks.log("interrupt_asleep", asleep);
         }
     }
+    // What a handler which writes to the trace itself takes more than an empty one and what it does together: its end
+    // has its own word then
+    let own_end = (cycles.busy_interrupt).saturating_sub(cycles.interrupt + cycles.guard);
+    match INTERRUPTS && is_tracing {
+        true => checks.between("own_end", own_end, OWN_END),
+        false => checks.log("own_end", own_end),
+    }
     // The start and the stop
     let blocker = more.guard / 2;
     match (BLOCKER, is_tracing) {
@@ -443,8 +480,9 @@ mod tests {
     fn init() -> Peripherals {
         let p = testsuite::init();
         testsuite::enable_cycle_counter();
-        // SAFETY: its handler is bound, and no test needs a critical section which the interrupt would break
+        // SAFETY: their handlers are bound, and no test needs a critical section which the interrupts would break
         unsafe { NVIC::unmask(pac::Interrupt::CRYOTIMER) };
+        unsafe { NVIC::unmask(pac::Interrupt::PCNT0) };
         p
     }
 

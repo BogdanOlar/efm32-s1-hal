@@ -92,7 +92,7 @@ if this goes wrong?
   writes is missing for exactly the handler or the task which never ends, and the timeline then blames what ran before
   it: a handler which hangs looked like the task which it had interrupted.
 - **Fewer words never come from working out a start afterwards.** An end may be left out where the next word tells it
-  anyway. A start may not.
+  anyway, or change the word of its start into one for both, once it's there. A start may not wait for its end.
 - **A gap is shown as a gap**, see principle 4: somebody who doesn't know that events are missing draws the wrong
   conclusion from the ones which are there.
 - What has no hook can't follow this: an interrupt handler which isn't bound with `bind_interrupts!`, see [Gaps](#gaps).
@@ -207,13 +207,20 @@ handler and the task.
 ### The words of the trace
 
 The probe reads about 60 µs for each word, so the number of words is what limits the trace, more than the cycles which a
-word costs the program. Format 4, of 2026-12-31, had fewer of them for the same events, and format 5, of 2027-01-01,
-took one of its savings back:
+word costs the program. Format 4, of 2026-12-31, had fewer of them for the same events, format 5, of 2027-01-01,
+took one of its savings back, and format 6, of the same day, got it again in another way:
 
 - **An interrupt handler has a word when it starts and one when it ends**, as a poll of a task has. In format 4 it was
   one word, which the end wrote, with the time for which the handler ran: a word less for each interrupt, and no trace
   of a handler which never ends. That's against [principle 5](#5-the-timeline-leads-to-an-action-decided),
   which that format led to. A test lets a handler look at the trace while it runs: the newest word is its own start.
+- **The end of a handler or of a poll makes one word of the two, if it can** (format 6). The start has its word when
+  it happens, as the principle wants it. The hook at the end then looks whether that word is still the newest one of
+  the trace. If it is, and the handler or the poll took no longer than 2032 cycles, it changes that word into one of
+  another kind, which stands for both: the 20 bits of the time are 13 for the start and 7 for how long it took. If
+  something else was written in between, or if it took longer, the end has its own word, as before. A change of a
+  word is a single store, so the probe reads either the start or the whole. The script reads a start which was the
+  newest word again the next time, since it may have changed. What never ends stays a start.
 - **What keeps the chip in EM1 comes as a whole only with a time stamp**, which is when the script knows nothing: at the
   start, and after it has lost words. After that, each start and stop has its event, and the script follows them. Before,
   the program also wrote the words which had changed at each sleep, and had to look whether they had.
@@ -222,11 +229,14 @@ took one of its savings back:
 - **The ticks of a sleep and of a wake-up count from the one before**, and no longer from the last word with a whole
   tick, which then came every 256 ticks.
 
-A wake-up for one task takes 4 words, and 6 if an interrupt handler has woken up the task: the time driver's own
-handler is one of these. With format 4 the demo wrote 1940 words per second on the EFM32PG1B kit and 1560 on the
+A wake-up for one task takes 3 or 4 words, and 4 to 6 if an interrupt handler has woken up the task: the time driver's
+own handler is one of these. With format 4 the demo wrote 1940 words per second on the EFM32PG1B kit and 1560 on the
 EFM32GG11B kit, of 3300 and 2900 before. With format 5 it wrote 2340 and 1845, of which 367 and 292 were the starts of its
-interrupt handlers. Since the SPI over DMA has one interrupt and one user of EM1 for a transfer, it's 1920 and 1790,
-and nothing was lost in 53 and 55 s.
+interrupt handlers. Since the SPI over DMA has one interrupt and one user of EM1 for a transfer, it was 1920 and 1790.
+With format 6 it's 1590 and 1320: on the EFM32PG1B kit, 76 % of the handlers and 41 % of the polls are one word, and
+on the other one all the handlers and 64 % of the polls. The other handlers stop a timer, which is an event between
+their start and their end, and the other polls start a transfer, are interrupted, or take longer, such as the ones
+which draw. Nothing was lost in 53 and 70 s.
 
 ### What it costs
 
@@ -252,13 +262,13 @@ build, see [below](#in-a-real-program). The RAM comes without the buffer of the 
 | `profile-stats`                                            | 285               | 350    | 310                | 410    | 0.9 KB | 68 bytes  |
 | `profile-tasks`                                            | 275               | 320    | 300                | 390    | 1.0 KB | 420 bytes |
 | `profile-stats`, `profile-tasks`                           | 425               | 525    | 440                | 595    | 1.9 KB | 464 bytes |
-| `profile-trace`, not started                               | 470               | 590    | 510                | 680    | 2.1 KB | 248 bytes |
-| `profile-trace`, running                                   | 655               | 795    | 705                | 930    | 2.1 KB | 248 bytes |
-| `profile-stats`, `profile-trace`, running                  | 690               | 835    | 740                | 930    | 2.5 KB | 296 bytes |
-| `profile-tasks`, `profile-trace`, running                  | 705               | 880    | 760                | 990    | 2.7 KB | 576 bytes |
-| `profile-stats`, `profile-tasks`, `profile-trace`, running | 750               | 920    | 830                | 1065   | 3.1 KB | 624 bytes |
-| `profile`, trace not started                               | 600               | 740    | 665                | 870    | 4.0 KB | 624 bytes |
-| `profile`, trace running                                   | 795               | 980    | 870                | 1120   | 4.0 KB | 624 bytes |
+| `profile-trace`, not started                               | 470               | 590    | 510                | 680    | 2.2 KB | 248 bytes |
+| `profile-trace`, running                                   | 655               | 795    | 705                | 930    | 2.2 KB | 248 bytes |
+| `profile-stats`, `profile-trace`, running                  | 690               | 835    | 740                | 930    | 2.6 KB | 296 bytes |
+| `profile-tasks`, `profile-trace`, running                  | 705               | 880    | 760                | 990    | 2.8 KB | 576 bytes |
+| `profile-stats`, `profile-tasks`, `profile-trace`, running | 750               | 920    | 830                | 1065   | 3.2 KB | 624 bytes |
+| `profile`, trace not started                               | 600               | 740    | 665                | 870    | 4.1 KB | 624 bytes |
+| `profile`, trace running                                   | 795               | 980    | 870                | 1120   | 4.1 KB | 624 bytes |
 | `profile-interrupts` alone                                 | 30                | 50     | 30                 | 90     | none   | none      |
 
 Until that day, the hooks counted every poll of the executor as a wake-up and a sleep, also the one without a task. A
@@ -275,20 +285,24 @@ while a trace runs, with all the parts.
 A wake-up from EM2 or EM3 takes up to 135 cycles more than one from EM1 with `profile-stats`, which then reads the time
 driver for the length of the sleep (up to 195 on the EFM32GG11B at 50 MHz). Without it, there is no difference.
 
-`profile-interrupts` adds up to 60 cycles to a wake-up, and 0.5 to 0.9 KB of flash, depending on the other parts. Next to
+`profile-interrupts` adds up to 60 cycles to a wake-up, and 0.5 to 0.8 KB of flash, depending on the other parts. Next to
 `profile-tasks` alone it adds nothing. For each interrupt whose handler is bound, during a task:
 
 | With                                    | EFM32PG1B, 19 MHz | 40 MHz | EFM32GG11B, 19 MHz | 50 MHz |
 |-----------------------------------------|-------------------|--------|--------------------|--------|
 | `profile-stats`                         | 125               | 125    | 130                | 165    |
 | `profile-stats`, `profile-tasks`        | 125               | 130    | 130                | 165    |
-| `profile-trace`, running                | 165               | 190    | 170                | 215    |
-| `profile-stats`, `profile-trace`        | 200               | 210    | 205                | 255    |
-| `profile`, trace not started            | 140               | 145    | 150                | 190    |
-| `profile`, trace running                | 200               | 205    | 205                | 250    |
+| `profile-trace`, running                | 175               | 205    | 180                | 225    |
+| `profile-stats`, `profile-trace`        | 205               | 210    | 210                | 265    |
+| `profile`, trace not started            | 140               | 150    | 150                | 190    |
+| `profile`, trace running                | 200               | 210    | 210                | 255    |
 
-That's with a word for the start of a handler and one for its end. With the single word of format 4, the last row was
-175, 180, 185 and 230, and with format 3, which also had two words, 210, 230, 220 and 280.
+That's for a handler whose end makes one word of its start, as most do since format 6. One whose end has its own word,
+since it took longer than 2032 cycles or wrote something else to the trace, takes 40 to 65 cycles more in the first
+column, and up to 85 in the other ones. So does such a poll of a task. Without a running trace there is no
+difference. With the two words of format 5, the last row was 200, 205, 205 and 250 for every handler, with the single
+word of format 4, which the end wrote, 175, 180, 185 and 230, and with format 3, which also had two words, 210, 230,
+220 and 280.
 
 An interrupt which wakes up the CPU takes more than that, since the wake-up and the next sleep are accounted in it: 80
 cycles more with `profile-stats`, 160 with `profile`, and 270 while a trace runs (EFM32PG1B at 19 MHz, and up to 360 on
@@ -353,11 +367,11 @@ does with the HAL. Since 2026-12-31 it has a feature for each part, a report of 
 | `profile-stats`                                   | 0.9 KB         | 1.1 KB     | 2.6 KB                   | 68 bytes  |
 | `profile-tasks`                                   | 1.0 KB         | 1.4 KB     |                          | 420 bytes |
 | `profile-stats`, `profile-tasks`                  | 1.9 KB         | 2.4 KB     | 4.1 KB                   | 464 bytes |
-| `profile-trace`                                   | 2.1 KB         | 3.9 KB     |                          | 248 bytes |
-| `profile-stats`, `profile-trace`                  | 2.5 KB         | 4.3 KB     | 4.3 KB                   | 296 bytes |
-| `profile-tasks`, `profile-trace`                  | 2.7 KB         | 4.8 KB     |                          | 576 bytes |
-| `profile-stats`, `profile-tasks`, `profile-trace` | 3.1 KB         | 5.3 KB     | 5.4 KB                   | 624 bytes |
-| `profile`                                         | 4.0 KB         | 6.2 KB     | 6.3 KB                   | 624 bytes |
+| `profile-trace`                                   | 2.2 KB         | 4.0 KB     |                          | 248 bytes |
+| `profile-stats`, `profile-trace`                  | 2.6 KB         | 4.4 KB     | 4.4 KB                   | 296 bytes |
+| `profile-tasks`, `profile-trace`                  | 2.8 KB         | 4.9 KB     |                          | 576 bytes |
+| `profile-stats`, `profile-tasks`, `profile-trace` | 3.2 KB         | 5.4 KB     | 5.5 KB                   | 624 bytes |
+| `profile`                                         | 4.1 KB         | 6.2 KB     | 6.3 KB                   | 624 bytes |
 | `profile-interrupts` alone                        | none           | none       |                          | none      |
 
 - Before the hooks got cheaper on 2026-12-31, the release build had 0.8, 1.2, 1.7, 3.3, 4.0, 4.3, 4.7 and 6.1 KB in
@@ -367,8 +381,10 @@ does with the HAL. Since 2026-12-31 it has a feature for each part, a report of 
   large as when built for size. It was 2.5 times as large before `record` got its rare path as a function of its own.
 - The blinky gave the same RAM to within 4 bytes, and up to 0.6 KB more flash, with the hooks of before: the numbers
   hold for two programs. Not measured again.
-- `profile-interrupts` adds 0.5 to 0.9 KB in the release build, and 0.5 to 1.7 KB in the dev build. Next to
-  `profile-tasks` alone, and by itself, it adds nothing.
+- `profile-interrupts` adds 0.5 to 0.8 KB in both builds. Next to `profile-tasks` alone, and by itself, it adds
+  nothing.
+- Format 6 of the trace, in which an end can change the word of its start, added 0.1 KB to the rows with the trace.
+  With format 4 they had 2.1, 2.5, 2.7, 3.1 and 4.0 KB in the release build.
 - The report itself, with its task and its logs, is 1.7 to 2.3 KB and 64 bytes of RAM.
 - On the SLSTK3701A, the parts with the trace need 0.8 to 0.9 KB more, and the rest the same.
 
@@ -431,8 +447,8 @@ Where the code doesn't follow the principles yet:
   Tier 0 has no answer for the questions about the interrupts, about a section of the code, and about late tasks.
 - **Principle 4.** The timeline loses events when the computer is slow. A demo program with seven tasks, a display and touch
   pads wrote 2900 to 3400 words per second into a buffer of 1024: that's 0.3 s of room. On an idle computer, five runs of 40
-  to 85 s lost nothing. With all of its cores busy, a run of 42 s had two gaps. Since 2027-01-01 it writes 1790 to 1920
-  words, which leaves 0.55 s, and wasn't tried with a busy computer again. The gaps are shown, but the user can't
+  to 85 s lost nothing. With all of its cores busy, a run of 42 s had two gaps. Since 2027-01-01 it writes 1320 to 1590
+  words, which leaves 0.65 to 0.8 s, and wasn't tried with a busy computer again. The gaps are shown, but the user can't
   choose to wait instead.
 - **Principle 5.** An interrupt handler which isn't bound with `bind_interrupts!` has no hook. If one never ends, the
   timeline shows what was there before it: the task which it has interrupted, or a sleep which doesn't end. The same
@@ -481,11 +497,28 @@ None of these is decided. Each has a recommendation, which is only that.
   format 4, and 1790 instead of 1845 on the other one: 395 instead of 585 starts and stops, and 262 instead of 367
   interrupts. Its tasks are polled as often as before: the second interrupt mostly came while the task was already on
   its way.
-- To try after these: the hook at the start of a handler writes its word as open, and the hook at its end completes
-  that word in place, with the time which the handler took, if nothing else was written since. Otherwise it writes the
-  word of the end, as now. The script reads an open word at the end of what it has read again the next time. That
-  follows principle 5, and a handler which does nothing to the trace takes one word. The same could work for a short
-  poll of a task. Only worth its code if most handlers end up as one word: to be measured with the demo.
+- The experiment after these, format 6, done on 2027-01-01: the hook at the end of a handler or of a poll changes the
+  word of its start into one for the whole of it, with the time which it took, if that word is still the newest one
+  and the time fits (up to 2032 cycles, and a start up to 131 056 cycles after the word before). Otherwise it writes
+  the word of the end, as before. The start is still written when it happens, so a handler or a task which never ends
+  is in the timeline as before: that's principle 5. The script reads a start which is the newest word again the next
+  time.
+- Counted before the code was written, in the words of a run of the demo on each kit (45 s): the end is the next word
+  after the start for 76 % of the handlers on the EFM32PG1B kit and for all of them on the other one, and for 48 and
+  65 % of the polls. The other handlers stop something which keeps the chip in EM1, and the other polls start one or
+  are interrupted. All of these handlers fit, and 41 and 65 % of the polls: the other 7 % on the EFM32PG1B kit take
+  3.6 ms. That would be 18 and 27 % of the words.
+- And so it came: 1590 instead of 1930 words in a second on the EFM32PG1B kit, and 1320 instead of 1795 on the other
+  one, with the same rows on the page, bar for bar. The cycles: a handler or a poll whose end changes the word costs
+  what it did with format 5, to within 10 cycles, and one whose end has its own word 40 to 65 more (EFM32PG1B, 19 MHz),
+  for the look at the newest word which didn't help. That's 24 % of the demo's handlers and 59 % of its polls on the
+  EFM32PG1B kit: about 15 000 cycles in a second, 0.04 % of the time, for 340 words fewer, which the probe reads for
+  20 ms. Three shapes of the hook were measured. With the end's own word written inline too, every hook of an end
+  took 10 to 15 cycles more, also with no trace at all: a hook has enough to keep in its registers. So that path is a
+  function of its own, and a program without a running trace pays nothing for this.
+- In 60 s of the demo on the EFM32GG11B kit, the script read a start again 24 times. None of them had changed: each
+  was a poll of several ms, which had its own end. The script mostly reads when the CPU sleeps, so the case that a
+  short handler ends between two reads is rare. Only the tests of the script cover it.
 - Dropped for principle 5: one word for a poll of a task, which its end writes. It would have saved 300 words in a
   second on each kit.
 - The own path of the trace, without what the counters need, isn't started.
@@ -511,9 +544,9 @@ None of these is decided. Each has a recommendation, which is only that.
   apart (the executor polls once more without a task), and which the script joins anyway. They are gone since
   2026-12-31, without a new format: the demo then wrote 2400 instead of 3300 words per second on the EFM32PG1B kit, and
   1900 instead of 2900 on the other one. Since format 4, of the same day, nothing is written for what keeps the chip in
-  EM1 at a sleep. With format 5, and with one interrupt and one user of EM1 for a transfer of the SPI over DMA, it's
-  1920 and 1790 words: 690 and 620 for the tasks, 395 and 90 for the starts and stops of what keeps the chip in EM1,
-  525 and 555 for the interrupts, and 255 and 460 for the sleeps.
+  EM1 at a sleep. With format 6, and with one interrupt and one user of EM1 for a transfer of the SPI over DMA, it's
+  1590 and 1320 words: 550 and 420 for the tasks, 395 and 90 for the starts and stops of what keeps the chip in EM1,
+  325 and 280 for the interrupts, and 255 and 460 for the sleeps.
 - A reader which is late less often: on the busy computer, it only tried again 60 to 90 ms after a read which had failed,
   and it spends a quarter of its time asking for the current. Its own process for the probe would take the page out of the way.
 - Waiting instead of losing, which the script turns on: the program then stops at a full buffer until it was read, as RTT does
@@ -617,3 +650,7 @@ something to learn from:
   in EM1 as its USART instead of as its two channels, and has one interrupt instead of two. The demo writes 1920 words
   in a second on the EFM32PG1B kit, which is what format 4 had reached by hiding the starts of the handlers, and 1790
   on the other one.
+- 2027-01-01: format 6. The end of a handler or of a poll changes the word of its start into one for both, if that's
+  still the newest word and it took no longer than 2032 cycles. The start is written when it happens, as principle 5
+  wants it, and the demo writes 1590 and 1320 words in a second, fewer than with format 4. Such an end costs what it
+  did before, and one which has its own word 40 to 65 cycles more.

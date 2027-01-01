@@ -14,6 +14,7 @@
 //! | `WakeUp`, `WakeUpDeep`, `Sleep`, `SleepDeep` | embassy ticks since the last of these, or the `Tick` | time since the last event |
 //! | `TaskStart`, `TaskEnd`                       | index of the task in [`Header::tasks`], or `255`     | the same                  |
 //! | `InterruptStart`, `InterruptEnd`             | number of the interrupt, or `255`                    | the same                  |
+//! | `Task`, `Interrupt`                          | the same as for their start                          | see below                 |
 //! | `Blocker`                                    | whether it starts, its word, and its bit there       | the same                  |
 //! | `Stamp`, `Tick`, `Blockers`                  | 28 bits: see [`Kind`]                                |                           |
 //!
@@ -26,6 +27,11 @@
 //! has its word from that moment on, and no word tells of a start afterwards: a task or an interrupt handler which never ends
 //! would be missing otherwise. Format 4 had one word for an interrupt handler, which its end wrote: a handler which hung
 //! looked like the task which it had interrupted.
+//!
+//! Most handlers and many polls are short, and write nothing else. So their end changes the word of their start, if that's
+//! still the newest one, into a `Task` or an `Interrupt`, which stands for both: the time from the event before to the
+//! start in the bits 0 to 12, and how long it took in the bits 13 to 19. If one of the two doesn't fit, or if there was
+//! another word since, the end has its own word. The script reads a start which is the newest word again the next time.
 
 use super::{MAX_TASKS, Profiler};
 use crate::emu;
@@ -35,8 +41,8 @@ use embassy_time_driver::{TICK_HZ, now};
 
 /// Buffer for [`start_trace`], with the last `N` words
 ///
-/// An event takes one word, which are 4 bytes, and some take a second one. A wake-up in which one task runs takes about 4
-/// words, and each interrupt two more.
+/// An event takes one word, which are 4 bytes, and some take a second one. A wake-up in which one task runs takes 3 or 4
+/// words, and each interrupt one or two more.
 /// `N` has to be a power of two. Of any other number, only the largest power of two in it is used. A buffer without a word
 /// doesn't build.
 pub struct TraceBuffer<const N: usize>([AtomicU32; N]);
@@ -140,6 +146,11 @@ pub(super) enum Kind {
     Blocker = 11,
     /// The CPU falls asleep, in EM2 or EM3: it waits for the script first, if that wants to read
     SleepDeep = 12,
+    /// A whole interrupt handler. It was an `InterruptStart` until the handler ended
+    #[cfg_attr(not(feature = "profile-interrupts"), allow(dead_code))]
+    Interrupt = 13,
+    /// A whole poll of a task. It was a `TaskStart` until the poll ended
+    Task = 14,
 }
 
 /// What the script needs to find and to understand the events
@@ -173,9 +184,9 @@ struct Header {
     tasks: [AtomicU32; MAX_TASKS],
 }
 
-const MAGIC: u32 = 0x7ACE_0005;
+const MAGIC: u32 = 0x7ACE_0006;
 
-#[unsafe(export_name = "EFM32_S1_HAL_TRACE_V5")]
+#[unsafe(export_name = "EFM32_S1_HAL_TRACE_V6")]
 static HEADER: Header = Header {
     magic: AtomicU32::new(0),
     events: AtomicPtr::new(core::ptr::null_mut()),
@@ -346,6 +357,12 @@ const TIME_BITS: u32 = 20;
 const MAX_ID: u32 = VALUE >> TIME_BITS;
 /// Bits of a word of the blockers, and position of its number
 const BLOCKER_BITS: u32 = 26;
+/// Bits of the time of a start in a word which also has how long it took, above them
+const START: u32 = (1 << START_BITS) - 1;
+const START_BITS: u32 = 13;
+/// Longest time which fits there, and its bits
+const MAX_TOOK: u32 = TIME >> START_BITS;
+const TOOK: u32 = MAX_TOOK << START_BITS;
 
 /// What the trace needs to know from its earlier words
 pub(super) struct State {
@@ -394,6 +411,47 @@ impl Profiler {
         self.state.stamp = stamp;
         self.push_stamp(stamp);
         self.push(kind, id.min(MAX_ID) << TIME_BITS);
+    }
+
+    /// Add the end of a poll or of an interrupt handler to the trace, at this value of the cycle counter: [`Kind::TaskEnd`]
+    /// or [`Kind::InterruptEnd`]
+    ///
+    /// If the word of its start is still the newest one, that becomes the word for the whole of it instead: the probe reads
+    /// one word less. Only the end does that, so whatever never ends still has its start in the trace.
+    #[inline]
+    pub(super) fn record_end(&mut self, count: u32, kind: Kind, id: u32) {
+        if !self.is_tracing() {
+            return;
+        }
+        let (start, whole) = match kind {
+            Kind::TaskEnd => (Kind::TaskStart, Kind::Task),
+            _ => (Kind::InterruptStart, Kind::Interrupt),
+        };
+        let stamp = count / CYCLES;
+        // Since the start, if that's the newest word
+        let took = stamp.wrapping_sub(self.state.stamp) & VALUE;
+        // The length is a power of two
+        let newest = HEADER.written.load(Relaxed).wrapping_sub(1) as usize;
+        if let Some(word) = self.trace.get(newest & self.trace.len().wrapping_sub(1)) {
+            let value = word.load(Relaxed);
+            let open = (start as u32) << 28 | id.min(MAX_ID) << TIME_BITS;
+            // Its kind, what it's about, and a time which leaves room: all at once
+            if value & !START == open && took <= MAX_TOOK {
+                let whole = (whole as u32) << 28 | value & (VALUE & !TOOK) | took << START_BITS;
+                // The probe reads either the start or this
+                word.store(whole, Relaxed);
+                self.state.stamp = stamp;
+                return;
+            }
+        }
+        self.record_own_end(count, kind, id)
+    }
+
+    /// The end of what wrote something else since its start, or took long. Not a part of each hook, which has enough
+    /// to keep in its registers
+    #[inline(never)]
+    fn record_own_end(&mut self, count: u32, kind: Kind, id: u32) {
+        self.record(count, kind, id)
     }
 
     /// Add [`Kind::WakeUp`], [`Kind::WakeUpDeep`], [`Kind::Sleep`] or [`Kind::SleepDeep`] to the trace, with the tick. Has

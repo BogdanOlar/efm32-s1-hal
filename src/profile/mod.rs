@@ -41,15 +41,15 @@
 //! | `profile-stats`                                   | 290       | 70                | 125          | 0.9 KB | 70 bytes  |
 //! | `profile-tasks`                                   | 280       | 165               | 0            | 1.0 KB | 420 bytes |
 //! | `profile-stats`, `profile-tasks`                  | 430       | 200               | 125          | 1.9 KB | 460 bytes |
-//! | `profile-trace`                                   | 470, 660  | 165, 215          | 115, 165     | 2.1 KB | 250 bytes |
-//! | `profile-stats`, `profile-trace`                  | 500, 690  | 170, 225          | 145, 200     | 2.5 KB | 300 bytes |
-//! | `profile-tasks`, `profile-trace`                  | 515, 705  | 205, 260          | 115, 165     | 2.7 KB | 580 bytes |
-//! | `profile-stats`, `profile-tasks`, `profile-trace` | 550, 750  | 220, 275          | 140, 200     | 3.1 KB | 620 bytes |
+//! | `profile-trace`                                   | 470, 660  | 165, 220          | 115, 175     | 2.2 KB | 250 bytes |
+//! | `profile-stats`, `profile-trace`                  | 500, 690  | 170, 230          | 145, 205     | 2.6 KB | 300 bytes |
+//! | `profile-tasks`, `profile-trace`                  | 515, 705  | 205, 260          | 115, 175     | 2.8 KB | 580 bytes |
+//! | `profile-stats`, `profile-tasks`, `profile-trace` | 550, 750  | 220, 275          | 140, 200     | 3.2 KB | 620 bytes |
 //!
 //! - The interrupts only cost something with `profile-interrupts`, and only the ones whose handler is bound with
 //!   [`bind_interrupts!`](crate::bind_interrupts). One which wakes up the CPU takes up to 160 cycles more, and up to 275
-//!   more while a trace runs. The feature itself adds up to 60 cycles to a wake-up, 0.5 to 0.9 KB of flash and 8 bytes of
-//!   RAM: `profile` has 4.0 KB. Without `profile-stats` and `profile-trace` it adds nothing, since only these two want to
+//!   more while a trace runs. The feature itself adds up to 60 cycles to a wake-up, 0.5 to 0.8 KB of flash and 8 bytes of
+//!   RAM: `profile` has 4.1 KB. Without `profile-stats` and `profile-trace` it adds nothing, since only these two want to
 //!   know when a handler runs.
 //! - A wake-up from EM2 or EM3 takes up to 135 cycles more with `profile-stats`, which then reads the time driver.
 //! - A task which another task has woken up, as after `yield_now`, is polled without a sleep before it, which costs less
@@ -62,6 +62,9 @@
 //!   for the divisions of 64 bits, and its own RAM.
 //! - Whenever something starts or stops to keep the chip in EM1, `profile-trace` takes about 20 cycles, and about 90
 //!   while a trace runs.
+//! - While a trace runs, the numbers of a task and of an interrupt are for a poll or a handler which is over within
+//!   2000 cycles and during which nothing else was written to the trace: these take one word of it. The other ones
+//!   take two, and 40 to 65 cycles more.
 //! - All of this runs with the interrupts off: for up to 80 cycles at once with `profile-stats` alone, up to 315 with the
 //!   other parts, and up to 415 while a trace runs. Without `profile-interrupts`, the handlers themselves aren't delayed.
 //! - With a wait state of the flash, the same code takes more cycles, and how many more also depends on where it ends up
@@ -678,7 +681,7 @@ impl Profiler {
         self.account(count);
 
         #[cfg(feature = "profile-trace")]
-        self.record(count, Kind::InterruptEnd, _number as u32);
+        self.record_end(count, Kind::InterruptEnd, _number as u32);
         self.interrupts = self.interrupts.saturating_sub(1);
         if !self.is_awake() {
             self.rest(count);
@@ -740,7 +743,7 @@ impl Profiler {
         #[cfg(feature = "profile-trace")]
         {
             let index = self.current_index();
-            self.record(count, Kind::TaskEnd, index);
+            self.record_end(count, Kind::TaskEnd, index);
         }
 
         #[cfg(feature = "profile-tasks")]

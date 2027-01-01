@@ -40,7 +40,7 @@ import webbrowser
 HISTORY = 600
 # The versions of the trace format which this script reads, see `src/profile/trace.rs`. A program with another one was built with
 # another version of the HAL, and needs the script of that version
-FORMATS = (5,)
+FORMATS = (6,)
 
 
 def main():
@@ -458,7 +458,7 @@ def host_time():
 class Program:
     """What the script needs from the ELF file"""
 
-    # Symbol of the header of the trace, which ends with the version of its format: `EFM32_S1_HAL_TRACE_V5`
+    # Symbol of the header of the trace, which ends with the version of its format: `EFM32_S1_HAL_TRACE_V6`
     TRACE = "EFM32_S1_HAL_TRACE"
 
     def __init__(self, elf):
@@ -558,14 +558,18 @@ class Trace:
     How long before is measured at a few wake-ups which aren't read. If there are none, then the script leaves some alone.
     """
 
-    MAGIC = 0x7ACE_0005
+    MAGIC = 0x7ACE_0006
     # Offsets of what is written to the header, and of what is only read once
     READ_AT, IS_NEW, SYNC, USARTS, READING, TASKS = 36, 40, 44, 48, 52, 56
     # Number of tasks which the program can tell apart, and what it writes for the other ones
     MAX_TASKS, OTHER_TASKS = 16, 255
     # What a word of the buffer is, in its upper 4 bits
     WAKE_UP, WAKE_UP_DEEP, SLEEP, TASK_START, TASK_END, INTERRUPT_START, INTERRUPT_END, STAMP, TICK, BLOCKERS, BLOCKER = range(1, 12)
-    SLEEP_DEEP = 12
+    SLEEP_DEEP, INTERRUPT, TASK = 12, 13, 14
+    # The words for a whole handler or poll, with their start and their end. They were the start until the end came
+    WHOLE = {INTERRUPT: (INTERRUPT_START, INTERRUPT_END), TASK: (TASK_START, TASK_END)}
+    # Where such a word has how long it took, above the time of its start, and the bits of that
+    TOOK, TOOK_BITS = 13, 0x7F
     # Word and bit of `emu::blockers` which stand for the guards: their word has their number, and their events the bit 0
     GUARD = (3, 0)
     # The time of the events counts this many cycles of the core clock at once
@@ -635,7 +639,8 @@ class Trace:
 
     def restart(self):
         """Forget everything about the program, which was started again"""
-        self.read = None
+        # Number of words which were read, and the newest one of them if it's a start: its end may still change it
+        self.read, self.open = None, None
         self.desynchronize()
         # Address of each task which ran so far, by its number in the events, and whether one of them is missing here
         self.tasks, self.has_new_task = [], False
@@ -812,7 +817,7 @@ class Trace:
             self.probe.write(self.program.trace + self.IS_NEW, 0)
             # What was before isn't interesting, since there are no samples of the current from that time. The last event tells
             # whether the CPU sleeps
-            self.read = max(written - 1, 0)
+            self.read, self.open = max(written - 1, 0), None
         if self.stamp is None:
             # The time stamp comes before the next event, which is after the ones which are read now
             self.probe.write(self.program.trace + self.SYNC, 1)
@@ -822,9 +827,11 @@ class Trace:
             finished = math.inf
             # Also wait for a task which still runs, unless the CPU didn't sleep the last time either
             while (self.read != written or not self.is_asleep) and host_time() < min(until, finished):
-                start = self.read % self.capacity
+                # Once more the start which was the newest word, if there is one
+                position = self.read if self.open is None else self.read - 1 & 0xFFFFFFFF
+                start = position % self.capacity
                 # The number of words is one of 32 bits, and the capacity a power of two
-                count = min(written - self.read & 0xFFFFFFFF, self.capacity - start, self.BLOCK)
+                count = min(written - position & 0xFFFFFFFF, self.capacity - start, self.BLOCK)
                 if count >= 64 and host_time() - self.current.last_poll > 3_000:
                     # The probe only keeps the newest samples, which are 25 ms, and a block of words takes up to 15 ms
                     self.current.poll()
@@ -840,13 +847,12 @@ class Trace:
                 # If the CPU falls asleep in between, the words from then on are 0, also the ones of the header
                 if magic != self.MAGIC or header[4] != self.tick_hz or header[7] != self.direction or 0 in words:
                     return False
-                if written - self.read & 0xFFFFFFFF > self.capacity:
+                if written - position & 0xFFFFFFFF > self.capacity:
                     # Some were overwritten meanwhile
                     self.lose(written)
                     break
-                for word in words:
-                    self.decode(word)
-                self.read = self.read + count & 0xFFFFFFFF
+                self.read = position + count & 0xFFFFFFFF
+                self.decode_all(words, self.read == written)
                 if self.has_new_task:
                     # While the CPU is awake. If it isn't any more, then there is the next time
                     tasks = self.probe.read(self.program.trace + self.TASKS, self.MAX_TASKS)
@@ -910,7 +916,7 @@ class Trace:
             print(f"After {self.end / 1e6:.3f} s, {written - self.read & 0xFFFFFFFF} events are lost: {text}", file=sys.stderr, flush=True)
         self.cut()
         self.recording.add({"lost": written - self.read & 0xFFFFFFFF, "fast": is_fast})
-        self.read = written
+        self.read, self.open = written, None
         self.probe.write(self.program.trace + self.SYNC, 1)
 
     def schedule(self, now, alarm, is_behind=False):
@@ -984,6 +990,23 @@ class Trace:
             period = min(period, max(20_000, events / rate))
         return period
 
+    def decode_all(self, words, is_newest):
+        """Get the events from the next words of the buffer, after the start which was the newest word the last time, if
+        there was one. `is_newest`: whether the program hasn't written more words than these"""
+        if self.open is not None and words:
+            again, words = words[0], words[1:]
+            if again != self.open and again >> 28 in self.WHOLE and self.stamp is not None:
+                # It has ended meanwhile, and nothing else was written before that
+                self.stamp = self.stamp + (again >> self.TOOK & self.TOOK_BITS) & 0x0FFFFFFF
+                self.add(self.stamp * self.CYCLES, self.WHOLE[again >> 28][1], again >> 20 & 0xFF)
+            if not words and again == self.open:
+                return
+            self.open = None
+        for word in words:
+            self.decode(word)
+        if words and is_newest and words[-1] >> 28 in (self.TASK_START, self.INTERRUPT_START):
+            self.open = words[-1]
+
     def decode(self, word):
         """Get the event from a word of the buffer, see `src/profile/trace.rs`"""
         kind, value = word >> 28, word & 0x0FFFFFFF
@@ -1001,6 +1024,10 @@ class Trace:
             self.is_asleep = kind == self.SLEEP
         else:
             identifier, time = value >> 20, value & 0xFFFFF
+            whole = self.WHOLE.get(kind)
+            if whole:
+                # Its start first, and its end below
+                kind, time, took = whole[0], time & (1 << self.TOOK) - 1, time >> self.TOOK
             self.stamp = self.stamp + time & 0x0FFFFFFF
             if kind in (self.WAKE_UP, self.WAKE_UP_DEEP, self.SLEEP):
                 if self.tick_base is None:
@@ -1016,6 +1043,9 @@ class Trace:
                 rest = 0 if (word, 0) == self.GUARD else self.blockers[word] & ~bit
                 self.blockers[word] = rest | bit if is_on else rest
             self.add(self.stamp * self.CYCLES, kind, identifier)
+            if whole:
+                self.stamp = self.stamp + took & 0x0FFFFFFF
+                self.add(self.stamp * self.CYCLES, whole[1], identifier)
 
     def add(self, cycles, kind, value):
         """Collect the events until the CPU falls asleep"""

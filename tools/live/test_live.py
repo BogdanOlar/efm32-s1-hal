@@ -214,6 +214,62 @@ class Words(unittest.TestCase):
         self.assertEqual([bar[0] for bar in bars], [self.T.ACTIVE, bars[1][0], "interrupt 29"])
         self.assertEqual(bars[2], ("interrupt 29", 600_030, None))
 
+    def word(self, kind, *parts):
+        value = 0
+        for part, bits in parts:
+            value = value << bits | part
+        return kind << 28 | value
+
+    def test_whole_handler(self):
+        """A handler or a poll which wrote nothing else is one word, which has its start and how long it took"""
+        task, interrupt = (self.T.TASK, (0, 8), (30, 7), (10, 13)), (self.T.INTERRUPT, (29, 8), (5, 7), (20, 13))
+        result = self.decoded(*self.start(), task, interrupt, (self.T.SLEEP, (3, 8), (5, 20)))
+        events = [
+            (16_160, self.T.TASK_START, 0),
+            (16_640, self.T.TASK_END, 0),
+            (16_960, self.T.INTERRUPT_START, 29),
+            (17_040, self.T.INTERRUPT_END, 29),
+        ]
+        self.assertEqual(result.waiting[0]["events"], events)
+        # The next event counts from the end
+        self.assertEqual(result.waiting[0]["cycles"], 17_120)
+
+    def test_start_which_ends_later(self):
+        """A start which is the newest word is read again: its end changes it, if nothing else was written since"""
+        start = self.word(self.T.INTERRUPT_START, (29, 8), (20, 20))
+        whole = self.word(self.T.INTERRUPT, (29, 8), (5, 7), (20, 13))
+        asleep = self.word(self.T.SLEEP, (3, 8), (5, 20))
+        events = [(16_320, self.T.INTERRUPT_START, 29), (16_400, self.T.INTERRUPT_END, 29)]
+        result = self.decoded(*self.start())
+        result.decode_all([start], True)
+        self.assertEqual((result.open, result.awake["events"]), (start, events[:1]))
+        # The handler still runs
+        result.decode_all([start], True)
+        self.assertEqual((result.open, result.awake["events"]), (start, events[:1]))
+        result.decode_all([whole, asleep], True)
+        self.assertEqual((result.open, result.waiting[0]["events"], result.waiting[0]["cycles"]), (None, events, 16_480))
+
+        # It ends and nothing follows: the number of words is still the same
+        result = self.decoded(*self.start())
+        result.decode_all([start], True)
+        result.decode_all([whole], True)
+        self.assertEqual((result.open, result.awake["events"]), (None, events))
+
+        # Something else was written before its end, which then has its own word
+        timer_on = self.word(self.T.BLOCKER, (1 << 7 | 1 << 5 | 0, 8), (2, 20))
+        end = self.word(self.T.INTERRUPT_END, (29, 8), (3, 20))
+        result = self.decoded(*self.start())
+        result.decode_all([start], True)
+        result.decode_all([start, timer_on, end], True)
+        self.assertEqual(result.awake["events"], [events[0], (16_352, self.T.BLOCKER, 1 << 7 | 1 << 5), events[1]])
+
+        # A start with more words behind it which weren't read yet isn't read again
+        result = self.decoded(*self.start())
+        result.decode_all([start], False)
+        self.assertIsNone(result.open)
+        result.decode_all([timer_on, end], True)
+        self.assertEqual(len(result.awake["events"]), 3)
+
     def test_ticks(self):
         """Each sleep and wake-up counts its ticks from the one before, and the first one from the word with the tick"""
         asleep, awake = (self.T.SLEEP, (3, 8), (500, 20)), (self.T.WAKE_UP, (200, 8), (500, 20))
