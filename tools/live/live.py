@@ -79,6 +79,7 @@ def main():
                 is_on = recording.is_on
                 if trace:
                     trace.resume() if is_on else trace.pause()
+                current.skip()
             if is_on:
                 current.poll()
                 if trace:
@@ -125,6 +126,27 @@ def flash(elf):
             print("The chip can't be reached: trying again", flush=True)
 
 
+class Timed:
+    """A library whose calls are timed: `spent` is how long they took so far, in us"""
+
+    def __init__(self, library):
+        self.library, self.spent = library, 0
+
+    def __getattr__(self, name):
+        function = getattr(self.library, name)
+
+        def call(*arguments):
+            before = host_time()
+            try:
+                return function(*arguments)
+            finally:
+                self.spent += host_time() - before
+
+        # Only asked for once
+        setattr(self, name, call)
+        return call
+
+
 class Probe:
     """The library of the J-Link tools"""
 
@@ -138,6 +160,9 @@ class Probe:
         exe = shutil.which("JLinkExe") or sys.exit("The J-Link tools (JLinkExe) aren't in the PATH")
         name = "libjlinkarm.dylib" if sys.platform == "darwin" else "libjlinkarm.so"
         self.library = ctypes.CDLL(str(pathlib.Path(exe).resolve().parent / name))
+        self.library.JLINKARM_OpenEx.restype = ctypes.c_char_p
+        # If the script is late for something, this tells whether it waited for the J-Link
+        self.library = Timed(self.library)
 
         if probe := os.environ.get("PROBE_RS_PROBE"):
             # VID:PID:serial number
@@ -146,7 +171,6 @@ class Probe:
                 sys.exit(f"There is no J-Link with the serial number {serial}")
         elif self.library.JLINKARM_EMU_GetNumDevices() > 1:
             sys.exit("There is more than one J-Link: set PROBE_RS_PROBE, `probe-rs list` shows them")
-        self.library.JLINKARM_OpenEx.restype = ctypes.c_char_p
         if error := self.library.JLINKARM_OpenEx(None, None):
             sys.exit(f"Can't open the J-Link: {error.decode()}")
         self.connected = False
@@ -170,6 +194,11 @@ class Probe:
         # Halting debug isn't needed
         self.write(self.DHCSR, self.DHCSR_KEY)
         self.power(False)
+
+    @property
+    def spent(self):
+        """Time which the calls of the library took so far, in us"""
+        return self.library.spent
 
     def is_asleep(self):
         return bool(self.read(self.DHCSR, 1)[0] & self.IS_ASLEEP)
@@ -242,6 +271,9 @@ class Current:
         self.block_size, self.rate = 0, 0
         self.time, self.stamp, self.zero, self.last_poll = 0, None, 0, 0
         self.delays = collections.deque(maxlen=500)
+        # The longest time from one poll to the next since the last block, with how much of it the library of the J-Link took, and
+        # how long the poll itself. None while samples are missing on purpose. And the time of the library at the last poll
+        self.slowest, self.spent = (0, 0, 0), 0
         self.is_available = probe.write_channel(self.CHANNEL, struct.pack("<IIHH", self.MAGIC, 0, self.START, 32) + bytes(20))
         if not self.is_available:
             print("This probe can't measure the current", file=sys.stderr)
@@ -249,8 +281,12 @@ class Current:
     def poll(self):
         if not self.is_available:
             return
+        before = host_time()
         data = self.probe.read_channel(self.CHANNEL)
-        received = self.last_poll = host_time()
+        received, spent = host_time(), self.probe.spent
+        if self.last_poll and self.slowest:
+            self.slowest = max(self.slowest, (received - self.last_poll, spent - self.spent, received - before))
+        self.last_poll, self.spent = received, spent
         while len(data) >= 12:
             magic, _, kind, length = struct.unpack_from("<IIHH", data)
             if magic != self.MAGIC or not 12 <= length <= len(data):
@@ -267,7 +303,13 @@ class Current:
             return
         if self.stamp is None:
             self.zero = stamp
-        self.time += (stamp - (self.zero if self.stamp is None else self.stamp)) & 0xFFFFFFFF
+        elapsed = (stamp - (self.zero if self.stamp is None else self.stamp)) & 0xFFFFFFFF
+        # The probe only keeps its newest block
+        length = self.block_size * 1e6 / self.rate if self.rate else math.inf
+        if elapsed > 1.5 * length:
+            self.explain(elapsed - length)
+        self.slowest = (0, 0, 0)
+        self.time += elapsed
         self.stamp = stamp
         self.block_size, self.rate = count, rate
 
@@ -281,6 +323,26 @@ class Current:
         self.delays.append(received - self.time)
         self.delay = min(self.delays)
         self.recording.add({"current": [self.time, rate, volts, base64.b64encode(samples).decode()]})
+
+    def explain(self, missing):
+        """Say in the terminal why samples are missing for this long after the newest block: the page only has a gap there"""
+        if self.slowest is None:
+            return
+        block = self.block_size * 1e6 / self.rate
+        waited, library, poll = (time / 1e3 for time in self.slowest)
+        if waited < block / 1e3:
+            reason = f"the kit didn't send them, although the script asked at least every {waited:.0f} ms"
+        elif poll > waited / 2:
+            reason = f"the J-Link took {poll:.0f} ms to hand them over. Its USB connection may be the cause"
+        elif library > waited / 2:
+            reason = f"the script didn't ask for {waited:.0f} ms, of which it waited {library:.0f} ms for the J-Link to access the chip"
+        else:
+            reason = f"the script didn't ask for {waited:.0f} ms, and only waited {library:.0f} ms of that for the J-Link: this computer was busy"
+        print(f"At {(self.time + block) / 1e6:.3f} s, {missing / 1e3:.0f} ms of the current are missing: {reason}", file=sys.stderr, flush=True)
+
+    def skip(self):
+        """The samples until the next block are missing on purpose"""
+        self.slowest = None
 
     def from_host(self, moment):
         """Convert the time of this computer to the one of the samples. This is only accurate to a few ms"""
@@ -843,6 +905,11 @@ class Trace:
         moment, position = self.reads[-1] if self.reads else (0, 0)
         # Whether there are more of them than the probe can read. A larger buffer doesn't help then
         is_fast = bool(moment) and (written - position & 0xFFFFFFFF) * self.word_time > 0.8 * (host_time() - moment)
+        if moment:
+            # The page says which of the two it is. This tells whether the script was late
+            words, since = written - position & 0xFFFFFFFF, (host_time() - moment) / 1e3
+            text = f"the program wrote {words} words into its buffer for {self.capacity} in the {since:.0f} ms since the read before"
+            print(f"After {self.end / 1e6:.3f} s, {written - self.read & 0xFFFFFFFF} events are lost: {text}", file=sys.stderr, flush=True)
         self.cut()
         self.recording.add({"lost": written - self.read & 0xFFFFFFFF, "fast": is_fast})
         self.read = written

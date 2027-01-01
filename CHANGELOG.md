@@ -36,6 +36,9 @@
   covered as a whole: with such a program on the EFM32GG11B kit, 86 % of the time in EM2 which the probe had spoiled
   stayed as high as measured. Now the program's own words tell the kind of each sleep, and the current of a sleeping
   chip is the usual one of the last sleeps which could tell it.
+* Live view: the script says in its terminal why samples of the current are missing, which the page shows as a gap, and
+  for how long it hadn't read the program when events are lost: whether the J-Link didn't answer, such as behind a USB
+  hub, or the script didn't get to run.
 * Live view: the row of a LEUART stays on as long as its transmitter or its receiver keeps the chip in EM1. It ended
   with the first one of the two which did.
 * `profile::TraceBuffer<0>` is a compile error. It stored nothing, and the script of the live view stopped with a

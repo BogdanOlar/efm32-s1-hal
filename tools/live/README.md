@@ -234,7 +234,23 @@ powered and the LDMA is enabled (errata EMU_E209).
 | The TraceBuffer of the program has no room for events   | Give it a size, such as `TraceBuffer<1024>`                            |
 | Events lost: the buffer is too small                    | Make the `TraceBuffer` larger                                          |
 | Events lost: more than the debug probe can read         | The program has to wake up less often while it's being watched         |
+| The plot has a gap, or events are lost only sometimes   | The terminal of the script says why, see below                         |
 | Can't use port 8537                                     | Choose another one with `--port`                                       |
+
+The probe of a kit only keeps its newest samples of the current, 26 or 41 ms of them, and the program only as many events as its buffer has room for. So
+the plot has a gap, and events may be lost, whenever the script can't fetch them in time. It then says in its terminal what it
+waited for:
+
+| The terminal says                                                          | Cause                                                                   |
+|----------------------------------------------------------------------------|-------------------------------------------------------------------------|
+| the J-Link took ... ms to hand them over                                   | The USB connection of the kit: its cable, or a hub                      |
+| the script didn't ask for ... ms, of which it waited ... ms for the J-Link | A read of the chip which took too long: mostly the USB connection too   |
+| the script didn't ask for ... ms, ... this computer was busy               | Other programs kept the script from running                             |
+| the kit didn't send them                                                   | The kit itself                                                          |
+| ... events are lost: the program wrote ... words ... since the read before | With one of the lines above: the same cause. Alone: see the table above |
+
+The page can't tell a script which was late from a buffer which is too small, and says the latter. If the terminal has one of the
+first four lines for the same time, the buffer is fine.
 
 ## How it works
 

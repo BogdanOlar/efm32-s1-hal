@@ -4,11 +4,15 @@
     tools/live/test_live.py
 """
 
+import contextlib
+import io
 import json
 import pathlib
+import struct
 import sys
 import types
 import unittest
+import unittest.mock
 
 # No cache files next to the script, which would get into the package
 sys.dont_write_bytecode = True
@@ -251,6 +255,65 @@ class Words(unittest.TestCase):
         self.assertFalse(result.is_waiting())
 
 
+class Samples(unittest.TestCase):
+    """The blocks of samples from the kit, of which its probe only keeps the newest one"""
+
+    # Samples in a block, and their rate: a block takes 40 ms
+    COUNT, RATE = 250, 6250
+
+    def polled(self, *polls):
+        """What the script says in the terminal after these polls: the time of each in ms, how long the calls of the J-Link's
+        library took since the poll before, how long this poll itself took, and the time of the kit in ms for its newest block
+        """
+        state = types.SimpleNamespace(now=0.0, end=0.0, block=b"")
+
+        def read_channel(channel):
+            # The answer comes when the poll is over
+            state.now = state.end
+            return state.block
+
+        probe = types.SimpleNamespace(write_channel=lambda channel, data: True, read_channel=read_channel, spent=0)
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said), unittest.mock.patch.object(live, "host_time", lambda: state.now):
+            current = live.Current(probe, live.Recording())
+            for now, library, took, stamp in polls:
+                header = struct.pack("<IIHH", live.Current.MAGIC, 0, live.Current.SAMPLES, 96 + 4 * self.COUNT)
+                header += bytes(20) + struct.pack("<IH", self.RATE, self.COUNT) + bytes(26) + struct.pack("<fI", 3.3, stamp * 1000)
+                state.block = header + bytes(24 + 4 * self.COUNT)
+                state.now, state.end, probe.spent = (now - took) * 1e3, now * 1e3, probe.spent + library * 1e3
+                current.poll()
+                if now == self.PAUSED:
+                    current.skip()
+        return said.getvalue()
+
+    # A poll at this time is the last one before the page stops the recording
+    PAUSED = 45
+
+    def test_all_blocks(self):
+        self.assertEqual(self.polled((10, 1, 1, 0), (30, 15, 1, 0), (50, 1, 1, 40), (85, 30, 1, 80)), "")
+
+    def test_slow_probe(self):
+        """Seen with a USB hub: the J-Link didn't answer for a while"""
+        said = self.polled((10, 1, 1, 0), (50, 1, 1, 40), (230, 175, 170, 200))
+        self.assertIn("At 0.080 s, 120 ms of the current are missing: the J-Link took 170 ms to hand them over", said)
+
+    def test_long_read(self):
+        said = self.polled((10, 1, 1, 0), (50, 1, 1, 40), (190, 130, 1, 160))
+        self.assertIn("80 ms of the current are missing: the script didn't ask for 140 ms, of which it waited 130 ms for the J-Link", said)
+
+    def test_busy_computer(self):
+        said = self.polled((10, 1, 1, 0), (50, 1, 1, 40), (190, 2, 1, 160))
+        self.assertIn("the script didn't ask for 140 ms, and only waited 2 ms of that for the J-Link: this computer was busy", said)
+
+    def test_kit_without_samples(self):
+        said = self.polled((10, 1, 1, 0), (50, 1, 1, 40), (80, 1, 1, 40), (110, 1, 1, 40), (140, 1, 1, 160))
+        self.assertIn("the kit didn't send them, although the script asked at least every 30 ms", said)
+
+    def test_pause(self):
+        """The page stopped the recording: nothing is wrong"""
+        self.assertEqual(self.polled((10, 1, 1, 0), (self.PAUSED, 1, 1, 40), (5_000, 1, 1, 4_960), (5_040, 1, 1, 5_000)), "")
+
+
 class WithoutProbe(unittest.TestCase):
     """What the current would have been without the debug probe, in the sleeps of a chip which needs 8 mA while it's active, 5 mA
     in EM1 and 0.02 mA in EM2
@@ -264,7 +327,7 @@ class WithoutProbe(unittest.TestCase):
         """A trace on the clock of this computer, whose current had these values in mA, each for a number of ms. Then the chip
         was active for a long time
         """
-        probe = types.SimpleNamespace(write_channel=lambda channel, data: True)
+        probe = types.SimpleNamespace(write_channel=lambda channel, data: True, spent=0)
         current = live.Current(probe, live.Recording())
         for ms, level in (*levels, (300, self.ACTIVE)):
             current.samples.extend([level] * round(10 * ms))
